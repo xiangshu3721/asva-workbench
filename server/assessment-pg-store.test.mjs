@@ -209,6 +209,16 @@ function createMockPgRpc() {
         return { events: events.filter(e => e.binding_id === payload.bindingId).sort((a, b) => a.created_at.localeCompare(b.created_at)) }
       }
 
+      if (action === 'repair_preview') {
+        const row = bindings.get(payload.bindingId)
+        if (!row || row.status !== 'ACTIVE' || row.snapshot_hash !== payload.snapshotHash) return { repaired: false }
+        if (payload.preview?.displayPayloadVersion !== 'v1.4') return { repaired: false }
+        if (row.preview?.displayPayloadVersion === 'v1.4') return { repaired: false, idempotent: true }
+        row.preview = payload.preview
+        row.updated_at = now
+        return { repaired: true, bindingId: row.id }
+      }
+
       throw new Error(`Unknown action: ${action}`)
     },
     _bindings: bindings,
@@ -617,6 +627,21 @@ describe('assessment-pg-store', () => {
 
       const assessments = await store.getCustomerAssessments(customer1.id)
       expect(assessments).toHaveLength(0)
+    })
+  })
+
+  describe('lazy historical preview repair', () => {
+    it('updates only the preview for the matching immutable snapshot hash', async () => {
+      const bound = await store.bindReport({
+        provider: 'mindtest-web', reportId: syntheticReport.reportId, assessmentId: 'star', assessmentName: '职业六芒星',
+        customerId: customer1.id, customerName: customer1.name, reportNickname: '测试用户', boundBy: mentor1,
+        fullReport: syntheticReport, safePreview: syntheticPreview,
+      })
+      const preview = { ...syntheticPreview, displayPayloadVersion: 'v1.4', displayPayload: { kind: 'star-hexagram' } }
+      expect(await store.repairPreview(bound.bindingId, snapshotHash(sanitizeReportForStorage(syntheticReport)), preview)).toBe(true)
+      const row = mockRpc._bindings.get(bound.bindingId)
+      expect(row.preview).toEqual(preview)
+      expect(row.snapshot).toEqual(sanitizeReportForStorage(syntheticReport))
     })
   })
 

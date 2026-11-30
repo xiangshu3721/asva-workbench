@@ -5,6 +5,8 @@
 
 import { parseStarShareUrl } from '../shared/assessment-import-star-contract.mjs'
 import { getAssessmentAdapter, isAssessmentSupported } from './assessment-adapters.mjs'
+import { hasValidAssessmentResult } from '../shared/assessment-registry.mjs'
+import { createHash } from 'node:crypto'
 
 // assessmentReportDev service base URL (same CloudBase environment)
 // This is the ONLY trusted endpoint. Never allow user-controlled URLs.
@@ -98,6 +100,50 @@ export async function readAssessmentReport(reportId, linkSecret, options = {}) {
   }
 }
 
+/** Parse supported H5 links. Most reports are read by the fixed report service;
+ * the existing 5loves page carries its five scores directly in ?r=.
+ */
+export function parseAssessmentShareUrl(shareUrl, customerId = '') {
+  try {
+    return { ...parseStarShareUrl(shareUrl), provider: 'mindtest-web' }
+  } catch {}
+
+  let url
+  try { url = new URL(shareUrl) } catch {
+    throw Object.assign(new Error('分享链接格式不正确，请使用受支持测评的完整 H5 分享链接'), { code: 'INVALID_SHARE_URL' })
+  }
+  if (url.protocol !== 'https:' || url.origin !== 'https://xiangshu3721.github.io' || url.pathname !== '/5loves/' || url.hash || url.username || url.password || url.searchParams.getAll('r').length !== 1 || [...url.searchParams.keys()].some((key) => key !== 'r')) {
+    throw Object.assign(new Error('分享链接格式不正确，请使用受支持测评的完整 H5 分享链接'), { code: 'INVALID_SHARE_URL' })
+  }
+  if (!customerId) throw Object.assign(new Error('导入爱的 5 种语言结果时需要先选择目标客户'), { code: 'INVALID_ARGUMENTS' })
+  const raw = url.searchParams.get('r') || ''
+  const parts = raw.split('-')
+  const values = parts.map((part) => /^\d{1,2}$/.test(part) ? Number(part) : NaN)
+  if (values.length !== 5 || values.some((value) => !Number.isInteger(value) || value < 0 || value > 12) || values.reduce((sum, value) => sum + value, 0) !== 30) {
+    throw Object.assign(new Error('爱的 5 种语言分享结果无效，请重新复制结果链接'), { code: 'INVALID_SHARE_URL' })
+  }
+  const scores = Object.fromEntries(['A', 'B', 'C', 'D', 'E'].map((code, index) => [code, values[index]]))
+  const ranked = ['A', 'B', 'C', 'D', 'E'].sort((a, b) => scores[b] - scores[a] || a.localeCompare(b))
+  const maximum = Math.max(...values)
+  const primaries = ['A', 'B', 'C', 'D', 'E'].filter((code) => scores[code] === maximum)
+  const id = createHash('sha256').update(`${customerId}\n${values.join('-')}`).digest('hex').slice(0, 24)
+  const report = {
+    reportId: `rpt_${id}`,
+    provider: '5loves-h5',
+    assessmentId: 'loves5',
+    assessmentName: '爱的 5 种语言',
+    assessmentVersion: '5loves-h5-v1',
+    schemaVersion: '1.0.0',
+    nickname: '',
+    completedAt: '',
+    reportContent: { viewModel: { scores, primaries, ranked } },
+    result: { scores, primaries, ranked },
+    extensionData: { score: { scores, primaries, ranked } },
+    source: { provider: '5loves-h5', pageUrl: `${url.origin}${url.pathname}` },
+  }
+  return { reportId: report.reportId, provider: '5loves-h5', localReport: report }
+}
+
 /**
  * Import an assessment report from a share URL.
  * Parses the URL, reads the report, and generates a safe preview.
@@ -108,17 +154,12 @@ export async function readAssessmentReport(reportId, linkSecret, options = {}) {
  */
 export async function importAssessmentFromShareUrl(shareUrl, options = {}) {
   // Parse the share URL (validates format, extracts reportId + linkSecret)
-  let parsed
-  try {
-    parsed = parseStarShareUrl(shareUrl)
-  } catch (error) {
-    throw Object.assign(new Error('分享链接格式不正确，请使用职业六芒星的完整分享链接'), { code: 'INVALID_SHARE_URL', cause: error })
-  }
+  const parsed = parseAssessmentShareUrl(shareUrl, options.customerId || '')
 
   const { reportId, linkSecret } = parsed
 
   // Read the report from assessmentReportDev
-  const report = await readAssessmentReport(reportId, linkSecret, options)
+  const report = parsed.localReport || await readAssessmentReport(reportId, linkSecret, options)
 
   // Get the assessment-specific adapter
   const assessmentId = report.assessmentId
@@ -144,6 +185,9 @@ export async function importAssessmentFromShareUrl(shareUrl, options = {}) {
       { code: 'INVALID_REPORT_CONTENT', cause: error }
     )
   }
+  if (!hasValidAssessmentResult(preview)) {
+    throw Object.assign(new Error('报告缺少可验证的测评结果字段'), { code: 'ASSESSMENT_RESULT_MISSING' })
+  }
 
   return {
     reportId: preview.reportId,
@@ -156,9 +200,12 @@ export async function importAssessmentFromShareUrl(shareUrl, options = {}) {
     headline: preview.headline,
     summary: preview.summary,
     caution: preview.caution,
+    displayPayload: preview.displayPayload || null,
+    schemaVersion: report.schemaVersion || '',
     // Note: shareUrl is intentionally NOT included. The caller should use
     // the original URL they have; we never return credentials.
     source: 'assessment-import',
+    provider: parsed.provider,
     importedAt: new Date().toISOString(),
   }
 }

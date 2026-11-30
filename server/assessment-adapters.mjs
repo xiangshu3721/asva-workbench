@@ -2,6 +2,7 @@
 // Each assessment type registers its own parser for preview generation
 
 import { normalizeStarReportPreview } from '../shared/assessment-import-star-contract.mjs'
+import { getAssessmentDefinition } from '../shared/assessment-registry.mjs'
 
 /**
  * Adapter registry - maps assessmentId to its specific adapter
@@ -22,7 +23,134 @@ export function registerAssessmentAdapter(assessmentId, adapter) {
   if (!adapter || typeof adapter.parsePreview !== 'function') {
     throw new Error('adapter must implement parsePreview function')
   }
-  adapterRegistry.set(assessmentId, adapter)
+  const normalize = (report) => {
+    const root = report && typeof report === 'object' ? report : {}
+    const candidates = [
+      root.reportContent?.viewModel,
+      root.reportContent?.result,
+      root.result?.viewModel,
+      root.result?.score,
+      root.extensionData?.score,
+      root.extensionData?.result?.score,
+      root.dimensions,
+      root.score,
+      root.viewModel,
+      root.result,
+    ]
+    const score = Object.assign({}, ...candidates.slice().reverse().filter((value) => value && typeof value === 'object' && !Array.isArray(value)))
+    return {
+      ...root,
+      score,
+      viewModel: { ...score, ...(root.viewModel || {}), ...(root.reportContent?.viewModel || {}) },
+      result: root.result && typeof root.result === 'object' ? { ...root.result, ...score } : score,
+      reportContent: { ...(root.reportContent || {}), viewModel: { ...score, ...(root.viewModel || {}), ...(root.reportContent?.viewModel || {}) } },
+    }
+  }
+  const wrapped = {
+    ...adapter,
+    parsePreview(report) {
+      const result = adapter.parsePreview(normalize(report))
+      if (!result || typeof result !== 'object') throw new Error('ASSESSMENT_RESULT_MISSING')
+      const definition = getAssessmentDefinition(assessmentId)
+      if (definition && !result.displayPayload) {
+        result.displayPayload = buildDisplayPayload(assessmentId, normalize(report), result, definition.visualization)
+      }
+      result.displayPayloadVersion = 'v1.4'
+      return result
+    },
+  }
+  for (const method of ['keyMetrics', 'headline']) {
+    if (typeof adapter[method] === 'function') wrapped[method] = (report) => adapter[method](normalize(report))
+  }
+  adapterRegistry.set(assessmentId, wrapped)
+}
+
+const dimensionNames = {
+  F: '身体感受', R: '关系感受', E: '情绪感受', M: '思维感受',
+  body: '身体', emotion: '情绪', mind: '思维', spirit: '精神',
+  A: '自我价值', B: '亲密关系', C: '家庭关系', D: '社交关系', E2: '职业成就', F2: '身心健康',
+  RIA: '现实型', R: '关系感受', I: '研究型', A2: '艺术型', S: '社会型', E3: '企业型', C2: '常规型',
+}
+
+function buildDisplayPayload(id, report, preview, kind) {
+  const score = report.score || report.viewModel || {}
+  const view = report.reportContent?.viewModel || score
+  const numeric = (value) => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null)
+  const asItems = (value, fallbackNames = []) => {
+    if (Array.isArray(value)) return value.map((item, index) => {
+      const name = item?.name || item?.label || item?.title || item?.id || item?.key || fallbackNames[index] || ''
+      const rawScore = item?.score ?? item?.mean ?? item?.value ?? item?.point
+      const maxScore = item?.maxScore ?? item?.max ?? item?.maximum ?? null
+      return { name: String(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item?.cutoff), positive: typeof item?.positive === 'boolean' ? item.positive : null }
+    }).filter((item) => item.name && item.score != null)
+    if (value && typeof value === 'object') return Object.entries(value).map(([key, raw]) => {
+      const item = raw && typeof raw === 'object' ? raw : { score: raw }
+      const name = item.name || item.label || dimensionNames[key] || key
+      const rawScore = item.score ?? item.mean ?? item.value ?? item.point
+      const maxScore = item.maxScore ?? item.max ?? item.maximum ?? null
+      return { name: String(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item.cutoff), positive: typeof item.positive === 'boolean' ? item.positive : null }
+    }).filter((item) => item.name && item.score != null)
+    return []
+  }
+  const byId = {
+    scl90: [view.factors, view.dimensions, report.dimensions],
+    pdq4: [view.scales, view.dimensions, report.dimensions],
+    ecr: [view.dimensions, report.dimensions],
+    holland: [view.dimensions, view.scores, report.dimensions],
+    zhenai: [view.dimensions, report.dimensions, view.dims],
+    root: [view.dimensions, report.dimensions],
+    gcd: [view.dims, view.dimensions, report.dimensions],
+    sensmap: [view.dimensions, report.dimensions],
+    juying: [view.dimensions, view.factors, view.scores, report.dimensions],
+  }[id] || []
+  let items = []
+  for (const candidate of byId) {
+    items = asItems(candidate)
+    if (items.length) break
+  }
+  if (id === 'zhenai') {
+    const zhenaiNames = { A: '允许接纳', B: '自聚性', C: '有序性', D: '积极性', E: '平和性', F: '理解与边界' }
+    const zhenaiOrder = ['A', 'B', 'C', 'D', 'E', 'F']
+    const sourceScores = view.scores || score.scores
+    if (sourceScores && typeof sourceScores === 'object' && !Array.isArray(sourceScores)) {
+      const fromScores = zhenaiOrder.map((key) => ({ name: zhenaiNames[key], score: numeric(sourceScores[key]), maxScore: 100 }))
+        .filter((item) => item.score != null)
+      if (fromScores.length) items = fromScores
+    }
+    items = items.map((item, index) => ({ ...item, maxScore: item.maxScore ?? 100, name: item.name || zhenaiNames[zhenaiOrder[index]] || item.name }))
+  }
+  if (id === 'scl90') items = items.map((item) => ({ ...item, maxScore: item.maxScore ?? 5 }))
+  if (id === 'pdq4') items = items.map((item) => ({ ...item, maxScore: item.maxScore ?? 7 }))
+  if (id === 'sensmap') {
+    const order = ['F', 'R', 'E', 'M']
+    const idOf = (item) => item.id || item.key || ({ '身体感受': 'F', '关系感受': 'R', '情绪感受': 'E', '思维感受': 'M' })[item.name]
+    items = items.map((item) => ({ ...item, maxScore: item.maxScore ?? 100, _order: order.indexOf(idOf(item)) }))
+      .sort((a, b) => (a._order < 0 ? 99 : a._order) - (b._order < 0 ? 99 : b._order))
+      .map(({ _order, ...item }) => item)
+  }
+  if (id === 'ecr' && !items.length) {
+    items = [
+      { name: '依恋回避', score: numeric(view.avoidance), maxScore: numeric(view.max) },
+      { name: '依恋焦虑', score: numeric(view.anxiety), maxScore: numeric(view.max) },
+    ].filter((item) => item.score != null)
+  }
+  if (id === 'holland' && !items.length) {
+    const codes = Array.isArray(view.hollandCodes) ? view.hollandCodes : []
+    items = codes.map((entry) => typeof entry === 'object' ? entry : { name: dimensionNames[entry] || entry, score: null }).filter((entry) => numeric(entry.score ?? entry.value) != null).map((entry) => ({ name: entry.name || entry.code, score: numeric(entry.score ?? entry.value), maxScore: numeric(entry.max ?? entry.maxScore) }))
+  }
+  if (id === 'gcd' && !items.length) items = asItems(view.dims)
+  const total = view.total ?? view.score ?? score.total ?? score.score
+  return {
+    kind,
+    items,
+    keyMetrics: Array.isArray(preview.keyMetrics) ? preview.keyMetrics : [],
+    headline: preview.headline || '',
+    total: numeric(total),
+    totalMax: numeric(view.maxPossible ?? view.max),
+    band: view.band?.label || view.band?.text || view.band || '',
+    primary: view.attachmentType || view.primary || '',
+    colors: { scl90: '#4d7d68', pdq4: '#8d5361', ecr: '#875b65', holland: '#354b78', zhenai: '#597d77', root: '#426957', gcd: '#2f684f', sensmap: '#557d70', juying: '#41648a' }[id] || '#52745d',
+  }
 }
 
 /**
@@ -115,12 +243,12 @@ registerAssessmentAdapter('scl90', {
       completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { name: '总分', labels: [String(total || '-')] },
-        { name: '阳性项目', labels: [String(positiveCount || '-')] }
+        ...(total != null ? [{ name: '总分', labels: [String(total)] }] : []),
+        ...(positiveCount != null ? [{ name: '阳性项目', labels: [String(positiveCount)] }] : []),
       ],
       headline: gsi != null 
-        ? `总症状指数(GSI): ${gsi.toFixed(2)}`
-        : '症状自评筛查完成',
+        ? `总症状指数(GSI): ${Number(gsi).toFixed(2)}`
+        : '',
       summary: buildScl90Summary(score),
       caution: score.crisis ? '存在危机信号,请优先关注' : ''
     }
@@ -129,8 +257,8 @@ registerAssessmentAdapter('scl90', {
   keyMetrics(report) {
     const score = report.score || report.viewModel || {}
     return [
-      { name: '总分', labels: [String(score.total || '-')] },
-      { name: '阳性项目', labels: [String(score.positiveCount || '-')] }
+      ...(score.total != null ? [{ name: '总分', labels: [String(score.total)] }] : []),
+      ...(score.positiveCount != null ? [{ name: '阳性项目', labels: [String(score.positiveCount)] }] : []),
     ]
   },
   
@@ -139,13 +267,13 @@ registerAssessmentAdapter('scl90', {
     const positive = score.positive
     if (positive === true) return '筛查阳性,建议关注'
     if (positive === false) return '筛查阴性'
-    return '症状自评筛查完成'
+    return ''
   }
 })
 
 function buildScl90Summary(score) {
   const factors = score.factors || []
-  if (factors.length === 0) return ''
+  if (factors.length < 9 || !factors.every((factor) => factor?.score !== null && factor?.score !== undefined && factor?.score !== '' && Number.isFinite(Number(factor.score)))) return ''
   
   const topFactors = factors
     .filter(f => f.score != null && f.score >= 2)
@@ -163,7 +291,9 @@ function buildScl90Summary(score) {
 registerAssessmentAdapter('pdq4', {
   parsePreview(report) {
     const score = report.score || report.viewModel || {}
-    const types = score.screenedTypes || []
+    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
+    const scales = Array.isArray(score.scales) ? score.scales : (Array.isArray(report.dimensions) ? report.dimensions : [])
+    const completeNegative = types.length === 0 && scales.length >= 12 && scales.every((scale) => scale?.score != null || scale?.positive != null)
     
     return {
       reportId: report.reportId,
@@ -175,19 +305,23 @@ registerAssessmentAdapter('pdq4', {
       keyMetrics: [
         { 
           name: '筛查类型', 
-          labels: types.length > 0 ? types.slice(0, 3) : ['未达筛查界值']
+          labels: types.length > 0 ? types.slice(0, 3) : (completeNegative ? ['未达筛查界值'] : [])
         }
       ],
       headline: types.length > 0
         ? `筛查提示: ${types.slice(0, 3).join('、')}`
-        : '人格筛查未见明显提示',
-      summary: `共筛查 ${types.length} 种人格类型`,
+        : completeNegative ? '筛查未达筛查界值' : '',
+      summary: completeNegative || types.length ? `共筛查 ${types.length} 种人格类型` : '',
       caution: types.length > 0 ? '筛查结果仅供参考,不代表诊断' : ''
     }
   },
   
   keyMetrics(report) {
-    const types = (report.score || report.viewModel || {}).screenedTypes || []
+    const score = report.score || report.viewModel || {}
+    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
+    const scales = Array.isArray(score.scales) ? score.scales : (Array.isArray(report.dimensions) ? report.dimensions : [])
+    const completeNegative = types.length === 0 && scales.length >= 12 && scales.every((scale) => scale?.score != null || scale?.positive != null)
+    if (!types.length && !completeNegative) return []
     return [
       { 
         name: '筛查类型', 
@@ -197,10 +331,11 @@ registerAssessmentAdapter('pdq4', {
   },
   
   headline(report) {
-    const types = (report.score || report.viewModel || {}).screenedTypes || []
+    const score = report.score || report.viewModel || {}
+    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
     return types.length > 0
       ? `筛查提示: ${types.slice(0, 2).join('、')}`
-      : '人格筛查未见明显提示'
+      : this.keyMetrics(report).length ? '筛查未达筛查界值' : ''
   }
 })
 
@@ -222,14 +357,13 @@ registerAssessmentAdapter('ecr', {
       completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { 
-          name: '依恋类型', 
-          labels: [attachmentType || '未分类']
-        }
+        ...(attachmentType ? [{ name: '依恋类型', labels: [attachmentType] }] : []),
+        ...(avoidance != null ? [{ name: '回避维度', labels: [avoidance.toFixed(1)] }] : []),
+        ...(anxiety != null ? [{ name: '焦虑维度', labels: [anxiety.toFixed(1)] }] : []),
       ],
       headline: attachmentType
         ? `依恋类型: ${attachmentType}`
-        : '成人依恋评估完成',
+        : '',
       summary: buildEcrSummary(avoidance, anxiety),
       caution: ''
     }
@@ -238,22 +372,21 @@ registerAssessmentAdapter('ecr', {
   keyMetrics(report) {
     const score = report.score || report.viewModel || {}
     return [
-      { 
-        name: '依恋类型', 
-        labels: [score.attachmentType || '未分类']
-      }
+      ...(score.attachmentType ? [{ name: '依恋类型', labels: [score.attachmentType] }] : []),
+      ...(score.avoidance != null ? [{ name: '回避维度', labels: [Number(score.avoidance).toFixed(1)] }] : []),
+      ...(score.anxiety != null ? [{ name: '焦虑维度', labels: [Number(score.anxiety).toFixed(1)] }] : []),
     ]
   },
   
   headline(report) {
     const type = (report.score || report.viewModel || {}).attachmentType || ''
-    return type ? `依恋类型: ${type}` : '成人依恋评估完成'
+    return type ? `依恋类型: ${type}` : ''
   }
 })
 
 function buildEcrSummary(avoidance, anxiety) {
   if (avoidance == null || anxiety == null) return ''
-  return `回避维度: ${avoidance.toFixed(1)}, 焦虑维度: ${anxiety.toFixed(1)}`
+  return `回避维度: ${Number(avoidance).toFixed(1)}, 焦虑维度: ${Number(anxiety).toFixed(1)}`
 }
 
 /**
@@ -275,12 +408,12 @@ registerAssessmentAdapter('holland', {
       keyMetrics: [
         { 
           name: '主要倾向', 
-          labels: primary ? [formatHollandCode(primary)] : ['未分类']
+          labels: primary ? [formatHollandCode(primary)] : []
         }
       ],
       headline: primary
         ? `职业兴趣: ${formatHollandCode(primary)}`
-        : '职业兴趣评估完成',
+        : '',
       summary: codes.length > 0
         ? `兴趣代码: ${codes.slice(0, 3).map(formatHollandCode).join('-')}`
         : '',
@@ -290,17 +423,12 @@ registerAssessmentAdapter('holland', {
   
   keyMetrics(report) {
     const codes = (report.score || report.viewModel || {}).hollandCodes || []
-    return [
-      { 
-        name: '主要倾向', 
-        labels: codes[0] ? [formatHollandCode(codes[0])] : ['未分类']
-      }
-    ]
+    return codes[0] ? [{ name: '主要倾向', labels: [formatHollandCode(codes[0])] }] : []
   },
   
   headline(report) {
     const codes = (report.score || report.viewModel || {}).hollandCodes || []
-    return codes[0] ? `职业兴趣: ${formatHollandCode(codes[0])}` : '职业兴趣评估完成'
+    return codes[0] ? `职业兴趣: ${formatHollandCode(codes[0])}` : ''
   }
 })
 
@@ -324,20 +452,15 @@ function formatHollandCode(code) {
 registerAssessmentAdapter('loves5', {
   parsePreview(report) {
     const score = report.score || report.viewModel || {}
-    const scores = score.scores || {}
-    const primaries = score.primaries || []
-    const primary = primaries[0] || score.primaryLoveLanguage || ''
-    
-    // Map love language codes to names
-    const loveLanguageNames = {
-      'A': '肯定的言词', 'words': '肯定的言词',
-      'B': '精心的时刻', 'time': '精心的时刻',
-      'C': '接受礼物', 'gifts': '接受礼物',
-      'D': '服务的行动', 'service': '服务的行动',
-      'E': '身体的接触', 'touch': '身体的接触'
-    }
-    
-    const primaryName = loveLanguageNames[primary] || primary || '未确定'
+    const scores = extractLoves5Scores(report, score)
+    const reportedPrimaries = validLoves5Codes(score.primaries || report.result?.primaries || report.extensionData?.score?.primaries)
+    const reportedRanked = validLoves5Codes(score.ranked || report.result?.ranked || report.extensionData?.score?.ranked)
+    const primaries = scores ? ['A', 'B', 'C', 'D', 'E'].filter((code) => scores[code] === Math.max(...Object.values(scores))) : (reportedPrimaries || [])
+    const ranked = scores ? [...['A', 'B', 'C', 'D', 'E']].sort((a, b) => scores[b] - scores[a] || a.localeCompare(b)) : (reportedRanked || [])
+    const primaryNames = primaries.map((code) => LOVE_LANGUAGE_NAMES[code])
+    const primaryName = primaryNames.join('、')
+    const rows = scores ? ranked.map((code) => ({ code, name: LOVE_LANGUAGE_NAMES[code], score: scores[code], maxScore: 12, rank: ranked.indexOf(code) + 1 })) : []
+    const validPrimary = primaryNames.length > 0
     
     return {
       reportId: report.reportId,
@@ -347,59 +470,64 @@ registerAssessmentAdapter('loves5', {
       completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { name: '主要爱语', labels: [primaryName] }
+        ...(validPrimary ? [{ name: '主要爱语', labels: primaryNames }] : []),
+        ...(rows.length ? [{ name: '五项得分', labels: rows.map((row) => `${row.name} ${row.score}/12`) }] : []),
       ],
-      headline: primary ? `主要爱的语言: ${primaryName}` : '爱的语言评估完成',
-      summary: buildLoves5Summary(scores),
-      caution: ''
+      headline: validPrimary ? `主要爱语：${primaryName}` : '',
+      summary: rows.length ? buildLoves5Summary(scores) : '',
+      caution: report.provider === '5loves-h5' ? '此分享链接只包含最终五项分数，不含姓名、日期或作答记录；请核实报告归属。' : '',
+      displayPayload: rows.length ? { kind: 'loves5-bars', rows, primaries, ranked, maxScore: 12, headline: validPrimary ? `主要爱语：${primaryName}` : '' } : { kind: 'loves5-bars', rows: [], primaries: [], ranked: [], maxScore: 12, headline: '' },
     }
   },
   
   keyMetrics(report) {
     const score = report.score || report.viewModel || {}
-    const primaries = score.primaries || []
-    const primary = primaries[0] || score.primaryLoveLanguage || ''
-    const loveLanguageNames = {
-      'A': '肯定的言词', 'words': '肯定的言词',
-      'B': '精心的时刻', 'time': '精心的时刻',
-      'C': '接受礼物', 'gifts': '接受礼物',
-      'D': '服务的行动', 'service': '服务的行动',
-      'E': '身体的接触', 'touch': '身体的接触'
-    }
-    return [
-      { name: '主要爱语', labels: [loveLanguageNames[primary] || primary || '未确定'] }
-    ]
+    return this.parsePreview(report).keyMetrics
   },
   
   headline(report) {
-    const score = report.score || report.viewModel || {}
-    const primaries = score.primaries || []
-    const primary = primaries[0] || score.primaryLoveLanguage || ''
-    const loveLanguageNames = {
-      'A': '肯定的言词', 'words': '肯定的言词',
-      'B': '精心的时刻', 'time': '精心的时刻',
-      'C': '接受礼物', 'gifts': '接受礼物',
-      'D': '服务的行动', 'service': '服务的行动',
-      'E': '身体的接触', 'touch': '身体的接触'
-    }
-    const primaryName = loveLanguageNames[primary] || primary
-    return primaryName ? `主要爱的语言: ${primaryName}` : '爱的语言评估完成'
+    return this.parsePreview(report).headline
   }
 })
 
-function buildLoves5Summary(scores) {
-  if (!scores || Object.keys(scores).length === 0) return ''
-  const loveLanguageNames = {
-    'A': '肯定的言词', 'words': '肯定的言词',
-    'B': '精心的时刻', 'time': '精心的时刻',
-    'C': '接受礼物', 'gifts': '接受礼物',
-    'D': '服务的行动', 'service': '服务的行动',
-    'E': '身体的接触', 'touch': '身体的接触'
+const LOVE_LANGUAGE_NAMES = Object.freeze({ A: '肯定的言词', B: '精心的时刻', C: '接受礼物', D: '服务的行动', E: '身体的接触', words: '肯定的言词', time: '精心的时刻', gifts: '接受礼物', service: '服务的行动', touch: '身体的接触' })
+
+function validLoves5Codes(value) {
+  if (!Array.isArray(value) || !value.length) return null
+  const codes = value.map((item) => String(item?.code || item?.id || item)).map((code) => ({ words: 'A', time: 'B', gifts: 'C', service: 'D', touch: 'E' }[code] || code))
+  return codes.every((code) => ['A', 'B', 'C', 'D', 'E'].includes(code)) ? codes : null
+}
+
+function extractLoves5Scores(report, score) {
+  const candidates = [score.scores, report.result?.scores, report.extensionData?.score?.scores, report.reportContent?.scores]
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const output = {}
+    for (const [rawCode, rawValue] of Object.entries(candidate)) {
+      const code = ({ words: 'A', time: 'B', gifts: 'C', service: 'D', touch: 'E' })[rawCode] || rawCode
+      const value = rawValue === null || rawValue === undefined || rawValue === '' ? NaN : Number(rawValue)
+      if (['A', 'B', 'C', 'D', 'E'].includes(code) && Number.isFinite(value) && value >= 0 && value <= 12) output[code] = value
+    }
+    if (['A', 'B', 'C', 'D', 'E'].every((code) => Number.isFinite(output[code])) && Object.values(output).reduce((sum, value) => sum + value, 0) === 30) return output
   }
-  const items = Object.entries(scores)
-    .map(([code, score]) => `${loveLanguageNames[code] || code}: ${score}`)
-    .join(', ')
-  return items
+  const dims = [report.dimensions, report.reportContent?.dimensions, score.dimensions].find(Array.isArray)
+  if (dims?.length === 5) {
+    const output = {}
+    for (const [index, item] of dims.entries()) {
+      const code = String(item?.code || item?.id || item?.key || ['A', 'B', 'C', 'D', 'E'][index])
+      const normalCode = ({ words: 'A', time: 'B', gifts: 'C', service: 'D', touch: 'E' })[code] || code
+      const rawValue = item?.score ?? item?.value
+      const value = rawValue === null || rawValue === undefined || rawValue === '' ? NaN : Number(rawValue)
+      if (['A', 'B', 'C', 'D', 'E'].includes(normalCode) && Number.isFinite(value) && value >= 0 && value <= 12) output[normalCode] = value
+    }
+    if (['A', 'B', 'C', 'D', 'E'].every((code) => Number.isFinite(output[code])) && Object.values(output).reduce((sum, value) => sum + value, 0) === 30) return output
+  }
+  return null
+}
+
+function buildLoves5Summary(scores) {
+  if (!scores || !['A', 'B', 'C', 'D', 'E'].every((code) => Number.isFinite(scores[code]))) return ''
+  return ['A', 'B', 'C', 'D', 'E'].map((code) => `${LOVE_LANGUAGE_NAMES[code]} ${scores[code]}/12`).join(' · ')
 }
 
 /**
@@ -415,9 +543,10 @@ registerAssessmentAdapter('zhenai', {
     
     // Map dimension keys to names
     const dimNames = {
-      'A': '自我价值', 'B': '亲密关系', 'C': '家庭关系',
-      'D': '社交关系', 'E': '职业成就', 'F': '身心健康'
+      'A': '允许接纳', 'B': '自聚性', 'C': '有序性',
+      'D': '积极性', 'E': '平和性', 'F': '理解与边界'
     }
+    const normalizedDims = Array.isArray(dims) && dims.length ? dims : Object.entries(scores).map(([key, value]) => ({ key, score: value }))
     
     const lowestName = dimNames[lowest] || lowest || ''
     
@@ -429,11 +558,11 @@ registerAssessmentAdapter('zhenai', {
       completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { name: '最薄弱层', labels: [lowestName || '未确定'] },
-        { name: '总分', labels: [total != null ? String(total) : '-'] }
+        ...(lowestName ? [{ name: '最薄弱层', labels: [lowestName] }] : []),
+        ...(total != null ? [{ name: '总分', labels: [String(total)] }] : []),
       ],
-      headline: lowestName ? `最薄弱的一层: ${lowestName}` : '珍爱金字塔评估完成',
-      summary: buildZhenaiSummary(dims, dimNames),
+      headline: lowestName ? `最薄弱的一层: ${lowestName}` : '',
+      summary: buildZhenaiSummary(normalizedDims, dimNames),
       caution: ''
     }
   },
@@ -443,12 +572,12 @@ registerAssessmentAdapter('zhenai', {
     const lowest = view.lowest || ''
     const total = view.total
     const dimNames = {
-      'A': '自我价值', 'B': '亲密关系', 'C': '家庭关系',
-      'D': '社交关系', 'E': '职业成就', 'F': '身心健康'
+      'A': '允许接纳', 'B': '自聚性', 'C': '有序性',
+      'D': '积极性', 'E': '平和性', 'F': '理解与边界'
     }
     return [
-      { name: '最薄弱层', labels: [dimNames[lowest] || lowest || '未确定'] },
-      { name: '总分', labels: [total != null ? String(total) : '-'] }
+      ...(dimNames[lowest] || lowest ? [{ name: '最薄弱层', labels: [dimNames[lowest] || lowest] }] : []),
+      ...(total != null ? [{ name: '总分', labels: [String(total)] }] : []),
     ]
   },
   
@@ -456,18 +585,19 @@ registerAssessmentAdapter('zhenai', {
     const view = report.reportContent?.viewModel || {}
     const lowest = view.lowest || ''
     const dimNames = {
-      'A': '自我价值', 'B': '亲密关系', 'C': '家庭关系',
-      'D': '社交关系', 'E': '职业成就', 'F': '身心健康'
+      'A': '允许接纳', 'B': '自聚性', 'C': '有序性',
+      'D': '积极性', 'E': '平和性', 'F': '理解与边界'
     }
     const lowestName = dimNames[lowest] || lowest
-    return lowestName ? `最薄弱的一层: ${lowestName}` : '珍爱金字塔评估完成'
+    return lowestName ? `最薄弱的一层: ${lowestName}` : ''
   }
 })
 
 function buildZhenaiSummary(dims, dimNames) {
   if (!Array.isArray(dims) || dims.length === 0) return ''
   return dims
-    .map(d => `${dimNames[d.key] || d.key}: ${d.score || '-'}`)
+    .filter((d) => d.score != null)
+    .map(d => `${dimNames[d.key] || d.key}: ${d.score}`)
     .join(', ')
 }
 
@@ -761,7 +891,7 @@ registerAssessmentAdapter('juying', {
   parsePreview(report) {
     const score = report.score || report.viewModel || {}
     const total = score.total
-    const band = score.band || result.band || ''
+    const band = score.band || report.result?.band || ''
     
     // Map band IDs to names
     const bandNames = {
@@ -854,10 +984,11 @@ function createBeattieAdapter(assessmentId, assessmentName) {
         completedAt: report.completedAt || report.createdAt,
         nickname: report.nickname || '',
         keyMetrics: [
-          { name: '总分', labels: [total != null ? `${total}/${maxPossible || '-'}` : '-'] },
-          { name: '等级', labels: [bandText] }
+          ...(total != null ? [{ name: '总分', labels: [maxPossible != null ? `${total}/${maxPossible}` : String(total)] }] : []),
+          ...(band.text ? [{ name: '等级', labels: [band.text] }] : []),
+          ...(subScales.length ? [{ name: '子维度', labels: subScales.filter((item) => item?.score != null).slice(0, 4).map((item) => `${item.name || '维度'} ${item.score}`) }] : []),
         ],
-        headline: bandText !== '未确定' ? `等级: ${bandText}` : `${assessmentName}完成`,
+        headline: band.text ? `等级: ${band.text}` : '',
         summary: chapter ? `第 ${chapter} 章` : '',
         caution: '',
       }
@@ -888,8 +1019,9 @@ function createBeattieAdapter(assessmentId, assessmentName) {
       const maxPossible = view.maxPossible
       const band = view.band || {}
       return [
-        { name: '总分', labels: [total != null ? `${total}/${maxPossible || '-'}` : '-'] },
-        { name: '等级', labels: [band.text || '未确定'] }
+        ...(total != null ? [{ name: '总分', labels: [maxPossible != null ? `${total}/${maxPossible}` : String(total)] }] : []),
+        ...(band.text ? [{ name: '等级', labels: [band.text] }] : []),
+        ...(Array.isArray(view.subScales) && view.subScales.length ? [{ name: '子维度', labels: view.subScales.filter((item) => item?.score != null).slice(0, 4).map((item) => `${item.name || '维度'} ${item.score}`) }] : []),
       ]
     },
     

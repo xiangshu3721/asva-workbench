@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { assessmentFingerprint, buildAssessmentContextSection, extractAllAssessmentSummaries, extractAssessmentSummary } from './assessment-understanding.mjs'
+import { ASSESSMENT_IDS } from './assessment-registry.mjs'
 
 const makeBinding = (overrides = {}) => ({
   bindingId: 'ABD-TEST-001',
@@ -62,6 +63,29 @@ describe('assessment-understanding', () => {
     it('returns null for revoked bindings', () => {
       expect(extractAssessmentSummary(makeBinding({ sourceRevoked: true }))).toBeNull()
       expect(extractAssessmentSummary(makeBinding({ localRevoked: true }))).toBeNull()
+    })
+
+    it('requires explicit customer AI consent and a valid result instead of placeholders', () => {
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: false }))).toBeNull()
+      const invalidPreview = {
+        ...makeBinding().preview,
+        keyMetrics: [{ name: '总分', labels: ['-'] }],
+        headline: '',
+        summary: '',
+      }
+      expect(extractAssessmentSummary(makeBinding({ preview: invalidPreview }))).toBeNull()
+      expect(extractAssessmentSummary(makeBinding({ preview: { ...makeBinding().preview, assessmentId: 'pdq4' } }))).toBeNull()
+    })
+
+    it('accepts valid consented summaries for all 18 registered assessment types', () => {
+      const summaries = ASSESSMENT_IDS.map((assessmentId, index) => extractAssessmentSummary(makeBinding({
+        bindingId: `ABD-${index}`,
+        assessmentId,
+        assessmentName: assessmentId,
+        preview: { ...makeBinding().preview, assessmentId, assessmentName: assessmentId, displayPayload: { items: [{ name: '合成指标', score: 1, maxScore: 5 }] } },
+      })))
+      expect(summaries).toHaveLength(18)
+      expect(summaries.every(Boolean)).toBe(true)
     })
 
     it('returns null for unsupported assessment types', () => {
@@ -188,7 +212,7 @@ describe('assessment-understanding', () => {
       const fp1 = assessmentFingerprint([makeBinding({ bindingId: 'ABD-001' })])
       const fp2 = assessmentFingerprint([
         makeBinding({ bindingId: 'ABD-001' }),
-        makeBinding({ bindingId: 'ABD-002', assessmentId: 'beattie-anger' }),
+        makeBinding({ bindingId: 'ABD-002', assessmentId: 'beattie-anger', preview: { ...makeBinding().preview, assessmentId: 'beattie-anger', assessmentName: '愤怒测试' } }),
       ])
       expect(fp1).not.toBe(fp2)
     })

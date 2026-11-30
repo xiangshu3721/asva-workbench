@@ -8,32 +8,17 @@ import { AuthError, bearerToken, issueSession, verifySession } from './auth.mjs'
 import { generateInitialPassword } from './password-auth.mjs'
 import { featureFlags, releaseMetadata } from './release.mjs'
 import { responseHeaders } from './cors.mjs'
-import { importAssessmentFromShareUrl, readAssessmentReport } from './assessment-import.mjs'
+import { importAssessmentFromShareUrl, parseAssessmentShareUrl, readAssessmentReport } from './assessment-import.mjs'
 import { CloudBaseAssessmentStore, generateBindingId, sanitizeReportForStorage, sanitizeShareUrl, snapshotHash } from './assessment-pg-store.mjs'
-import { parseStarShareUrl } from '../shared/assessment-import-star-contract.mjs'
-import { normalizeStarReportPreview } from '../shared/assessment-import-star-contract.mjs'
 import { getAssessmentAdapter } from './assessment-adapters.mjs'
+import { hasValidAssessmentResult } from '../shared/assessment-registry.mjs'
+import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
 
 // V1.3: Enrich preview from stored snapshot when displayPayload is missing.
 // This backfills V1.3 display enhancements for reports imported before V1.3,
 // without requiring re-import. Returns the (possibly enriched) preview.
 function enrichPreviewFromSnapshot(preview, snapshot) {
-  if (!preview || !snapshot || typeof snapshot !== 'object') return preview
-  // Only enrich if displayPayload is missing and the preview has an assessmentId
-  if (preview.displayPayload) return preview
-  const assessmentId = preview.assessmentId || snapshot.assessmentId
-  if (!assessmentId) return preview
-  try {
-    const adapter = getAssessmentAdapter(assessmentId)
-    if (!adapter || typeof adapter.parsePreview !== 'function') return preview
-    const enriched = adapter.parsePreview(snapshot)
-    if (enriched?.displayPayload) {
-      return { ...preview, displayPayload: enriched.displayPayload }
-    }
-  } catch {
-    // Silently fall back to stored preview
-  }
-  return preview
+  return repairAssessmentPreview({ preview, snapshot, assessmentId: preview?.assessmentId || snapshot?.assessmentId }, getAssessmentAdapter)
 }
 
 function memorySnapshot(phase, requestId, extra = {}) {
@@ -337,7 +322,12 @@ async function handle(request, response, requestId) {
     const body = await readBody(request)
     if (!body.shareUrl || typeof body.shareUrl !== 'string') fail('缺少分享链接', 'INVALID_ARGUMENTS', 400)
     try {
-      const preview = await importAssessmentFromShareUrl(body.shareUrl)
+      if (body.customerId !== undefined) {
+        if (typeof body.customerId !== 'string' || !body.customerId) fail('目标客户无效', 'INVALID_ARGUMENTS', 400)
+        const customer = await repository.customer(actorId, body.customerId)
+        if (!customer) fail('客户不存在或无权访问', 'CUSTOMER_NOT_FOUND', 404)
+      }
+      const preview = await importAssessmentFromShareUrl(body.shareUrl, { customerId: body.customerId || '' })
       // Return preview only — no credentials stored, no binding created
       return send(request, response, 200, {
         reportId: preview.reportId,
@@ -350,7 +340,8 @@ async function handle(request, response, requestId) {
         headline: preview.headline,
         summary: preview.summary,
         caution: preview.caution,
-        provider: 'mindtest-web',
+        displayPayload: preview.displayPayload || null,
+        provider: preview.provider || 'mindtest-web',
         // Share URL sanitized: strip linkSecret before returning to client
         safeShareUrl: sanitizeShareUrl(body.shareUrl),
         importedAt: preview.importedAt,
@@ -373,16 +364,19 @@ async function handle(request, response, requestId) {
     // Parse share URL server-side
     let parsed
     try {
-      parsed = parseStarShareUrl(body.shareUrl)
+      parsed = parseAssessmentShareUrl(body.shareUrl, customerId)
     } catch (error) {
       fail('分享链接格式不正确', 'INVALID_SHARE_URL', 400)
     }
     const { reportId, linkSecret } = parsed
+    if (parsed.provider === '5loves-h5' && !body.nameConfirmedBy) {
+      fail('请先确认这份没有署名的结果属于当前客户', 'ASSESSMENT_OWNER_CONFIRMATION_REQUIRED', 400)
+    }
 
     // Re-read the FULL report from source service (not from client)
     let fullReport
     try {
-      fullReport = await readAssessmentReport(reportId, linkSecret)
+      fullReport = parsed.localReport || await readAssessmentReport(reportId, linkSecret)
     } catch (error) {
       if (error.code === 'REPORT_NOT_FOUND') fail('报告不存在或链接已失效', 'REPORT_NOT_FOUND', 404)
       if (error.code === 'TIMEOUT') fail('报告服务请求超时', 'TIMEOUT', 504)
@@ -402,6 +396,7 @@ async function handle(request, response, requestId) {
         fail('暂不支持该测评类型', 'UNSUPPORTED_ASSESSMENT', 400)
       }
       serverPreview = adapter.parsePreview(fullReport)
+      if (!hasValidAssessmentResult(serverPreview)) fail('报告缺少可验证的测评结果字段', 'ASSESSMENT_RESULT_MISSING', 400)
     } catch (error) {
       fail('报告内容不符合预期格式', 'INVALID_REPORT_CONTENT', 400)
     }
@@ -413,7 +408,7 @@ async function handle(request, response, requestId) {
     // Check name mismatch (Issue #113)
     const reportNickname = serverPreview.nickname || ''
     const customerName = customer.name || customer.nickname || customer.id
-    const nameMismatch = reportNickname && customerName && reportNickname !== customerName
+    const nameMismatch = !reportNickname || Boolean(customerName && reportNickname !== customerName)
 
     // By default, name mismatch shows warning but allows mentor to confirm
     // V1.0.1: Remove strict blocking, allow mentor confirmation
@@ -442,7 +437,7 @@ async function handle(request, response, requestId) {
     const store = getAssessmentStore()
     try {
       const result = await store.bindReport({
-        provider: 'mindtest-web',
+        provider: parsed.provider || 'mindtest-web',
         reportId: fullReport.reportId,
         assessmentId: serverPreview.assessmentId || fullReport.assessmentId || 'star',
         assessmentName: serverPreview.assessmentName || fullReport.assessmentName || '职业六芒星',
@@ -512,11 +507,15 @@ async function handle(request, response, requestId) {
       // V1.3: Enrich stored previews from snapshots when displayPayload is missing.
       // This backfills V1.3 visualizations for reports imported before the upgrade.
       // snapshot is stripped before sending to frontend (not exposed to client).
-      const enriched = (assessments || []).map(a => {
+      const enriched = await Promise.all((assessments || []).map(async a => {
         const enrichedPreview = enrichPreviewFromSnapshot(a.preview, a.snapshot)
+        if (a.snapshot && typeof a.snapshot === 'object' && a.preview?.displayPayloadVersion !== 'v1.4') {
+          const cacheValue = enrichedPreview || { assessmentId: a.assessmentId || a.snapshot.assessmentId || '', displayPayloadVersion: 'v1.4', resultState: 'INVALID_SNAPSHOT' }
+          try { await store.repairPreview?.(a.bindingId, a.snapshotHash, cacheValue) } catch { /* Safe read path still returns the parsed result. */ }
+        }
         const { snapshot: _omit, ...rest } = a
         return { ...rest, preview: enrichedPreview }
-      })
+      }))
       const body = { customerId, assessments: enriched }
       return send(request, response, 200, body, requestId)
     } catch (error) {
@@ -858,7 +857,7 @@ async function handle(request, response, requestId) {
     // Parse new share URL to get reportId
     let parsed
     try {
-      parsed = parseStarShareUrl(newShareUrl)
+      parsed = parseAssessmentShareUrl(newShareUrl, binding.customerId)
     } catch (error) {
       return send(request, response, 400, {
         error: '分享链接格式不正确',
@@ -879,7 +878,7 @@ async function handle(request, response, requestId) {
     // Read full report from source service
     let fullReport
     try {
-      fullReport = await readAssessmentReport(parsed.reportId, parsed.linkSecret)
+      fullReport = parsed.localReport || await readAssessmentReport(parsed.reportId, parsed.linkSecret)
     } catch (err) {
       if (err.code === 'REPORT_NOT_FOUND') return send(request, response, 404, { error: '报告不存在或链接已失效', code: 'REPORT_NOT_FOUND' }, requestId)
       if (err.code === 'TIMEOUT') return send(request, response, 504, { error: '报告服务请求超时', code: 'TIMEOUT' }, requestId)
@@ -899,6 +898,9 @@ async function handle(request, response, requestId) {
         return send(request, response, 400, { error: '暂不支持该测评类型', code: 'UNSUPPORTED_ASSESSMENT' }, requestId)
       }
       serverPreview = adapter.parsePreview(fullReport)
+      if (!hasValidAssessmentResult(serverPreview)) {
+        return send(request, response, 400, { error: '报告缺少可验证的测评结果字段', code: 'ASSESSMENT_RESULT_MISSING' }, requestId)
+      }
     } catch (error) {
       return send(request, response, 400, { error: '报告内容不符合预期格式', code: 'INVALID_REPORT_CONTENT' }, requestId)
     }

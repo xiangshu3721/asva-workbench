@@ -67,24 +67,17 @@ describe('V1.3 — server enrichment from snapshot', () => {
 describe('V1.3 — frontend button rules', () => {
   const appSource = readFileSync(appPath, 'utf8')
 
-  it('frontend defines H5_CAPABLE_ASSESSMENT_IDS with 8 entries (including sefs)', () => {
-    expect(appSource).toContain('H5_CAPABLE_ASSESSMENT_IDS')
-    expect(appSource).toContain("'star'")
-    expect(appSource).toContain("'beattie-emotional-health'")
-    expect(appSource).toContain("'beattie-anger'")
-    expect(appSource).toContain("'beattie-fear'")
-    expect(appSource).toContain("'beattie-drama'")
-    expect(appSource).toContain("'beattie-guilt'")
-    expect(appSource).toContain("'beattie-grief'")
-    expect(appSource).toContain("'sefs'")
+  it('frontend reads H5 capability from the unified registry', () => {
+    expect(appSource).toContain('hasH5ShareCapability')
+    expect(appSource).not.toContain('const H5_CAPABLE_ASSESSMENT_IDS')
   })
 
-  it('frontend shows "查看原报告" only for H5-capable with stored URL', () => {
-    expect(appSource).toContain('isH5Capable && hasStoredUrl')
+  it('frontend shows "查看原报告" whenever the binding has a stored source URL', () => {
+    expect(appSource).toContain('{hasStoredUrl && (')
     expect(appSource).toContain('查看原报告')
   })
 
-  it('frontend shows "补充原报告链接" for H5-capable without stored URL', () => {
+  it('frontend shows "补充原报告链接" for H5-capable reports without a stored URL', () => {
     expect(appSource).toContain('isH5Capable && !hasStoredUrl')
     expect(appSource).toContain('补充原报告链接')
   })
