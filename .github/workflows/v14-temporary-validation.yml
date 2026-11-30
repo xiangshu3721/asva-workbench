@@ -38,18 +38,24 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - name: Prepare isolated PostgreSQL schema
+      - name: Prepare isolated PostgreSQL schemas
         run: |
-          psql -v ON_ERROR_STOP=1 -d asva_assessment_test -c "CREATE TABLE public.asva_config (key text PRIMARY KEY, value text NOT NULL)"
-          psql -v ON_ERROR_STOP=1 -d asva_assessment_test -c "INSERT INTO public.asva_config (key, value) VALUES ('encryption_key', 'synthetic-test-key-only')"
-          for migration in \
-            cloudbase/migrations/20261124180000_asva_assessment_bindings.sql \
-            cloudbase/migrations/20261125200000_asva_assessment_ux_optimization.sql \
-            cloudbase/migrations/20261126120000_fix_encryption_key_reading.sql \
-            cloudbase/migrations/20261128100000_v13_fix_list_snapshot_and_share_url.sql \
-            cloudbase/migrations/20261130190000_v14_lazy_assessment_preview_repair.sql
+          for database in asva_assessment_test asva_assessment_http_e2e asva_assessment_v101
           do
-            psql -v ON_ERROR_STOP=1 -d asva_assessment_test -f "$migration"
+            if [ "$database" != "asva_assessment_test" ]; then
+              psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database"
+            fi
+            psql -v ON_ERROR_STOP=1 -d "$database" -c "CREATE TABLE public.asva_config (key text PRIMARY KEY, value text NOT NULL)"
+            psql -v ON_ERROR_STOP=1 -d "$database" -c "INSERT INTO public.asva_config (key, value) VALUES ('encryption_key', 'synthetic-test-key-only')"
+            for migration in \
+              cloudbase/migrations/20261124180000_asva_assessment_bindings.sql \
+              cloudbase/migrations/20261125200000_asva_assessment_ux_optimization.sql \
+              cloudbase/migrations/20261126120000_fix_encryption_key_reading.sql \
+              cloudbase/migrations/20261128100000_v13_fix_list_snapshot_and_share_url.sql \
+              cloudbase/migrations/20261130190000_v14_lazy_assessment_preview_repair.sql
+            do
+              psql -v ON_ERROR_STOP=1 -d "$database" -f "$migration"
+            done
           done
       - run: npm test -- --reporter=dot
       - run: npm run typecheck
