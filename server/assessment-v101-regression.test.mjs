@@ -47,7 +47,10 @@ const SYNTHETIC_REPORT_V2 = {
 const SHARE_URL_V1 = 'https://xiangshu3721.github.io/mindtest-web/r/#rpt_v101_01.v1_secret_abc'
 const SHARE_URL_V2 = 'https://xiangshu3721.github.io/mindtest-web/r/#rpt_v101_02.v2_secret_xyz'
 
-vi.mock('./assessment-import.mjs', () => ({
+vi.mock('./assessment-import.mjs', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+  ...actual,
   importAssessmentFromShareUrl: vi.fn(async () => ({
     reportId: 'rpt_v101_01',
     assessmentId: 'star',
@@ -79,7 +82,8 @@ vi.mock('./assessment-import.mjs', () => ({
     err.code = 'REPORT_NOT_FOUND'
     throw err
   }),
-}))
+  }
+})
 
 vi.mock('../shared/assessment-import-star-contract.mjs', () => ({
   parseStarShareUrl: vi.fn((url) => {

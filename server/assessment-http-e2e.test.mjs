@@ -26,7 +26,10 @@ const SYNTHETIC_FULL_REPORT = {
 
 const SYNTHETIC_SHARE_URL = 'https://xiangshu3721.github.io/mindtest-web/r/#rpt_http_e2e_01.synthetic_secret_abc123'
 
-vi.mock('./assessment-import.mjs', () => ({
+vi.mock('./assessment-import.mjs', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+  ...actual,
   importAssessmentFromShareUrl: vi.fn(async (shareUrl) => ({
     reportId: 'rpt_http_e2e_01',
     assessmentId: 'star',
@@ -47,7 +50,8 @@ vi.mock('./assessment-import.mjs', () => ({
     err.code = 'REPORT_NOT_FOUND'
     throw err
   }),
-}))
+  }
+})
 
 vi.mock('../shared/assessment-import-star-contract.mjs', () => ({
   parseStarShareUrl: vi.fn((url) => {
