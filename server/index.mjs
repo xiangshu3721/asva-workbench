@@ -898,9 +898,6 @@ async function handle(request, response, requestId) {
         return send(request, response, 400, { error: '暂不支持该测评类型', code: 'UNSUPPORTED_ASSESSMENT' }, requestId)
       }
       serverPreview = adapter.parsePreview(fullReport)
-      if (!hasValidAssessmentResult(serverPreview)) {
-        return send(request, response, 400, { error: '报告缺少可验证的测评结果字段', code: 'ASSESSMENT_RESULT_MISSING' }, requestId)
-      }
     } catch (error) {
       return send(request, response, 400, { error: '报告内容不符合预期格式', code: 'INVALID_REPORT_CONTENT' }, requestId)
     }
@@ -912,6 +909,9 @@ async function handle(request, response, requestId) {
         error: `新报告类型与原标题报告不一致，无法更新`,
         code: 'ASSESSMENT_TYPE_MISMATCH',
       }, requestId)
+    }
+    if (!hasValidAssessmentResult(serverPreview)) {
+      return send(request, response, 400, { error: '报告缺少可验证的测评结果字段', code: 'ASSESSMENT_RESULT_MISSING' }, requestId)
     }
 
     // Sanitize report for storage
