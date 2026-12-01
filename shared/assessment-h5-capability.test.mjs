@@ -20,16 +20,9 @@ describe('V1.3 — H5 share capability', () => {
     }
   })
 
-  it('exactly 8 assessments have H5 capability', () => {
-    expect(H5_CAPABLE_ASSESSMENT_IDS.size).toBe(8)
-  })
-
-  it('scl90 does NOT have H5 share capability', () => {
-    expect(hasH5ShareCapability('scl90')).toBe(false)
-  })
-
-  it('pdq4 does NOT have H5 share capability', () => {
-    expect(hasH5ShareCapability('pdq4')).toBe(false)
+  it('uses one H5 share-capability registry for all confirmed share-report pages', () => {
+    expect(H5_CAPABLE_ASSESSMENT_IDS.size).toBe(14)
+    for (const id of ['scl90', 'pdq4', 'loves5', 'holland', 'zhenai', 'sensmap']) expect(hasH5ShareCapability(id)).toBe(true)
   })
 
   it('ecr does NOT have H5 share capability', () => {

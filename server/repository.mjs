@@ -14,6 +14,8 @@ import { CHANGE_TYPES, CONFLICT_RESOLUTIONS, CONFLICT_STATUSES, CONFLICT_TYPES, 
 import { isSnapshotEvidence, materializeCustomerProfile, shouldAutoConfirmEvidence, summaryInputFingerprint } from '../shared/profile-materialization.mjs'
 import { buildCustomerUnderstandingContext, createLocalCustomerUnderstanding, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_UNDERSTANDING_VERSION, qualityCheckCustomerUnderstanding, understandingInputFingerprint, understandingBaseFingerprint } from '../shared/customer-understanding.mjs'
 import { extractAllAssessmentSummaries, assessmentResultFingerprint } from '../shared/assessment-understanding.mjs'
+import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
+import { getAssessmentAdapter } from './assessment-adapters.mjs'
 import { AUTO_RECOVERY_CIRCUIT_MAX_PER_DAY, AUTO_RETRY_CAP_REACHED, formatAutomaticProcessingFailure, hasReachedAutoRetryCap, isNonRetryableAutoProcessingError, isStaleProcessing, processingErrorCode, shouldAutoRecoverSource } from '../shared/processing-contract.mjs'
 import { buildBasicDashboard } from './basic-dashboard.mjs'
 import { boundedReadAfterWrite, READ_AFTER_WRITE_DELAYS_MS, RECENT_WRITE_WINDOW_MS } from './read-after-write.mjs'
@@ -1942,7 +1944,15 @@ export class FeishuRepository {
         this.assessmentStore.getCustomerAssessments(customerId),
         timeoutPromise,
       ])
-      const summaries = extractAllAssessmentSummaries(bindings || [])
+      const repairedBindings = await Promise.all((bindings || []).map(async (binding) => {
+        const preview = repairAssessmentPreview(binding, getAssessmentAdapter)
+        if (binding?.snapshot && typeof binding.snapshot === 'object' && binding.preview?.displayPayloadVersion !== 'v1.4') {
+          const cacheValue = preview || { assessmentId: binding.assessmentId || binding.snapshot.assessmentId || '', displayPayloadVersion: 'v1.4', resultState: 'INVALID_SNAPSHOT' }
+          try { await this.assessmentStore.repairPreview?.(binding.bindingId, binding.snapshotHash, cacheValue) } catch { /* Use the reparsed result for this request. */ }
+        }
+        return { ...binding, preview }
+      }))
+      const summaries = extractAllAssessmentSummaries(repairedBindings)
       return { status: 'OK', summaries, errorCode: '' }
     } catch (error) {
       const errorCode = error?.code || 'ASSESSMENT_READ_FAILED'

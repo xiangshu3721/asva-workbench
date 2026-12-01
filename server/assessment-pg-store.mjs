@@ -298,6 +298,13 @@ export class CloudBaseAssessmentStore {
     }
   }
 
+  /** Persist a lazily recomputed safe preview if the immutable snapshot is unchanged. */
+  async repairPreview(bindingId, snapshotHash, preview) {
+    if (!bindingId || !snapshotHash || !preview || typeof preview !== 'object') return false
+    const result = await this.rpc('repair_preview', { bindingId, snapshotHash, preview, now: this.clock().toISOString() })
+    return result?.repaired === true || result?.idempotent === true
+  }
+
   async getCustomerAssessmentHistory(customerId, assessmentId) {
     if (!customerId) return []
     try {
