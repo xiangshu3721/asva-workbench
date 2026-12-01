@@ -93,6 +93,159 @@ const dimensionNames = {
   RIA: '现实型', R: '关系感受', I: '研究型', A2: '艺术型', S: '社会型', E3: '企业型', C2: '常规型',
 }
 
+function finiteAssessmentNumber(value) {
+  if (value && typeof value === 'object') value = value.mean ?? value.score ?? value.value ?? value.average ?? value.avg
+  if (typeof value === 'string' && !value.trim()) return null
+  const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN
+  return Number.isFinite(number) ? number : null
+}
+
+function firstDisplayText(...values) {
+  for (const value of values) {
+    const text = displayText(value)
+    if (text) return text
+  }
+  return ''
+}
+
+const ROOT_MODULES = Object.freeze([
+  ['subjectivity', '主体性', '#8b5cf6'],
+  ['emotion', '情感力', '#3b82f6'],
+  ['relationship', '关系力', '#22a06b'],
+  ['value', '价值力', '#f59e0b'],
+])
+const ROOT_ABILITIES = Object.freeze([
+  ['self_awareness', '自我认知'], ['autonomy_boundary', '自主边界'],
+  ['emotion_awareness', '情绪觉察'], ['emotional_independence', '情感独立'],
+  ['listening_understanding', '倾听理解'], ['gentle_expression', '柔和表达'],
+  ['self_worth', '自我价值感'], ['value_realization', '价值实现力'],
+])
+
+function rootGroupValues(candidates, definition) {
+  const allowed = new Set(definition.map(([id]) => id))
+  const values = new Map()
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object') continue
+    const entries = Array.isArray(candidate)
+      ? candidate.map((item) => [item?.id || item?.moduleId || item?.abilityId || item?.dimensionId || item?.key, item])
+      : Object.entries(candidate)
+    for (const [rawId, raw] of entries) {
+      const id = String(rawId || '').trim()
+      if (!allowed.has(id) || values.has(id)) continue
+      const item = raw && typeof raw === 'object' ? raw : { score: raw }
+      const score = finiteAssessmentNumber(item.score ?? item.mean ?? item.value ?? item.total ?? item.percentage)
+      if (score == null) continue
+      values.set(id, { id, score, maxScore: 100, levelLabel: firstDisplayText(item.levelLabel, item.level_label, item.level?.label, item.level?.name, item.level), color: definition.find(([key]) => key === id)?.[2] })
+    }
+  }
+  return definition.flatMap(([id, name, color]) => {
+    const value = values.get(id)
+    return value ? [{ ...value, name, color }] : []
+  })
+}
+
+function resolveRootValues(report) {
+  const view = report.reportContent?.viewModel || report.viewModel || {}
+  const extension = report.extensionData?.score || {}
+  const modules = rootGroupValues([view.modules, view.moduleScores, extension.moduleScores, report.dimensions], ROOT_MODULES)
+  const abilities = rootGroupValues([view.abilities, view.dimensionScores, extension.dimensionScores, report.dimensions], ROOT_ABILITIES)
+  return { modules, abilities }
+}
+
+function ecrSources(report) {
+  return [
+    report.reportContent?.viewModel,
+    report.viewModel,
+    report.result?.viewModel,
+    report.result,
+    report.score,
+    report.extensionData?.score,
+    report.reportContent,
+    report,
+  ].filter((source) => source && typeof source === 'object')
+}
+
+function ecrDimensionValue(report, keys, ids) {
+  for (const source of ecrSources(report)) {
+    for (const key of keys) {
+      if (source[key] != null) {
+        const value = finiteAssessmentNumber(source[key])
+        if (value != null) return value
+      }
+    }
+    const dimensions = source.dimensions
+    const entries = Array.isArray(dimensions) ? dimensions : dimensions && typeof dimensions === 'object' ? Object.entries(dimensions).map(([id, item]) => ({ id, ...(item && typeof item === 'object' ? item : { mean: item }) })) : []
+    const match = entries.find((item) => ids.includes(String(item?.id || item?.code || item?.key || '').toLowerCase()))
+    if (match) {
+      const value = finiteAssessmentNumber(match.mean ?? match.score ?? match.value ?? match)
+      if (value != null) return value
+    }
+  }
+  return null
+}
+
+function ecrDisplayData(report) {
+  const view = report.reportContent?.viewModel || report.result?.viewModel || report.viewModel || report.score || {}
+  const result = report.result || view.result || {}
+  const avoidance = ecrDimensionValue(report, ['avoidance', 'avoidanceMean', 'avoidance_mean'], ['avoidance', 'attachment_avoidance', '回避', '回避维度'])
+  const anxiety = ecrDimensionValue(report, ['anxiety', 'anxietyMean', 'anxiety_mean'], ['anxiety', 'attachment_anxiety', '焦虑', '焦虑维度'])
+  const typeName = firstDisplayText(
+    view.type?.name, report.result?.type?.name, report.extensionData?.score?.type?.name,
+    view.attachmentType, view.attachment_type, view.attachmentStyle, view.typeName,
+    report.result?.attachmentType, report.extensionData?.score?.attachmentType,
+  )
+  const resultLabel = firstDisplayText(view.result?.label, result.label, report.result?.result?.label, report.extensionData?.score?.result?.label)
+  const attachmentType = typeName || resultLabel
+  const interpretation = firstDisplayText(
+    view.interpretation, view.explanation, view.analysis, view.description,
+    result.interpretation, result.explanation, result.analysis,
+    report.reportContent?.interpretation, report.extensionData?.score?.interpretation,
+  )
+  const parallel = displayList(view.parallelResults ?? view.parallel_results ?? result.parallelResults ?? result.parallel_results)
+  const discriminantType = firstDisplayText(view.discriminantType, view.discriminant_type, view.judgmentType, view.judgementType, result.discriminantType, result.discriminant_type)
+  const quadrantResult = firstDisplayText(view.quadrantResult, view.quadrant_result, view.fourQuadrantResult, view.attachmentQuadrant, view.quadrant, result.quadrantResult, result.quadrant_result, result.quadrant)
+  return { avoidance, anxiety, attachmentType, resultLabel, interpretation, parallel, discriminantType, quadrantResult }
+}
+
+function pdqData(report) {
+  const view = report.reportContent?.viewModel || report.viewModel || report.result?.viewModel || report.score || report.result || {}
+  const extension = report.extensionData?.score || {}
+  const sources = [view, report.result, extension, report]
+  let scales = []
+  for (const source of sources) {
+    const candidate = source?.scales || source?.dimensions
+    if (Array.isArray(candidate) && candidate.length) { scales = candidate; break }
+  }
+  if (!scales.length && Array.isArray(report.dimensions)) scales = report.dimensions
+  let positiveScales = []
+  for (const source of sources) {
+    const candidate = source?.positiveScales ?? source?.positive_scales
+    if (Array.isArray(candidate)) { positiveScales = candidate; break }
+  }
+  const positiveIds = new Set(positiveScales.map((item) => String(typeof item === 'object' ? item.id || item.code || item.key || item.name || item.label || '' : item).trim().toLowerCase()).filter(Boolean))
+  const scaleResults = scales.map((item) => {
+    const key = String(item?.id || item?.code || item?.key || item?.name || '').trim().toLowerCase()
+    const isPositive = typeof item?.positive === 'boolean' ? item.positive : positiveIds.has(key) ? true : null
+    return { ...item, positive: isPositive, name: displayText(item?.name || item?.label || item?.id || item?.code || item?.key), score: finiteAssessmentNumber(item?.score ?? item?.mean ?? item?.value), maxScore: finiteAssessmentNumber(item?.maxScore ?? item?.max ?? item?.maximum), cutoff: finiteAssessmentNumber(item?.cutoff ?? item?.threshold) }
+  })
+  const positiveNames = []
+  for (const item of positiveScales) {
+    const name = displayText(item?.name || item?.label || item?.id || item?.code || item?.key || item)
+    if (name && !positiveNames.includes(name)) positiveNames.push(name)
+  }
+  for (const item of scaleResults) if (item.positive && item.name && !positiveNames.includes(item.name)) positiveNames.push(item.name)
+  const countRaw = sources.map((source) => finiteAssessmentNumber(source?.positiveCount ?? source?.positive_count)).find((value) => value != null)
+  const positiveCount = positiveNames.length ? positiveNames.length : countRaw
+  const verdict = firstDisplayText(view.verdict, view.result?.verdict, view.result?.label, report.result?.verdict, report.result?.label, extension.verdict)
+  const screenedTypes = sources.flatMap((source) => Array.isArray(source?.screenedTypes) ? source.screenedTypes : Array.isArray(source?.screened_types) ? source.screened_types : [])[0] || []
+  const anyPositive = positiveNames.length > 0 || (positiveCount != null && positiveCount > 0) || scaleResults.some((item) => item.positive)
+  const everyScaleKnown = scaleResults.length >= 12 && scaleResults.every((item) => typeof item.positive === 'boolean')
+  const explicitlyNegative = verdict && /未达|阴性|无阳性|未发现|不符合/.test(verdict)
+  const completeNegative = !anyPositive && (explicitlyNegative || (positiveCount === 0 && everyScaleKnown) || (positiveCount == null && everyScaleKnown))
+  const resolvedCount = positiveCount ?? (anyPositive ? positiveNames.length : completeNegative ? 0 : null)
+  return { scales: scaleResults, positiveNames, positiveCount: resolvedCount, verdict, screenedTypes, anyPositive, completeNegative }
+}
+
 const HOLLAND_DIMENSIONS = Object.freeze({ R: '现实型', I: '研究型', A: '艺术型', S: '社会型', E: '企业型', C: '常规型' })
 const HOLLAND_ORDER = Object.keys(HOLLAND_DIMENSIONS)
 
@@ -168,6 +321,19 @@ function buildDisplayPayload(id, report, preview, kind) {
     items = asItems(candidate)
     if (items.length) break
   }
+  if (id === 'ecr') {
+    const ecr = ecrDisplayData(report)
+    items = [
+      { name: '依恋回避', score: ecr.avoidance, minScore: 1, maxScore: 7 },
+      { name: '依恋焦虑', score: ecr.anxiety, minScore: 1, maxScore: 7 },
+    ].filter((item) => item.score != null)
+  }
+  if (id === 'pdq4') {
+    const pdq = pdqData(report)
+    items = pdq.scales.filter((item) => item.score != null).map((item) => ({
+      id: item.id, name: item.name, score: item.score, maxScore: item.maxScore, threshold: item.cutoff, positive: item.positive,
+    }))
+  }
   if (id === 'zhenai') {
     const zhenaiNames = { A: '允许接纳', B: '自聚性', C: '有序性', D: '积极性', E: '平和性', F: '理解与边界' }
     const zhenaiOrder = ['A', 'B', 'C', 'D', 'E', 'F']
@@ -187,12 +353,6 @@ function buildDisplayPayload(id, report, preview, kind) {
     items = items.map((item) => ({ ...item, maxScore: item.maxScore ?? 100, _order: order.indexOf(idOf(item)) }))
       .sort((a, b) => (a._order < 0 ? 99 : a._order) - (b._order < 0 ? 99 : b._order))
       .map(({ _order, ...item }) => item)
-  }
-  if (id === 'ecr' && !items.length) {
-    items = [
-      { name: '依恋回避', score: numeric(view.avoidance), maxScore: numeric(view.max) },
-      { name: '依恋焦虑', score: numeric(view.anxiety), maxScore: numeric(view.max) },
-    ].filter((item) => item.score != null)
   }
   let hollandCode = ''
   let hollandTopDimensions = []
@@ -227,6 +387,7 @@ function buildDisplayPayload(id, report, preview, kind) {
   const psychologicalFeatures = id === 'juying' ? displayList(view.psychologicalFeatures ?? view.psychological_features ?? view.psychologicalTraits ?? view.psychological_traits ?? view.psychology ?? view.psychologicalCharacteristics ?? report.reportContent?.psychologicalFeatures ?? report.result?.psychologicalFeatures ?? report.psychologicalFeatures) : []
   const behavioralFeatures = id === 'juying' ? displayList(view.behavioralFeatures ?? view.behavioral_features ?? view.behavioralTraits ?? view.behavioral_traits ?? view.behavior ?? view.behavioralCharacteristics ?? report.reportContent?.behavioralFeatures ?? report.result?.behavioralFeatures ?? report.behavioralFeatures) : []
   const interpretation = id === 'juying' ? displayText(view.coreInterpretation ?? view.core_interpretation ?? view.originalInterpretation ?? view.interpretation ?? view.analysis ?? report.reportContent?.coreInterpretation ?? report.result?.coreInterpretation ?? report.coreInterpretation) : ''
+  const ecr = id === 'ecr' ? ecrDisplayData(report) : null
   return {
     kind,
     items,
@@ -240,6 +401,7 @@ function buildDisplayPayload(id, report, preview, kind) {
     interpretation,
     hollandCode,
     hollandTopDimensions,
+    ...(ecr ? { ecrResultLabel: ecr.resultLabel, ecrInterpretation: ecr.interpretation, ecrParallelResults: ecr.parallel, ecrDiscriminantType: ecr.discriminantType, ecrQuadrantResult: ecr.quadrantResult } : {}),
     primary: displayText(view.attachmentType || view.primary),
     colors: { scl90: '#4d7d68', pdq4: '#8d5361', ecr: '#875b65', holland: '#354b78', zhenai: '#597d77', root: '#426957', gcd: '#2f684f', sensmap: '#557d70', juying: '#41648a' }[id] || '#52745d',
   }
@@ -382,53 +544,29 @@ function buildScl90Summary(score) {
  */
 registerAssessmentAdapter('pdq4', {
   parsePreview(report) {
-    const score = report.score || report.viewModel || {}
-    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
-    const scales = Array.isArray(score.scales) ? score.scales : (Array.isArray(report.dimensions) ? report.dimensions : [])
-    const completeNegative = types.length === 0 && scales.length >= 12 && scales.every((scale) => scale?.score != null || scale?.positive != null)
-    
+    const data = pdqData(report)
+    const screenedTypes = data.screenedTypes.map(displayText).filter(Boolean)
+    const positiveNames = data.positiveNames.length ? data.positiveNames : screenedTypes
+    const verdict = data.verdict
+    const conclusion = verdict || (data.anyPositive ? `达到筛查界值 ${data.positiveCount ?? positiveNames.length ?? ''} 项` : data.completeNegative ? '筛查未达筛查界值' : '')
+    const headline = data.anyPositive
+      ? `${conclusion ? `${conclusion}；` : '筛查提示：'}${positiveNames.length ? `达到划界的维度：${positiveNames.join('、')}` : ''}`
+      : conclusion
+    const keyMetrics = [
+      ...(conclusion ? [{ name: '筛查结论', labels: [conclusion] }] : []),
+      ...(data.positiveCount != null ? [{ name: '阳性维度数', labels: [String(data.positiveCount)] }] : []),
+      ...(positiveNames.length ? [{ name: '达到划界的维度', labels: positiveNames }] : []),
+    ]
     return {
-      reportId: report.reportId,
-      assessmentId: 'pdq4',
-      assessmentName: 'PDQ-4+ 人格筛查',
-      assessmentVersion: report.assessmentVersion || '1.0',
-      completedAt: report.completedAt || report.createdAt,
-      nickname: report.nickname || '',
-      keyMetrics: [
-        { 
-          name: '筛查类型', 
-          labels: types.length > 0 ? types.slice(0, 3) : (completeNegative ? ['未达筛查界值'] : [])
-        }
-      ],
-      headline: types.length > 0
-        ? `筛查提示: ${types.slice(0, 3).join('、')}`
-        : completeNegative ? '筛查未达筛查界值' : '',
-      summary: completeNegative || types.length ? `共筛查 ${types.length} 种人格类型` : '',
-      caution: types.length > 0 ? '筛查结果仅供参考,不代表诊断' : ''
+      reportId: report.reportId, assessmentId: 'pdq4', assessmentName: 'PDQ-4+ 人格筛查',
+      assessmentVersion: report.assessmentVersion || '1.0', completedAt: report.completedAt || report.createdAt,
+      nickname: report.nickname || '', keyMetrics, headline,
+      summary: [conclusion, positiveNames.length ? `达到划界的维度：${positiveNames.join('、')}` : '', screenedTypes.length ? `原版筛查类型：${screenedTypes.join('、')}` : ''].filter(Boolean).join('；'),
+      caution: data.anyPositive ? '筛查结果仅供参考，不代表诊断' : '',
     }
   },
-  
-  keyMetrics(report) {
-    const score = report.score || report.viewModel || {}
-    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
-    const scales = Array.isArray(score.scales) ? score.scales : (Array.isArray(report.dimensions) ? report.dimensions : [])
-    const completeNegative = types.length === 0 && scales.length >= 12 && scales.every((scale) => scale?.score != null || scale?.positive != null)
-    if (!types.length && !completeNegative) return []
-    return [
-      { 
-        name: '筛查类型', 
-        labels: types.length > 0 ? types.slice(0, 3) : ['未达界值']
-      }
-    ]
-  },
-  
-  headline(report) {
-    const score = report.score || report.viewModel || {}
-    const types = Array.isArray(score.screenedTypes) ? score.screenedTypes : []
-    return types.length > 0
-      ? `筛查提示: ${types.slice(0, 2).join('、')}`
-      : this.keyMetrics(report).length ? '筛查未达筛查界值' : ''
-  }
+  keyMetrics(report) { return this.parsePreview(report).keyMetrics },
+  headline(report) { return this.parsePreview(report).headline },
 })
 
 /**
@@ -436,49 +574,33 @@ registerAssessmentAdapter('pdq4', {
  */
 registerAssessmentAdapter('ecr', {
   parsePreview(report) {
-    const score = report.score || report.viewModel || {}
-    const avoidance = score.avoidance ?? null
-    const anxiety = score.anxiety ?? null
-    const attachmentType = score.attachmentType || ''
-    
+    const data = ecrDisplayData(report)
+    const fmt = (value) => value == null ? '' : value.toFixed(1)
+    const keyMetrics = [
+      ...(data.attachmentType ? [{ name: '依恋类型', labels: [data.attachmentType] }] : []),
+      ...(data.avoidance != null ? [{ name: '依恋回避均分', labels: [fmt(data.avoidance)] }] : []),
+      ...(data.anxiety != null ? [{ name: '依恋焦虑均分', labels: [fmt(data.anxiety)] }] : []),
+      ...(data.discriminantType ? [{ name: '判别类型', labels: [data.discriminantType] }] : []),
+      ...(data.quadrantResult ? [{ name: '四象限结果', labels: [data.quadrantResult] }] : []),
+      ...(data.parallel.length ? [{ name: '并列结果', labels: data.parallel }] : []),
+      ...(data.interpretation ? [{ name: '原版解释', labels: [data.interpretation] }] : []),
+    ]
     return {
-      reportId: report.reportId,
-      assessmentId: 'ecr',
-      assessmentName: 'ECR 成人依恋',
-      assessmentVersion: report.assessmentVersion || '1.0',
-      completedAt: report.completedAt || report.createdAt,
-      nickname: report.nickname || '',
-      keyMetrics: [
-        ...(attachmentType ? [{ name: '依恋类型', labels: [attachmentType] }] : []),
-        ...(avoidance != null ? [{ name: '回避维度', labels: [avoidance.toFixed(1)] }] : []),
-        ...(anxiety != null ? [{ name: '焦虑维度', labels: [anxiety.toFixed(1)] }] : []),
-      ],
-      headline: attachmentType
-        ? `依恋类型: ${attachmentType}`
-        : '',
-      summary: buildEcrSummary(avoidance, anxiety),
-      caution: ''
+      reportId: report.reportId, assessmentId: 'ecr', assessmentName: 'ECR 成人依恋',
+      assessmentVersion: report.assessmentVersion || '1.0', completedAt: report.completedAt || report.createdAt,
+      nickname: report.nickname || '', keyMetrics,
+      headline: data.attachmentType ? `依恋类型：${data.attachmentType}` : data.resultLabel ? `原版结果：${data.resultLabel}` : '',
+      summary: buildEcrSummary(data.avoidance, data.anxiety),
+      caution: '',
     }
   },
-  
-  keyMetrics(report) {
-    const score = report.score || report.viewModel || {}
-    return [
-      ...(score.attachmentType ? [{ name: '依恋类型', labels: [score.attachmentType] }] : []),
-      ...(score.avoidance != null ? [{ name: '回避维度', labels: [Number(score.avoidance).toFixed(1)] }] : []),
-      ...(score.anxiety != null ? [{ name: '焦虑维度', labels: [Number(score.anxiety).toFixed(1)] }] : []),
-    ]
-  },
-  
-  headline(report) {
-    const type = (report.score || report.viewModel || {}).attachmentType || ''
-    return type ? `依恋类型: ${type}` : ''
-  }
+  keyMetrics(report) { return this.parsePreview(report).keyMetrics },
+  headline(report) { return this.parsePreview(report).headline },
 })
 
 function buildEcrSummary(avoidance, anxiety) {
-  if (avoidance == null || anxiety == null) return ''
-  return `回避维度: ${Number(avoidance).toFixed(1)}, 焦虑维度: ${Number(anxiety).toFixed(1)}`
+  if (avoidance == null && anxiety == null) return ''
+  return [avoidance != null ? `回避均分 ${avoidance.toFixed(1)}` : '', anxiety != null ? `焦虑均分 ${anxiety.toFixed(1)}` : ''].filter(Boolean).join('；')
 }
 
 /**
@@ -691,59 +813,27 @@ function buildZhenaiSummary(dims, dimNames) {
  */
 registerAssessmentAdapter('root', {
   parsePreview(report) {
-    const view = report.reportContent?.viewModel || {}
-    const dimensions = view.dimensions || []
-    const modules = view.modules || []
-    const headline = view.headline || ''
-    
-    // Extract top 2 dimensions by score
-    const topDims = dimensions
-      .filter(d => d.score != null)
-      .sort((a, b) => (b.score || 0) - (a.score || 0))
-      .slice(0, 2)
-    
-    const topDimNames = topDims.map(d => d.name).filter(Boolean)
-    
+    const view = report.reportContent?.viewModel || report.viewModel || {}
+    const { modules, abilities } = resolveRootValues(report)
+    const moduleLabels = modules.map((item) => `${item.name} ${item.score}/100${item.levelLabel ? `（${item.levelLabel}）` : ''}`)
+    const abilityLabels = abilities.map((item) => `${item.name} ${item.score}/100`)
+    const headline = firstDisplayText(view.headline, report.headline) || '四大生命能力 · 八维核心能力'
     return {
-      reportId: report.reportId,
-      assessmentId: 'root',
-      assessmentName: '寻根之旅',
-      assessmentVersion: report.assessmentVersion || '1.0',
-      completedAt: report.completedAt || report.createdAt,
+      reportId: report.reportId, assessmentId: 'root', assessmentName: '寻根之旅',
+      assessmentVersion: report.assessmentVersion || '1.0', completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { name: '核心能力', labels: topDimNames.length > 0 ? topDimNames : ['未确定'] }
+        ...(moduleLabels.length ? [{ name: '四大生命能力', labels: moduleLabels }] : []),
+        ...(abilityLabels.length ? [{ name: '八维核心能力', labels: abilityLabels }] : []),
       ],
-      headline: headline || (topDimNames.length > 0 ? `核心能力: ${topDimNames.join('、')}` : '生命成长地图评估完成'),
-      summary: `${dimensions.length} 个维度, ${modules.length} 个模块`,
-      caution: ''
+      headline,
+      summary: [moduleLabels.length ? `四大生命能力：${moduleLabels.join('；')}` : '', abilityLabels.length ? `八维核心能力：${abilityLabels.join('；')}` : ''].filter(Boolean).join('。'),
+      caution: '',
+      displayPayload: { kind: 'root-radar', items: abilities, rootModules: modules, rootAbilities: abilities, colors: '#426957', headline },
     }
   },
-  
-  keyMetrics(report) {
-    const view = report.reportContent?.viewModel || {}
-    const dimensions = view.dimensions || []
-    const topDims = dimensions
-      .filter(d => d.score != null)
-      .sort((a, b) => (b.score || 0) - (a.score || 0))
-      .slice(0, 2)
-    const topDimNames = topDims.map(d => d.name).filter(Boolean)
-    return [
-      { name: '核心能力', labels: topDimNames.length > 0 ? topDimNames : ['未确定'] }
-    ]
-  },
-  
-  headline(report) {
-    const view = report.reportContent?.viewModel || {}
-    const headline = view.headline || ''
-    const dimensions = view.dimensions || []
-    const topDims = dimensions
-      .filter(d => d.score != null)
-      .sort((a, b) => (b.score || 0) - (a.score || 0))
-      .slice(0, 2)
-    const topDimNames = topDims.map(d => d.name).filter(Boolean)
-    return headline || (topDimNames.length > 0 ? `核心能力: ${topDimNames.join('、')}` : '生命成长地图评估完成')
-  }
+  keyMetrics(report) { return this.parsePreview(report).keyMetrics },
+  headline(report) { return this.parsePreview(report).headline },
 })
 
 /**
