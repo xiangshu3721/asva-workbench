@@ -11,7 +11,7 @@ import { responseHeaders } from './cors.mjs'
 import { importAssessmentFromShareUrl, parseAssessmentShareUrl, readAssessmentReport } from './assessment-import.mjs'
 import { CloudBaseAssessmentStore, generateBindingId, sanitizeReportForStorage, sanitizeShareUrl, snapshotHash } from './assessment-pg-store.mjs'
 import { getAssessmentAdapter } from './assessment-adapters.mjs'
-import { hasValidAssessmentResult } from '../shared/assessment-registry.mjs'
+import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION, hasValidAssessmentResult } from '../shared/assessment-registry.mjs'
 import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
 
 // V1.3: Enrich preview from stored snapshot when displayPayload is missing.
@@ -509,8 +509,8 @@ async function handle(request, response, requestId) {
       // snapshot is stripped before sending to frontend (not exposed to client).
       const enriched = await Promise.all((assessments || []).map(async a => {
         const enrichedPreview = enrichPreviewFromSnapshot(a.preview, a.snapshot)
-        if (a.snapshot && typeof a.snapshot === 'object' && a.preview?.displayPayloadVersion !== 'v1.4') {
-          const cacheValue = enrichedPreview || { assessmentId: a.assessmentId || a.snapshot.assessmentId || '', displayPayloadVersion: 'v1.4', resultState: 'INVALID_SNAPSHOT' }
+        if (a.snapshot && typeof a.snapshot === 'object' && a.preview?.displayPayloadVersion !== ASSESSMENT_DISPLAY_PAYLOAD_VERSION) {
+          const cacheValue = enrichedPreview || { assessmentId: a.assessmentId || a.snapshot.assessmentId || '', displayPayloadVersion: ASSESSMENT_DISPLAY_PAYLOAD_VERSION, resultState: 'INVALID_SNAPSHOT' }
           try { await store.repairPreview?.(a.bindingId, a.snapshotHash, cacheValue) } catch { /* Safe read path still returns the parsed result. */ }
         }
         const { snapshot: _omit, ...rest } = a

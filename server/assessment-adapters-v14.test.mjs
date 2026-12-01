@@ -42,6 +42,65 @@ describe('V1.4 all assessment adapters', () => {
     }
   })
 
+  it('normalizes the source-shaped giant-baby band object into safe card and AI fields', () => {
+    const sourceReport = {
+      ...base,
+      assessmentId: 'juying',
+      result: {
+        total: 68,
+        band: { id: 'partial', min: 60, max: 79, name: '部分巨婴特质', range: '60–79', source: '巨婴测评原版分档' },
+        dimensions: [{ id: 'responsibility', name: '责任承担', score: 12, max: 20 }],
+        psychologicalFeatures: [{ id: 'dependency', name: '依赖外部认可' }],
+        behavioralFeatures: [{ id: 'avoidance', name: '遇到压力时回避承担' }],
+        coreInterpretation: '原版解释：当前需要练习承担选择及其后果。',
+      },
+    }
+    const preview = getAssessmentAdapter('juying').parsePreview(sourceReport)
+    expect(preview.displayPayload.total).toBe(68)
+    expect(preview.displayPayload.band).toBe('部分巨婴特质')
+    expect(preview.displayPayload.items).toEqual([{ name: '责任承担', score: 12, maxScore: 20, threshold: null, positive: null }])
+    expect(preview.displayPayload.psychologicalFeatures).toEqual(['依赖外部认可'])
+    expect(preview.displayPayload.behavioralFeatures).toEqual(['遇到压力时回避承担'])
+    expect(preview.displayPayload.interpretation).toContain('原版解释')
+    expect(preview.keyMetrics.every((metric) => typeof metric.name === 'string' && metric.labels.every((label) => typeof label === 'string'))).toBe(true)
+    expect(typeof preview.headline).toBe('string')
+    expect(preview.displayPayloadVersion).toBe('v1.4.1')
+  })
+
+  it('builds a source-ordered 0–100 Holland radar from dimensions and reads code/ranking fields', () => {
+    const sourceReport = {
+      ...base,
+      assessmentId: 'holland',
+      dimensions: [
+        { id: 'C', name: '常规型', score: 41, max: 100 },
+        { id: 'A', name: '艺术型', score: 91, max: 100 },
+        { id: 'R', name: '现实型', score: 63, max: 100 },
+        { id: 'I', name: '研究型', score: 84, max: 100 },
+        { id: 'S', name: '社会型', score: 52, max: 100 },
+        { id: 'E', name: '企业型', score: 70, max: 100 },
+      ],
+      reportContent: { viewModel: { scores: { R: 63, I: 84, A: 91, S: 52, E: 70, C: 41 }, holland_code: 'AIR', top_dimensions: ['A', 'I', 'R'], ranking: ['A', 'I', 'E', 'R', 'S', 'C'] } },
+    }
+    const preview = getAssessmentAdapter('holland').parsePreview(sourceReport)
+    expect(preview.displayPayload.items.map((item) => item.name)).toEqual(['现实型', '研究型', '艺术型', '社会型', '企业型', '常规型'])
+    expect(preview.displayPayload.items.map((item) => item.score)).toEqual([63, 84, 91, 52, 70, 41])
+    expect(preview.displayPayload.items.every((item) => item.maxScore === 100)).toBe(true)
+    expect(preview.displayPayload.hollandCode).toBe('AIR')
+    expect(preview.displayPayload.hollandTopDimensions).toEqual(['A', 'I', 'R'])
+    expect(preview.headline).toContain('A · I · R')
+  })
+
+  it('keeps card and AI-summary display fields primitive for all 18 adapter types', () => {
+    for (const assessmentId of ASSESSMENT_IDS) {
+      const preview = getAssessmentAdapter(assessmentId).parsePreview({ ...syntheticById[assessmentId], assessmentId })
+      expect(preview.keyMetrics.every((metric) => typeof metric.name === 'string' && metric.labels.every((label) => typeof label === 'string')), assessmentId).toBe(true)
+      expect(typeof preview.headline, assessmentId).toBe('string')
+      expect(typeof preview.summary, assessmentId).toBe('string')
+      expect(typeof preview.caution, assessmentId).toBe('string')
+      if (preview.displayPayload?.items) expect(preview.displayPayload.items.every((item) => typeof item.name === 'string'), assessmentId).toBe(true)
+    }
+  })
+
   it('derives all tied love-language primaries and preserves all five scores on a 0–12 scale', () => {
     const preview = getAssessmentAdapter('loves5').parsePreview(syntheticById.loves5)
     expect(preview.displayPayload.rows.map(({ code, score }) => [code, score])).toEqual([['A', 8], ['B', 8], ['D', 6], ['C', 4], ['E', 4]])

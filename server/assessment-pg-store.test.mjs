@@ -212,8 +212,8 @@ function createMockPgRpc() {
       if (action === 'repair_preview') {
         const row = bindings.get(payload.bindingId)
         if (!row || row.status !== 'ACTIVE' || row.snapshot_hash !== payload.snapshotHash) return { repaired: false }
-        if (payload.preview?.displayPayloadVersion !== 'v1.4') return { repaired: false }
-        if (row.preview?.displayPayloadVersion === 'v1.4') return { repaired: false, idempotent: true }
+        if (payload.preview?.displayPayloadVersion !== 'v1.4.1') return { repaired: false }
+        if (row.preview?.displayPayloadVersion === 'v1.4.1') return { repaired: false, idempotent: true }
         row.preview = payload.preview
         row.updated_at = now
         return { repaired: true, bindingId: row.id }
@@ -637,7 +637,7 @@ describe('assessment-pg-store', () => {
         customerId: customer1.id, customerName: customer1.name, reportNickname: '测试用户', boundBy: mentor1,
         fullReport: syntheticReport, safePreview: syntheticPreview,
       })
-      const preview = { ...syntheticPreview, displayPayloadVersion: 'v1.4', displayPayload: { kind: 'star-hexagram' } }
+      const preview = { ...syntheticPreview, displayPayloadVersion: 'v1.4.1', displayPayload: { kind: 'star-hexagram' } }
       expect(await store.repairPreview(bound.bindingId, snapshotHash(sanitizeReportForStorage(syntheticReport)), preview)).toBe(true)
       const row = mockRpc._bindings.get(bound.bindingId)
       expect(row.preview).toEqual(preview)

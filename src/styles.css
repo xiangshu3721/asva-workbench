@@ -1052,3 +1052,11 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .history-item-body div {
   margin-bottom: 2px;
 }
+
+.assessment-card-render-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: #765b34;
+  background: #fbf5e9;
+  font-size: 13px;
+}

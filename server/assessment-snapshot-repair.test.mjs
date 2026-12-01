@@ -15,6 +15,16 @@ describe('V1.4 snapshot-derived preview repair', () => {
     expect(result.headline).toContain('GSI')
   })
 
+  it('rebuilds a stale v1.4 cached preview as v1.4.1 from its immutable snapshot', () => {
+    const result = repairAssessmentPreview({
+      assessmentId: 'juying',
+      preview: { assessmentId: 'juying', displayPayloadVersion: 'v1.4', displayPayload: { band: { id: 'partial' } } },
+      snapshot: { assessmentId: 'juying', result: { total: 68, band: { id: 'partial', name: '部分巨婴特质', min: 60, max: 79, range: '60–79', source: '原版' } } },
+    }, getAssessmentAdapter)
+    expect(result.displayPayloadVersion).toBe('v1.4.1')
+    expect(result.displayPayload.band).toBe('部分巨婴特质')
+  })
+
   it('drops a stale preview when its existing source snapshot is incomplete', () => {
     const result = repairAssessmentPreview({ assessmentId: 'loves5', preview: stale, snapshot: { assessmentId: 'loves5', extensionData: { score: { scores: { A: 12, B: 12 } } } } }, getAssessmentAdapter)
     expect(result).toBeNull()

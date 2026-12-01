@@ -2,7 +2,7 @@
 // Each assessment type registers its own parser for preview generation
 
 import { normalizeStarReportPreview } from '../shared/assessment-import-star-contract.mjs'
-import { getAssessmentDefinition } from '../shared/assessment-registry.mjs'
+import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION, getAssessmentDefinition } from '../shared/assessment-registry.mjs'
 
 /**
  * Adapter registry - maps assessmentId to its specific adapter
@@ -55,14 +55,35 @@ export function registerAssessmentAdapter(assessmentId, adapter) {
       if (definition && !result.displayPayload) {
         result.displayPayload = buildDisplayPayload(assessmentId, normalize(report), result, definition.visualization)
       }
-      result.displayPayloadVersion = 'v1.4'
+      result.keyMetrics = safeMetrics(result.keyMetrics)
+      result.assessmentName = displayText(result.assessmentName)
+      result.headline = displayText(result.headline)
+      result.summary = displayText(result.summary)
+      result.caution = displayText(result.caution)
+      if (result.displayPayload && typeof result.displayPayload === 'object') {
+        const payload = result.displayPayload
+        for (const key of ['headline', 'band', 'primary', 'level', 'interpretation']) {
+          if (payload[key] != null) payload[key] = displayText(payload[key])
+        }
+        if (Array.isArray(payload.keyMetrics)) payload.keyMetrics = safeMetrics(payload.keyMetrics)
+        if (Array.isArray(payload.items)) payload.items = payload.items.map((item) => ({ ...item, name: displayText(item?.name) }))
+      }
+      result.displayPayloadVersion = ASSESSMENT_DISPLAY_PAYLOAD_VERSION
       return result
     },
   }
-  for (const method of ['keyMetrics', 'headline']) {
-    if (typeof adapter[method] === 'function') wrapped[method] = (report) => adapter[method](normalize(report))
-  }
+  if (typeof adapter.keyMetrics === 'function') wrapped.keyMetrics = (report) => safeMetrics(adapter.keyMetrics(normalize(report)))
+  if (typeof adapter.headline === 'function') wrapped.headline = (report) => displayText(adapter.headline(normalize(report)))
   adapterRegistry.set(assessmentId, wrapped)
+}
+
+function safeMetrics(metrics) {
+  return Array.isArray(metrics) ? metrics.filter((metric) => metric && typeof metric === 'object').map((metric) => ({
+    ...metric,
+    id: displayText(metric.id),
+    name: displayText(metric.name),
+    labels: Array.isArray(metric.labels) ? metric.labels.map((label) => displayText(label)).filter(Boolean) : [],
+  })) : []
 }
 
 const dimensionNames = {
@@ -70,6 +91,45 @@ const dimensionNames = {
   body: '身体', emotion: '情绪', mind: '思维', spirit: '精神',
   A: '自我价值', B: '亲密关系', C: '家庭关系', D: '社交关系', E2: '职业成就', F2: '身心健康',
   RIA: '现实型', R: '关系感受', I: '研究型', A2: '艺术型', S: '社会型', E3: '企业型', C2: '常规型',
+}
+
+const HOLLAND_DIMENSIONS = Object.freeze({ R: '现实型', I: '研究型', A: '艺术型', S: '社会型', E: '企业型', C: '常规型' })
+const HOLLAND_ORDER = Object.keys(HOLLAND_DIMENSIONS)
+
+function displayText(value, fallback = '') {
+  if (value == null) return fallback
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.map((item) => displayText(item)).filter(Boolean).join('、') || fallback
+  if (typeof value === 'object') {
+    for (const key of ['name', 'label', 'text', 'title', 'id', 'code', 'value', 'description']) {
+      const text = displayText(value[key])
+      if (text) return text
+    }
+  }
+  return fallback
+}
+
+function displayList(value) {
+  if (value == null) return []
+  if (Array.isArray(value)) return value.map((item) => displayText(item)).filter(Boolean)
+  if (typeof value === 'object') return Object.entries(value).map(([name, detail]) => {
+    const text = displayText(detail)
+    return text && text !== name ? `${name}：${text}` : (text || name)
+  }).filter(Boolean)
+  return [displayText(value)].filter(Boolean)
+}
+
+function hollandCodeList(...candidates) {
+  for (const candidate of candidates) {
+    if (candidate == null) continue
+    const values = Array.isArray(candidate) ? candidate : typeof candidate === 'string' ? candidate.replace(/[^RIASEC]/gi, '').split('') : [candidate]
+    const codes = values.map((value) => {
+      const code = typeof value === 'object' && value ? value.code || value.id || value.key || value.dimension : value
+      return String(code || '').toUpperCase()
+    }).filter((code) => HOLLAND_DIMENSIONS[code])
+    if (codes.length) return [...new Set(codes)]
+  }
+  return []
 }
 
 function buildDisplayPayload(id, report, preview, kind) {
@@ -81,14 +141,14 @@ function buildDisplayPayload(id, report, preview, kind) {
       const name = item?.name || item?.label || item?.title || item?.id || item?.key || fallbackNames[index] || ''
       const rawScore = item?.score ?? item?.mean ?? item?.value ?? item?.point
       const maxScore = item?.maxScore ?? item?.max ?? item?.maximum ?? null
-      return { name: String(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item?.cutoff), positive: typeof item?.positive === 'boolean' ? item.positive : null }
+      return { name: displayText(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item?.cutoff), positive: typeof item?.positive === 'boolean' ? item.positive : null }
     }).filter((item) => item.name && item.score != null)
     if (value && typeof value === 'object') return Object.entries(value).map(([key, raw]) => {
       const item = raw && typeof raw === 'object' ? raw : { score: raw }
       const name = item.name || item.label || dimensionNames[key] || key
       const rawScore = item.score ?? item.mean ?? item.value ?? item.point
       const maxScore = item.maxScore ?? item.max ?? item.maximum ?? null
-      return { name: String(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item.cutoff), positive: typeof item.positive === 'boolean' ? item.positive : null }
+      return { name: displayText(name), score: numeric(rawScore), maxScore: numeric(maxScore), threshold: numeric(item.cutoff), positive: typeof item.positive === 'boolean' ? item.positive : null }
     }).filter((item) => item.name && item.score != null)
     return []
   }
@@ -134,21 +194,53 @@ function buildDisplayPayload(id, report, preview, kind) {
       { name: '依恋焦虑', score: numeric(view.anxiety), maxScore: numeric(view.max) },
     ].filter((item) => item.score != null)
   }
-  if (id === 'holland' && !items.length) {
-    const codes = Array.isArray(view.hollandCodes) ? view.hollandCodes : []
-    items = codes.map((entry) => typeof entry === 'object' ? entry : { name: dimensionNames[entry] || entry, score: null }).filter((entry) => numeric(entry.score ?? entry.value) != null).map((entry) => ({ name: entry.name || entry.code, score: numeric(entry.score ?? entry.value), maxScore: numeric(entry.max ?? entry.maxScore) }))
+  let hollandCode = ''
+  let hollandTopDimensions = []
+  if (id === 'holland') {
+    const rawScores = [report.dimensions, report.reportContent?.dimensions, view.dimensions, view.scores?.dimensions, view.scores, view.score, report.extensionData?.score?.dimensions, report.extensionData?.score?.scores, report.extensionData?.score]
+    let byCode = new Map()
+    for (const candidate of rawScores) {
+      if (!candidate || typeof candidate !== 'object') continue
+      const entries = Array.isArray(candidate)
+        ? candidate.map((item) => [item?.id || item?.code || item?.key || item?.name, item])
+        : Object.entries(candidate)
+      const parsed = new Map()
+      for (const [rawCode, raw] of entries) {
+        const item = raw && typeof raw === 'object' ? raw : { score: raw }
+        const code = String(item.id || item.code || item.key || rawCode || '').toUpperCase()
+        const value = numeric(item.score ?? item.mean ?? item.value ?? item.point)
+        if (HOLLAND_DIMENSIONS[code] && value != null) parsed.set(code, { score: value, maxScore: 100 })
+      }
+      if (parsed.size) { byCode = parsed; break }
+    }
+    items = HOLLAND_ORDER.filter((code) => byCode.has(code)).map((code) => ({
+      ...byCode.get(code), name: HOLLAND_DIMENSIONS[code], maxScore: 100,
+    }))
+    hollandTopDimensions = hollandCodeList(view.top_dimensions, view.topDimensions, report.top_dimensions, report.extensionData?.score?.top_dimensions, view.ranking, report.ranking)
+    hollandCode = hollandCodeList(view.holland_code, view.hollandCode, view.hollandCodes, report.holland_code, report.extensionData?.score?.holland_code, hollandTopDimensions).join('')
+    if (!hollandTopDimensions.length) hollandTopDimensions = hollandCodeList(view.ranking, view.top_dimensions, view.topDimensions, view.holland_code, view.hollandCode, view.hollandCodes)
   }
   if (id === 'gcd' && !items.length) items = asItems(view.dims)
   const total = view.total ?? view.score ?? score.total ?? score.score
+  const rawBand = view.band ?? score.band ?? report.result?.band ?? report.band
+  const band = displayText(rawBand?.name ?? rawBand?.label ?? rawBand?.text ?? rawBand?.title) || displayText(rawBand?.id) || displayText(rawBand)
+  const psychologicalFeatures = id === 'juying' ? displayList(view.psychologicalFeatures ?? view.psychological_features ?? view.psychologicalTraits ?? view.psychological_traits ?? view.psychology ?? view.psychologicalCharacteristics ?? report.reportContent?.psychologicalFeatures ?? report.result?.psychologicalFeatures ?? report.psychologicalFeatures) : []
+  const behavioralFeatures = id === 'juying' ? displayList(view.behavioralFeatures ?? view.behavioral_features ?? view.behavioralTraits ?? view.behavioral_traits ?? view.behavior ?? view.behavioralCharacteristics ?? report.reportContent?.behavioralFeatures ?? report.result?.behavioralFeatures ?? report.behavioralFeatures) : []
+  const interpretation = id === 'juying' ? displayText(view.coreInterpretation ?? view.core_interpretation ?? view.originalInterpretation ?? view.interpretation ?? view.analysis ?? report.reportContent?.coreInterpretation ?? report.result?.coreInterpretation ?? report.coreInterpretation) : ''
   return {
     kind,
     items,
-    keyMetrics: Array.isArray(preview.keyMetrics) ? preview.keyMetrics : [],
-    headline: preview.headline || '',
+    keyMetrics: Array.isArray(preview.keyMetrics) ? preview.keyMetrics.map((metric) => ({ ...metric, name: displayText(metric?.name), labels: Array.isArray(metric?.labels) ? metric.labels.map((label) => displayText(label)).filter(Boolean) : [] })) : [],
+    headline: displayText(preview.headline),
     total: numeric(total),
     totalMax: numeric(view.maxPossible ?? view.max),
-    band: view.band?.label || view.band?.text || view.band || '',
-    primary: view.attachmentType || view.primary || '',
+    band,
+    psychologicalFeatures,
+    behavioralFeatures,
+    interpretation,
+    hollandCode,
+    hollandTopDimensions,
+    primary: displayText(view.attachmentType || view.primary),
     colors: { scl90: '#4d7d68', pdq4: '#8d5361', ecr: '#875b65', holland: '#354b78', zhenai: '#597d77', root: '#426957', gcd: '#2f684f', sensmap: '#557d70', juying: '#41648a' }[id] || '#52745d',
   }
 }
@@ -395,9 +487,8 @@ function buildEcrSummary(avoidance, anxiety) {
 registerAssessmentAdapter('holland', {
   parsePreview(report) {
     const score = report.score || report.viewModel || {}
-    const codes = score.hollandCodes || []
+    const codes = hollandCodeList(score.holland_code, score.hollandCode, score.hollandCodes, score.top_dimensions, score.topDimensions, score.ranking, report.extensionData?.score?.holland_code, report.extensionData?.score?.hollandCodes)
     const primary = codes[0] || ''
-    
     return {
       reportId: report.reportId,
       assessmentId: 'holland',
@@ -406,29 +497,23 @@ registerAssessmentAdapter('holland', {
       completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
-        { 
-          name: '主要倾向', 
-          labels: primary ? [formatHollandCode(primary)] : []
-        }
+        ...(primary ? [{ name: '核心职业兴趣代码', labels: [codes.slice(0, 3).map(formatHollandCode).join(' · ')] }] : []),
+        ...codes.slice(0, 3).map((code) => ({ name: HOLLAND_DIMENSIONS[code], labels: [code] })),
       ],
-      headline: primary
-        ? `职业兴趣: ${formatHollandCode(primary)}`
-        : '',
-      summary: codes.length > 0
-        ? `兴趣代码: ${codes.slice(0, 3).map(formatHollandCode).join('-')}`
-        : '',
-      caution: ''
+      headline: primary ? `职业兴趣代码：${codes.slice(0, 3).join(' · ')}` : '',
+      summary: codes.length ? `主要职业兴趣：${codes.slice(0, 3).map(formatHollandCode).join('、')}` : '',
+      caution: '',
     }
   },
-  
   keyMetrics(report) {
-    const codes = (report.score || report.viewModel || {}).hollandCodes || []
-    return codes[0] ? [{ name: '主要倾向', labels: [formatHollandCode(codes[0])] }] : []
+    const score = report.score || report.viewModel || {}
+    const codes = hollandCodeList(score.holland_code, score.hollandCode, score.hollandCodes, score.top_dimensions, score.topDimensions, score.ranking, report.extensionData?.score?.holland_code, report.extensionData?.score?.hollandCodes)
+    return codes.length ? [{ name: '主要倾向', labels: [codes.slice(0, 3).map(formatHollandCode).join(' · ')] }] : []
   },
-  
   headline(report) {
-    const codes = (report.score || report.viewModel || {}).hollandCodes || []
-    return codes[0] ? `职业兴趣: ${formatHollandCode(codes[0])}` : ''
+    const score = report.score || report.viewModel || {}
+    const codes = hollandCodeList(score.holland_code, score.hollandCode, score.hollandCodes, score.top_dimensions, score.topDimensions, score.ranking, report.extensionData?.score?.holland_code, report.extensionData?.score?.hollandCodes)
+    return codes.length ? `职业兴趣：${codes.slice(0, 3).join(' · ')}` : ''
   }
 })
 
@@ -890,63 +975,39 @@ registerAssessmentAdapter('sensmap', {
 registerAssessmentAdapter('juying', {
   parsePreview(report) {
     const score = report.score || report.viewModel || {}
-    const total = score.total
-    const band = score.band || report.result?.band || ''
-    
-    // Map band IDs to names
-    const bandNames = {
-      'mature': '心智成熟',
-      'partial': '有部分巨婴特质',
-      'infant': '巨婴',
-      'child': '儿童状态'
-    }
-    
-    const bandName = bandNames[band] || band || ''
-    
+    const view = report.reportContent?.viewModel || score
+    const total = view.total ?? view.score ?? score.total ?? score.score
+    const rawBand = view.band ?? score.band ?? report.result?.band ?? report.band
+    const bandNames = { mature: '心智成熟', partial: '有部分巨婴特质', infant: '巨婴', child: '儿童状态' }
+    const band = displayText(rawBand?.name ?? rawBand?.label ?? rawBand?.text ?? rawBand?.title) || bandNames[displayText(rawBand?.id)] || displayText(rawBand?.id) || displayText(rawBand)
+    const psychological = displayList(view.psychologicalFeatures ?? view.psychological_features ?? view.psychologicalTraits ?? view.psychological_traits ?? view.psychology ?? view.psychologicalCharacteristics ?? report.reportContent?.psychologicalFeatures ?? report.result?.psychologicalFeatures ?? report.psychologicalFeatures)
+    const behavioral = displayList(view.behavioralFeatures ?? view.behavioral_features ?? view.behavioralTraits ?? view.behavioral_traits ?? view.behavior ?? view.behavioralCharacteristics ?? report.reportContent?.behavioralFeatures ?? report.result?.behavioralFeatures ?? report.behavioralFeatures)
+    const interpretation = displayText(view.coreInterpretation ?? view.core_interpretation ?? view.originalInterpretation ?? view.interpretation ?? view.analysis ?? report.reportContent?.coreInterpretation ?? report.result?.coreInterpretation ?? report.coreInterpretation)
     return {
-      reportId: report.reportId,
-      assessmentId: 'juying',
-      assessmentName: '巨婴测评',
-      assessmentVersion: report.assessmentVersion || '1.0',
-      completedAt: report.completedAt || report.createdAt,
+      reportId: report.reportId, assessmentId: 'juying', assessmentName: '巨婴测评',
+      assessmentVersion: report.assessmentVersion || '1.0', completedAt: report.completedAt || report.createdAt,
       nickname: report.nickname || '',
       keyMetrics: [
         { name: '总分', labels: [total != null ? String(total) : '-'] },
-        { name: '分档', labels: [bandName || '未确定'] }
+        { name: '分档', labels: [band || '未确定'] },
+        ...(psychological.length ? [{ name: '心理特征', labels: psychological.slice(0, 3) }] : []),
+        ...(behavioral.length ? [{ name: '行为特征', labels: behavioral.slice(0, 3) }] : []),
       ],
-      headline: bandName ? `分档: ${bandName}` : '巨婴测评完成',
-      summary: total != null ? `总分: ${total}` : '',
-      caution: '非严肃科学,仅供理解学习'
+      headline: band ? `分档：${band}` : '巨婴测评完成',
+      summary: interpretation || [psychological.slice(0, 2).join('、'), behavioral.slice(0, 2).join('、')].filter(Boolean).join('；'),
+      caution: '非严肃科学，仅供理解学习',
     }
   },
-  
   keyMetrics(report) {
-    const score = report.score || report.viewModel || {}
-    const total = score.total
-    const band = score.band || report.result?.band || ''
-    const bandNames = {
-      'mature': '心智成熟',
-      'partial': '有部分巨婴特质',
-      'infant': '巨婴',
-      'child': '儿童状态'
-    }
-    return [
-      { name: '总分', labels: [total != null ? String(total) : '-'] },
-      { name: '分档', labels: [bandNames[band] || band || '未确定'] }
-    ]
+    const preview = this.parsePreview ? this.parsePreview(report) : null
+    return preview?.keyMetrics || []
   },
-  
   headline(report) {
     const score = report.score || report.viewModel || {}
-    const band = score.band || report.result?.band || ''
-    const bandNames = {
-      'mature': '心智成熟',
-      'partial': '有部分巨婴特质',
-      'infant': '巨婴',
-      'child': '儿童状态'
-    }
-    const bandName = bandNames[band] || band
-    return bandName ? `分档: ${bandName}` : '巨婴测评完成'
+    const rawBand = score.band || report.result?.band || ''
+    const bandNames = { mature: '心智成熟', partial: '有部分巨婴特质', infant: '巨婴', child: '儿童状态' }
+    const band = displayText(rawBand?.name ?? rawBand?.label ?? rawBand?.text ?? rawBand?.title) || bandNames[displayText(rawBand?.id)] || displayText(rawBand?.id) || displayText(rawBand)
+    return band ? `分档：${band}` : '巨婴测评完成'
   }
 })
 
