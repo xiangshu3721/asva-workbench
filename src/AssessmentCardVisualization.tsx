@@ -53,6 +53,21 @@ function AssessmentRadar({ items, color }: { items: any[]; color: string }) {
   </svg>
 }
 
+function AssessmentRootModule({ module }: { module: any }) {
+  const size = 64, center = 32, radius = 25, circumference = 2 * Math.PI * radius
+  const score = Math.max(0, Math.min(100, Number(module.score) || 0))
+  const dash = (score / 100) * circumference
+  return <div className="assessment-root-module" style={{ '--root-module-color': module.color } as React.CSSProperties}>
+    <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${module.name} ${score}分，满分100`}>
+      <circle cx={center} cy={center} r={radius} className="assessment-root-module-track" />
+      <circle cx={center} cy={center} r={radius} className="assessment-root-module-progress" strokeDasharray={`${dash} ${circumference - dash}`} />
+      <text x={center} y={center + 1} textAnchor="middle" dominantBaseline="central">{score}</text>
+    </svg>
+    <strong>{module.name}</strong>
+    <small>{assessmentDisplayText(module.levelLabel) || '成长状态未标注'}</small>
+  </div>
+}
+
 export function AssessmentCardVisualization({ displayPayload, assessmentId }: { displayPayload: any; assessmentId: string }) {
   const kind = displayPayload.kind || ''
 
@@ -140,6 +155,22 @@ export function AssessmentCardVisualization({ displayPayload, assessmentId }: { 
     </div>
   }
 
+  if (kind === 'root-radar') {
+    const modules = Array.isArray(displayPayload.rootModules) ? displayPayload.rootModules : []
+    const abilities = Array.isArray(displayPayload.rootAbilities) ? displayPayload.rootAbilities : []
+    return <div className="assessment-card-viz assessment-card-viz-root">
+      {displayPayload.headline && <p className="assessment-viz-highlight">{assessmentDisplayText(displayPayload.headline)}</p>}
+      <section className="assessment-root-life-modules" aria-label="四大生命能力">
+        {modules.map((module: any) => <AssessmentRootModule key={module.id} module={module} />)}
+        {!modules.length && <p className="assessment-viz-missing">原报告暂未提供四大生命能力得分。</p>}
+      </section>
+      <section className="assessment-root-abilities" aria-label="八维核心能力">
+        <h4>八维核心能力</h4>
+        {abilities.length === 8 ? <AssessmentRadar items={abilities} color="#426957" /> : <p className="assessment-viz-missing">原报告未提供完整的八维核心能力得分。</p>}
+      </section>
+    </div>
+  }
+
   if (['scl90-bars', 'pdq-scales', 'ecr-quadrant', 'holland-radar', 'zhenai-pyramid', 'root-radar', 'gcd-battery-radar', 'sensmap-radar', 'juying-bars'].includes(kind)) {
     const items = (Array.isArray(displayPayload.items) ? displayPayload.items : []).filter((item: any) => item && Number.isFinite(item.score))
     const canScale = items.length > 0 && items.every((item: any) => Number.isFinite(item.maxScore) && item.maxScore > 0)
@@ -148,7 +179,11 @@ export function AssessmentCardVisualization({ displayPayload, assessmentId }: { 
       {kind === 'holland-radar' && displayPayload.hollandCode && <p className="assessment-viz-highlight">核心职业兴趣代码：{assessmentDisplayText(displayPayload.hollandCode)}{Array.isArray(displayPayload.hollandTopDimensions) && displayPayload.hollandTopDimensions.length > 0 ? ` · 主要维度：${displayPayload.hollandTopDimensions.map(assessmentDisplayText).filter(Boolean).join(' · ')}` : ''}</p>}
       {kind === 'juying-bars' && displayPayload.total != null && <p className="assessment-viz-highlight">总分：{assessmentDisplayText(displayPayload.total)}{displayPayload.totalMax != null ? `/${assessmentDisplayText(displayPayload.totalMax)}` : ''}</p>}
       {kind === 'gcd-battery-radar' && displayPayload.total != null && <div className="assessment-gcd-meter"><span>当前电量</span><strong>{displayPayload.total}{displayPayload.totalMax != null ? `/${displayPayload.totalMax}` : ''}</strong>{canScale && <div className="assessment-source-bar-track"><i style={{ width: `${Math.max(0, Math.min(100, (displayPayload.total / displayPayload.totalMax) * 100))}%`, backgroundColor: displayPayload.colors }} /></div>}</div>}
-      {kind === 'ecr-quadrant' && items.length === 2 && canScale ? <div className="assessment-ecr-map"><span className="assessment-ecr-axis-x" /><span className="assessment-ecr-axis-y" /><i style={{ left: `${Math.max(0, Math.min(100, (items[0].score / items[0].maxScore) * 100))}%`, top: `${100 - Math.max(0, Math.min(100, (items[1].score / items[1].maxScore) * 100))}%`, backgroundColor: displayPayload.colors }} /><small>{items[0].name} {items[0].score} · {items[1].name} {items[1].score}</small></div>
+      {kind === 'ecr-quadrant' && items.length === 2 && canScale ? <div className="assessment-ecr-map" role="img" aria-label={`ECR依恋四象限：回避均分${items[0].score}，焦虑均分${items[1].score}，1至7分，中点4分`}>
+        <span className="assessment-ecr-axis-x">回避 1–7</span><span className="assessment-ecr-axis-y">焦虑 1–7</span>
+        <i style={{ left: `${Math.max(0, Math.min(100, ((items[0].score - (items[0].minScore ?? 1)) / (items[0].maxScore - (items[0].minScore ?? 1))) * 100))}%`, top: `${100 - Math.max(0, Math.min(100, ((items[1].score - (items[1].minScore ?? 1)) / (items[1].maxScore - (items[1].minScore ?? 1))) * 100))}%`, backgroundColor: displayPayload.colors }} />
+        <small>{items[0].name} {items[0].score} · {items[1].name} {items[1].score}（中点 4）</small>
+      </div>
         : ['holland-radar', 'root-radar', 'sensmap-radar', 'gcd-battery-radar'].includes(kind) && items.length >= 3 && canScale && items.every((item: any) => item.maxScore === items[0].maxScore) ? <AssessmentRadar items={items} color={displayPayload.colors || '#52745d'} />
         : kind === 'zhenai-pyramid' ? <>
           {items.length >= 3 && canScale && items.every((item: any) => item.maxScore === items[0].maxScore) && <AssessmentRadar items={items} color={displayPayload.colors || '#52745d'} />}
@@ -158,6 +193,13 @@ export function AssessmentCardVisualization({ displayPayload, assessmentId }: { 
         <div className="assessment-source-bar-track">{canScale && <i style={{ width: `${Math.max(0, Math.min(100, (item.score / item.maxScore) * 100))}%`, backgroundColor: displayPayload.colors }} />}{item.threshold != null && canScale && <b style={{ left: `${Math.max(0, Math.min(100, (item.threshold / item.maxScore) * 100))}%` }} />}</div>
         <strong>{item.score}{item.maxScore != null ? `/${item.maxScore}` : ''}</strong>
       </div>)}
+      {kind === 'ecr-quadrant' && (displayPayload.ecrResultLabel || displayPayload.ecrDiscriminantType || displayPayload.ecrQuadrantResult || displayPayload.ecrParallelResults?.length || displayPayload.ecrInterpretation) && <div className="assessment-ecr-details">
+        {displayPayload.ecrResultLabel && <p><strong>原版结果：</strong>{assessmentDisplayText(displayPayload.ecrResultLabel)}</p>}
+        {displayPayload.ecrDiscriminantType && <p><strong>判别类型：</strong>{assessmentDisplayText(displayPayload.ecrDiscriminantType)}</p>}
+        {displayPayload.ecrQuadrantResult && <p><strong>四象限结果：</strong>{assessmentDisplayText(displayPayload.ecrQuadrantResult)}</p>}
+        {displayPayload.ecrParallelResults?.length > 0 && <p><strong>并列结果：</strong>{displayPayload.ecrParallelResults.map(assessmentDisplayText).filter(Boolean).join('、')}</p>}
+        {displayPayload.ecrInterpretation && <p><strong>原版解释：</strong>{assessmentDisplayText(displayPayload.ecrInterpretation)}</p>}
+      </div>}
       {displayPayload.band && !String(displayPayload.headline || '').includes(assessmentDisplayText(displayPayload.band)) && <p className="assessment-viz-highlight">分档：{assessmentDisplayText(displayPayload.band)}</p>}
       {kind === 'juying-bars' && displayPayload.psychologicalFeatures?.length > 0 && <p className="assessment-viz-highlight">心理特征：{displayPayload.psychologicalFeatures.map(assessmentDisplayText).filter(Boolean).join('、')}</p>}
       {kind === 'juying-bars' && displayPayload.behavioralFeatures?.length > 0 && <p className="assessment-viz-highlight">行为特征：{displayPayload.behavioralFeatures.map(assessmentDisplayText).filter(Boolean).join('、')}</p>}

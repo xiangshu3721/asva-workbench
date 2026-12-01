@@ -48,7 +48,7 @@ export function extractAssessmentSummary(binding) {
         .map((m) => ({
           name: String(m.name || '').slice(0, 40),
           labels: Array.isArray(m.labels)
-            ? m.labels.filter((l) => typeof l === 'string' && l.trim()).map((l) => String(l).slice(0, 80)).slice(0, 5)
+            ? m.labels.filter((l) => typeof l === 'string' && l.trim()).map((l) => String(l).slice(0, 80)).slice(0, preview.assessmentId === 'root' && m.name === '八维核心能力' ? 8 : 5)
             : [],
         }))
         .filter((m) => m.labels.length > 0)

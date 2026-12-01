@@ -5,11 +5,11 @@ const definitions = [
   ['star', '职业六芒星', true, 'star-hexagram'],
   ['scl90', 'SCL-90 症状自评量表', true, 'scl90-bars'],
   ['pdq4', 'PDQ-4+ 人格筛查', true, 'pdq-scales'],
-  ['ecr', 'ECR 成人依恋', false, 'ecr-quadrant'],
+  ['ecr', 'ECR 成人依恋', true, 'ecr-quadrant'],
   ['holland', '霍兰德职业兴趣', true, 'holland-radar'],
   ['loves5', '爱的5种语言', true, 'loves5-bars'],
   ['zhenai', '珍爱金字塔', true, 'zhenai-pyramid'],
-  ['root', '寻根之旅', false, 'root-radar'],
+  ['root', '寻根之旅', true, 'root-radar'],
   ['gcd', '个人充电', false, 'gcd-battery-radar'],
   ['sefs', '主观体验地图', true, 'sefs-radar'],
   ['sensmap', '心力地图', true, 'sensmap-radar'],
@@ -31,7 +31,7 @@ export const ASSESSMENT_REGISTRY = Object.freeze(Object.fromEntries(definitions.
   aiSummary: true,
 })])))
 
-export const ASSESSMENT_DISPLAY_PAYLOAD_VERSION = 'v1.4.1'
+export const ASSESSMENT_DISPLAY_PAYLOAD_VERSION = 'v1.4.2'
 export const ASSESSMENT_IDS = Object.freeze(definitions.map(([id]) => id))
 export const ASSESSMENT_DISPLAY_NAMES = Object.freeze(Object.fromEntries(definitions.map(([id, name]) => [id, name])))
 export const H5_CAPABLE_ASSESSMENT_IDS = new Set(definitions.filter(([, , h5Share]) => h5Share).map(([id]) => id))

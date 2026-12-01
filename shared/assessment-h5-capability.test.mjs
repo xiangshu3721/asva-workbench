@@ -21,12 +21,13 @@ describe('V1.3 — H5 share capability', () => {
   })
 
   it('uses one H5 share-capability registry for all confirmed share-report pages', () => {
-    expect(H5_CAPABLE_ASSESSMENT_IDS.size).toBe(14)
-    for (const id of ['scl90', 'pdq4', 'loves5', 'holland', 'zhenai', 'sensmap']) expect(hasH5ShareCapability(id)).toBe(true)
+    expect(H5_CAPABLE_ASSESSMENT_IDS.size).toBe(16)
+    for (const id of ['scl90', 'pdq4', 'loves5', 'holland', 'zhenai', 'sensmap', 'ecr', 'root']) expect(hasH5ShareCapability(id)).toBe(true)
   })
 
-  it('ecr does NOT have H5 share capability', () => {
-    expect(hasH5ShareCapability('ecr')).toBe(false)
+  it('ECR and root journey both use their verified report share links', () => {
+    expect(hasH5ShareCapability('ecr')).toBe(true)
+    expect(hasH5ShareCapability('root')).toBe(true)
   })
 
   it('sefs has H5 share capability (real H5 report exists)', () => {
