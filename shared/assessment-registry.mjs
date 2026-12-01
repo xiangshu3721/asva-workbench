@@ -31,6 +31,7 @@ export const ASSESSMENT_REGISTRY = Object.freeze(Object.fromEntries(definitions.
   aiSummary: true,
 })])))
 
+export const ASSESSMENT_DISPLAY_PAYLOAD_VERSION = 'v1.4.1'
 export const ASSESSMENT_IDS = Object.freeze(definitions.map(([id]) => id))
 export const ASSESSMENT_DISPLAY_NAMES = Object.freeze(Object.fromEntries(definitions.map(([id, name]) => [id, name])))
 export const H5_CAPABLE_ASSESSMENT_IDS = new Set(definitions.filter(([, , h5Share]) => h5Share).map(([id]) => id))
