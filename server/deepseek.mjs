@@ -116,7 +116,14 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     }
     const choice = payload?.choices?.[0]
     const finishReason = choice?.finish_reason || ''
-    const content = choice?.message?.content?.trim()
+    const rawContent = choice?.message?.content
+    const content = typeof rawContent === 'string' ? rawContent.trim() : ''
+    const responseShape = {
+      choice_count: Array.isArray(payload?.choices) ? payload.choices.length : 0,
+      finish_reason: typeof finishReason === 'string' ? finishReason.slice(0, 40) : '',
+      content_kind: Array.isArray(rawContent) ? 'array' : typeof rawContent,
+      content_length: typeof rawContent === 'string' ? rawContent.length : null,
+    }
     const usage = extractTokensFromPayload(payload)
     // Track usage per-call if callId provided, otherwise accumulate globally
     if (options.callId) {
@@ -126,8 +133,8 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     }
     console.info('[ASVA_DEEPSEEK]', JSON.stringify({ operation: options.operation || 'unknown', model, attempt, http_status: response.status, finish_reason: finishReason, output_length: content?.length || 0, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, call_id: options.callId || 'global', duration_ms: Date.now() - startedAt }))
     if (finishReason === 'length') throw Object.assign(new Error('DeepSeek 输出被截断'), { code: 'DEEPSEEK_OUTPUT_TRUNCATED', status: 502 })
-    if (!content) throw Object.assign(new Error('DeepSeek 返回内容为空或缺少 choices.message.content'), { code: classifyDeepSeekResponse({ emptyContent: true }), status: 502 })
-    if (options.requireJson && !parseJson(content)) throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502 })
+    if (!content) throw Object.assign(new Error('DeepSeek 返回内容为空或缺少 choices.message.content'), { code: classifyDeepSeekResponse({ emptyContent: true }), status: 502, responseShape })
+    if (options.requireJson && !parseJson(content)) throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502, responseShape })
     options.onDiagnostic?.({ model_call_status: 'SUCCEEDED', model, attempt, http_status: response.status })
     return content
   } catch (error) {
@@ -150,7 +157,7 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
       retry_after: lastError?.retryAfter,
       duration_ms: Date.now() - startedAt,
     }))
-    options.onDiagnostic?.({ model_call_status: 'FAILED', model, attempt, http_status: lastError?.httpStatus || lastError?.status || undefined, error_code: lastError?.code || 'DEEPSEEK_UNAVAILABLE' })
+    options.onDiagnostic?.({ model_call_status: 'FAILED', model, attempt, http_status: lastError?.httpStatus, error_code: lastError?.code || 'DEEPSEEK_UNAVAILABLE', response_shape: lastError?.responseShape })
     if (attempt >= maxAttempts || !RETRYABLE_DEEPSEEK_CODES.has(lastError?.code)) throw lastError
   } finally {
     clearTimeout(timeout)
@@ -160,10 +167,36 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
 }
 
 function parseJson(content) {
-  try { return JSON.parse(content) } catch {
-    const fenced = String(content || '').match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
-    try { return fenced ? JSON.parse(fenced[1]) : null } catch { return null }
+  const text = String(content || '').trim()
+  const candidates = [text]
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
+  if (fenced?.[1]) candidates.push(fenced[1])
+  for (const candidate of candidates) {
+    try { return JSON.parse(candidate) } catch { /* try the next safely bounded object */ }
   }
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    let depth = 0
+    let quoted = false
+    let escaped = false
+    for (let index = start; index < text.length; index += 1) {
+      const character = text[index]
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (character === '\\') escaped = true
+        else if (character === '"') quoted = false
+        continue
+      }
+      if (character === '"') { quoted = true; continue }
+      if (character === '{') depth += 1
+      if (character === '}') {
+        depth -= 1
+        if (depth === 0) {
+          try { return JSON.parse(text.slice(start, index + 1)) } catch { break }
+        }
+      }
+    }
+  }
+  return null
 }
 
 const QUERY_OPERATIONS = new Set(['ENTITY_DETAIL', 'ENTITY_LIST', 'COUNT', 'AGGREGATE', 'GROUP_AGGREGATE', 'SUMMARY', 'RANK', 'TREND', 'COMPARE'])

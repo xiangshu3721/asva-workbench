@@ -24,6 +24,9 @@ const validUnderstanding = () => ({
 function response(content, status = 200) {
   return new Response(JSON.stringify(status === 200 ? { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }] } : { error: { message: 'synthetic upstream failure' } }), { status, headers: { 'content-type': 'application/json' } })
 }
+function rawResponse(content) {
+  return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+}
 
 
 function stageLogs(spy) {
@@ -117,6 +120,17 @@ describe('consultation understanding refresh reliability', () => {
     expect(result).toMatchObject({ status: 'FRESH', meta: { source: 'DEEPSEEK' } })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(repository.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a bounded JSON object when a provider adds harmless wrapper text', async () => {
+    const repository = createRepository()
+    const fetchMock = vi.fn(async () => rawResponse(`以下是结果：\n${JSON.stringify(validUnderstanding())}\n请查收。`))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
+
+    expect(result).toMatchObject({ status: 'FRESH', meta: { diagnostic: { model_call_status: 'SUCCEEDED', quality_gate: 'PASSED', persistence_result: 'CONFIRMED' } } })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('applies Stage 6A confidence boundary before persisting a successful AI result', async () => {

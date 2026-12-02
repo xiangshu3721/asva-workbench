@@ -94,6 +94,7 @@ const createUnderstandingDiagnostic = () => ({
   error_code: null,
   model_call_status: 'NOT_STARTED',
   model_http_status: null,
+  model_response_shape: null,
   quality_gate: 'NOT_RUN',
   quality_rejection_reasons: [],
   persistence_result: 'NOT_STARTED',
@@ -2098,6 +2099,7 @@ export class FeishuRepository {
           diagnostic.model_call_status = event.model_call_status || diagnostic.model_call_status
           diagnostic.model_http_status = Number.isInteger(event.http_status) ? event.http_status : diagnostic.model_http_status
           if (event.error_code) diagnostic.error_code = understandingDiagnosticErrorCode(event.error_code)
+          if (event.response_shape && typeof event.response_shape === 'object') diagnostic.model_response_shape = event.response_shape
         } }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
       } finally {
         modelMs = Date.now() - modelStartedAt
