@@ -169,6 +169,9 @@ describe('consultation understanding refresh reliability', () => {
 
     expect(result).toMatchObject({ status: 'FAILED', meta: { source: 'STRUCTURED_FALLBACK', errorCode: 'DEEPSEEK_UNAVAILABLE' } })
     expect(result.understanding.one_line_understanding.text).toBeTruthy()
+    expect(result.meta.diagnostic).toMatchObject({ stage: 'MODEL_OR_RESPONSE', error_code: 'DEEPSEEK_UNAVAILABLE', model_call_status: 'FAILED', quality_gate: 'NOT_RUN', persistence_result: 'CONFIRMED' })
+    expect(result.meta.diagnostic.trace_id).toMatch(/^UND-/)
+    expect(JSON.stringify(result.meta.diagnostic)).not.toMatch(/CUS-1|STAFF-1|合成客户|synthetic-test-key/)
   })
 
   it('uses the same fallback after a quality failure without a second DeepSeek generation', async () => {
@@ -179,6 +182,8 @@ describe('consultation understanding refresh reliability', () => {
     const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
 
     expect(result).toMatchObject({ status: 'FAILED', meta: { errorCode: 'UNDERSTANDING_QUALITY_FAILED', source: 'STRUCTURED_FALLBACK' } })
+    expect(result.meta.diagnostic).toMatchObject({ stage: 'QUALITY_GATE', error_code: 'UNDERSTANDING_QUALITY_FAILED', model_call_status: 'SUCCEEDED', quality_gate: 'REJECTED', persistence_result: 'CONFIRMED' })
+    expect(result.meta.diagnostic.quality_rejection_reasons.length).toBeGreaterThan(0)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 

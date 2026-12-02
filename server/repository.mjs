@@ -81,6 +81,24 @@ function activeUnderstandingProcessing(meta = {}, timestamp = Date.now()) {
 function unknownUnderstandingStatusWrite(error) {
   return Object.assign(new Error('咨询理解状态写入结果暂时无法确认，请稍后重试。'), { code: 'UNDERSTANDING_STATUS_WRITE_UNKNOWN', status: 503, cause: error })
 }
+const understandingDiagnosticErrorCode = (value) => {
+  const code = String(value || '').trim().toUpperCase()
+  return /^(DEEPSEEK_(TIMEOUT|UNAVAILABLE|UPSTREAM_OVERLOADED|INVALID_RESPONSE|RATE_LIMIT|OUTPUT_TRUNCATED)|UNDERSTANDING_(QUALITY_FAILED|REFRESH_BUDGET_EXCEEDED|METADATA_WRITE_TIMEOUT|STATUS_WRITE_UNKNOWN)|ASSESSMENT_READ_FAILED)$/.test(code)
+    ? code
+    : 'UNDERSTANDING_REFRESH_FAILED'
+}
+const createUnderstandingDiagnostic = () => ({
+  schema_version: 'understanding-diagnostic-v1',
+  trace_id: `UND-${crypto.randomUUID()}`,
+  stage: 'PREPARING',
+  error_code: null,
+  model_call_status: 'NOT_STARTED',
+  model_http_status: null,
+  quality_gate: 'NOT_RUN',
+  quality_rejection_reasons: [],
+  persistence_result: 'NOT_STARTED',
+  timings_ms: { queue_wait: null, source_read: null, processing_write: null, model: null, terminal_write: null, total: null },
+})
 const canonicalMutationValue = (value) => {
   if (Array.isArray(value)) return value.map(canonicalMutationValue)
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalMutationValue(value[key])]))
@@ -2015,6 +2033,8 @@ export class FeishuRepository {
       terminal_write_ms: null,
       result: 'INCOMPLETE',
     }
+    const diagnostic = createUnderstandingDiagnostic()
+    diagnostic.timings_ms.queue_wait = stages.queue_wait_ms
     try {
     const deadline = startedAt + CUSTOMER_UNDERSTANDING_REFRESH_BUDGET_MS
     const generationDeadline = deadline - CUSTOMER_UNDERSTANDING_FINAL_WRITE_RESERVE_MS
@@ -2027,6 +2047,7 @@ export class FeishuRepository {
       database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
     } finally {
       stages.feishu_read_ms = Date.now() - sourceReadStartedAt
+      diagnostic.timings_ms.source_read = stages.feishu_read_ms
     }
     const feishuReadMs = stages.feishu_read_ms
     if (database._dataFreshness === 'DELAYED') throw Object.assign(new Error('客户资料暂时无法读取，未使用旧资料重新整理。'), { code: 'UNDERSTANDING_SOURCE_READ_FAILED', status: 503 })
@@ -2051,7 +2072,7 @@ export class FeishuRepository {
     const currentMeta = customerRecord.understandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) { stages.result = 'REUSED_PROCESSING'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_UNDERSTANDING_PROMPT_VERSION) { stages.result = 'REUSED_FRESH'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
-    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), payload: customerRecord.understanding || null }
+    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
     const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status)
     const processingWriteStartedAt = Date.now()
     try {
@@ -2061,6 +2082,7 @@ export class FeishuRepository {
       throw unknownUnderstandingStatusWrite(error)
     } finally {
       stages.processing_write_ms = Date.now() - processingWriteStartedAt
+      diagnostic.timings_ms.processing_write = stages.processing_write_ms
     }
     let modelMs = 0
     let result
@@ -2071,18 +2093,34 @@ export class FeishuRepository {
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const modelStartedAt = Date.now()
       try {
-        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
+        diagnostic.stage = 'MODEL_REQUEST'
+        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues, onDiagnostic: (event) => {
+          diagnostic.model_call_status = event.model_call_status || diagnostic.model_call_status
+          diagnostic.model_http_status = Number.isInteger(event.http_status) ? event.http_status : diagnostic.model_http_status
+          if (event.error_code) diagnostic.error_code = understandingDiagnosticErrorCode(event.error_code)
+        } }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
       } finally {
         modelMs = Date.now() - modelStartedAt
         stages.deepseek_ms = modelMs
+        diagnostic.timings_ms.model = modelMs
       }
+      diagnostic.stage = 'QUALITY_GATE'
       const quality = qualityCheckCustomerUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), openConflictFields: conflicts.filter((item) => item.status === 'OPEN').map((item) => item.fieldKey) })
+      diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
+      diagnostic.quality_rejection_reasons = quality.ok ? [] : (quality.errors || []).map((item) => String(item).slice(0, 80)).slice(0, 12)
       if (!quality.ok) throw Object.assign(new Error('客户理解质量门禁未通过'), { code: 'UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
-      terminalMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
+      diagnostic.stage = 'PERSISTENCE'
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      terminalMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, diagnostic, payload: result }
     } catch (error) {
       refreshError = error
+      diagnostic.stage = error?.code === 'UNDERSTANDING_QUALITY_FAILED' ? 'QUALITY_GATE' : 'MODEL_OR_RESPONSE'
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
       result = customerRecord.understanding || createLocalCustomerUnderstanding(context)
-      terminalMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'UNDERSTANDING_REFRESH_FAILED', payload: result }
+      terminalMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: result }
     }
     const terminalWriteStartedAt = Date.now()
     try {
@@ -2094,6 +2132,8 @@ export class FeishuRepository {
       throw unknownUnderstandingStatusWrite(error)
     } finally {
       stages.terminal_write_ms = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.terminal_write = stages.terminal_write_ms
+      diagnostic.timings_ms.total = Date.now() - startedAt
     }
     if (refreshError) {
       stages.result = 'STRUCTURED_FALLBACK'
