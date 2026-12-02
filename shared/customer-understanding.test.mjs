@@ -165,6 +165,16 @@ describe('CustomerUnderstandingV1 contract', () => {
     expect(local.next_conversation[0].suggested_entry).toContain('情感关系')
   })
 
+  it('turns stated life-stage and career-transition exploration into provisional issues without psychological claims', () => {
+    const lifeStage = createLocalCustomerUnderstanding(buildCustomerUnderstandingContext({ customer: { id: 'CUS-LIFE-STAGE', need: '46岁，处在二次生命诞生的过程，面对的问题接下来如何度过自己的人生', profileFields: {} }, evidenceItems: [] }))
+    const career = createLocalCustomerUnderstanding(buildCustomerUnderstandingContext({ customer: { id: 'CUS-CAREER-TRANSITION', need: '做人力资源十年时间，喜欢心理学，想要做职业转型', profileFields: {} }, evidenceItems: [] }))
+    expect(lifeStage.top_issues).toEqual([expect.objectContaining({ title: '人生转型与下一阶段生活方向', confidence: 'LOW', evidence_ids: [] })])
+    expect(lifeStage.next_conversation[0].suggested_entry).toContain('人生下一阶段')
+    expect(career.top_issues).toEqual([expect.objectContaining({ title: '职业转型与未来发展方向探索', confidence: 'LOW', evidence_ids: [] })])
+    expect(career.next_conversation[0].suggested_entry).toContain('职业转型')
+    expect(JSON.stringify({ lifeStage, career })).not.toMatch(/焦虑|创伤|倦怠/)
+  })
+
   it('treats a legacy work-discussion note as a provisional topic, not an invented confirmed distress', () => {
     const context = buildCustomerUnderstandingContext({ customer: { id: 'CUS-LEGACY-WORK', notes: '从事幼教老师；已记录：对于目前工作的探讨，以及未来的发展。', profileFields: {} }, evidenceItems: [] })
     expect(context.current_issue_candidates.evidence).toEqual([])

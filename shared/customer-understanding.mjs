@@ -16,7 +16,7 @@ const CURRENT_ISSUE_FIELDS = new Set(['current_core_issue', 'current_goal', 'cur
 const RESOLVED_ISSUE_PATTERN = /(已(?:经)?(?:解决|缓解|恢复|过去)|不再(?:困扰|需要|影响)|曾经.*(?:已解决|已恢复))/
 const EXPLICIT_ISSUE_PATTERN = /(困扰|压力|冲突|困难|卡住|拖延|失眠|痛苦|负担|危机|中断|问题|无法|影响)/
 const CURRENT_IMPACT_PATTERN = /(影响|导致|无法|反复|持续|下降|中断|冲突|困难|拖延|失眠)/
-const CONSULTATION_TOPIC_PATTERN = /(咨询|想谈|想聊|需要帮助).{0,24}(情感|关系|婚姻|伴侣|家庭|亲子|职业|工作|睡眠|压力)|(?:关于|对于|围绕).{0,15}(?:目前|未来|现在)?(?:工作|职业|发展|情感|关系|家庭|亲子).{0,18}(?:探讨|讨论|交流|咨询)|(?:工作|职业|情感|关系).{0,12}(?:发展|方向).{0,12}(?:探讨|讨论|交流|咨询)/
+const CONSULTATION_TOPIC_PATTERN = /(咨询|想谈|想聊|需要帮助).{0,24}(情感|关系|婚姻|伴侣|家庭|亲子|职业|工作|睡眠|压力)|(?:关于|对于|围绕).{0,15}(?:目前|未来|现在)?(?:工作|职业|发展|情感|关系|家庭|亲子).{0,18}(?:探讨|讨论|交流|咨询)|(?:工作|职业|情感|关系).{0,12}(?:发展|方向).{0,12}(?:探讨|讨论|交流|咨询)|(?:二次生命|人生(?:的)?(?:下一阶段|方向|转型|探索)|(?:接下来|未来).{0,16}(?:如何度过|怎么过|人生|生活|方向)|(?:探索|思考|考虑|规划|寻找).{0,18}(?:人生|生活|下一阶段|方向)|(?:职业|工作|事业).{0,16}(?:转型|方向|发展|选择|探索)|(?:想|希望|计划|准备|考虑|探索).{0,18}(?:职业转型|职业方向|职业发展|人生方向|生活方向)|(?:自我|个人).{0,8}(?:成长|发展|探索)|(?:成长|发展).{0,12}(?:方向|路径|规划)|(?:职业|人生|生活|发展).{0,12}(?:选择|决定|决策))/
 const CONCRETE_CURRENT_ISSUE_PATTERN = /(困扰|压力|冲突|困难|卡住|拖延|失眠|痛苦|负担|危机|中断|无法|影响)/
 const PROVISIONAL_DIRECTION_DETAIL = '原始资料已提及该咨询主题，具体情况待客户确认。'
 const AI_SUMMARY_PREFIX_PATTERN = /^(?:AI|人工智能)\s*(?:总结|推测|分析|理解|生成|判断)\s*[：:]/i
@@ -78,6 +78,10 @@ function isCurrentIssueEvidence(item) {
 }
 
 function consultationDirectionTitle(text) {
+  if (/(职业|工作|事业).{0,16}转型|职业转型/.test(text)) return '职业转型与未来发展方向探索'
+  if (/二次生命|人生(?:的)?(?:下一阶段|方向|转型|探索)|(?:接下来|未来).{0,16}(?:如何度过|怎么过|人生|生活|方向)/.test(text)) return '人生转型与下一阶段生活方向'
+  if (/(?:自我|个人).{0,8}(?:成长|发展|探索)|(?:成长|发展).{0,12}(?:方向|路径|规划)/.test(text)) return '自我成长与发展方向探索'
+  if (/(职业|人生|生活|发展).{0,12}(?:选择|决定|决策)/.test(text)) return '重要选择与发展方向探索'
   if (/(情感|关系|婚姻|伴侣)/.test(text)) return '情感关系方面的咨询需求'
   if (/(家庭|亲子)/.test(text)) return '家庭关系方面的咨询需求'
   if (/(职业|工作)/.test(text)) return '职业发展方面的咨询需求'
@@ -317,6 +321,13 @@ const cleanInsight = (item, fallback = '待进一步确认') => {
   }
 }
 
+function provisionalSuggestedEntry(topic) {
+  if (topic === '人生转型与下一阶段生活方向') return '关于人生下一阶段的生活方向，目前最想先探索什么？'
+  if (topic === '职业转型与未来发展方向探索') return '关于职业转型，现在最想先厘清方向、经验衔接，还是下一步行动？'
+  if (topic === '自我成长与发展方向探索') return '在自我成长和发展方向上，最近最想先探索哪一部分？'
+  return `你提到想聊${topic.replace('方面的咨询需求', '')}，现在最希望先谈的是哪件事？`
+}
+
 export function applyCurrentIssuePolicy(value, { currentIssueEvidenceIds = [], currentIssueCandidates = [] } = {}) {
   const allowed = new Set(currentIssueEvidenceIds)
   const provisional = currentIssueCandidates.filter((item) => item?.provisional)
@@ -351,10 +362,11 @@ export function applyCurrentIssuePolicy(value, { currentIssueEvidenceIds = [], c
     const topicWords = /(家庭|亲子)/.test(topic) ? /(家庭|亲子|孩子)/ : /(情感|关系)/.test(topic) ? /(情感|关系|伴侣|恋爱)/ : /(职业|工作|发展)/.test(topic) ? /(职业|工作|发展|方向)/ : /(睡眠|压力|身心)/.test(topic) ? /(睡眠|压力|状态|身心)/ : null
     const alreadySpecific = entryPoints.some((item) => { const candidate = [item.focus, item.text, item.suggested_entry].join(' '); return topicWords ? topicWords.test(candidate) : normalizeIssueText(candidate).includes(normalizeIssueText(topic).slice(0, 5)) })
     if (!alreadySpecific) {
+      const suggestedEntry = provisionalSuggestedEntry(topic)
       entryPoints.unshift(cleanInsight({
         text: `先确认${topic}的具体情境`, focus: `围绕${topic}了解客户最想优先处理的事情`,
         why_now: '档案中已有咨询方向，但具体经历与影响尚未得到客户确认。',
-        suggested_entry: `你提到想聊${topic.replace('方面的咨询需求', '')}，现在最希望先谈的是哪件事？`,
+        suggested_entry: suggestedEntry,
         evidence_ids: lead.evidence_ids || [], confidence: 'LOW', type: 'SYNTHESIS',
       }))
     }
@@ -472,7 +484,7 @@ export function createLocalCustomerUnderstanding(context) {
   const gaps = (context.coverage_gaps || []).slice(0, 4).map((text) => ({ text: `还需要了解${text}`, detail: '当前资料尚不足以形成稳定判断。', priority: 'MEDIUM', evidence_ids: [] }))
   const firstDirection = provisionalDirections[0]
   const firstConfirmedIssue = issueCandidates[0]
-  const nextConversation = firstDirection ? { text: `确认${firstDirection.title}的具体情境`, focus: `围绕${firstDirection.title}了解客户最想优先谈的事情`, why_now: '客户资料已提及该咨询主题，尚待确认具体问题。', suggested_entry: `你提到想咨询${firstDirection.title.replace('方面的咨询需求', '')}，最近最想先谈的是哪件事？`, evidence_ids: firstDirection.evidence_ids, confidence: 'LOW', type: 'SYNTHESIS' } : firstConfirmedIssue ? { text: `了解${firstConfirmedIssue.text}的具体情境`, focus: `围绕${firstConfirmedIssue.text}了解最需要优先处理的部分`, why_now: '客户已明确提及当前困扰。', suggested_entry: `你提到${firstConfirmedIssue.text}，最近在哪些时候最明显？`, evidence_ids: firstConfirmedIssue.evidence_ids, confidence: firstConfirmedIssue.confidence, type: firstConfirmedIssue.type } : { text: '先确认客户最近最希望解决的一件具体事情', prompt: '最近最让你想优先处理的是什么？', evidence_ids: [] }
+  const nextConversation = firstDirection ? { text: `确认${firstDirection.title}的具体情境`, focus: `围绕${firstDirection.title}了解客户最想优先谈的事情`, why_now: '客户资料已提及该咨询主题，尚待确认具体问题。', suggested_entry: provisionalSuggestedEntry(firstDirection.title), evidence_ids: firstDirection.evidence_ids, confidence: 'LOW', type: 'SYNTHESIS' } : firstConfirmedIssue ? { text: `了解${firstConfirmedIssue.text}的具体情境`, focus: `围绕${firstConfirmedIssue.text}了解最需要优先处理的部分`, why_now: '客户已明确提及当前困扰。', suggested_entry: `你提到${firstConfirmedIssue.text}，最近在哪些时候最明显？`, evidence_ids: firstConfirmedIssue.evidence_ids, confidence: firstConfirmedIssue.confidence, type: firstConfirmedIssue.type } : { text: '先确认客户最近最希望解决的一件具体事情', prompt: '最近最让你想优先处理的是什么？', evidence_ids: [] }
   const normalized = normalizeCustomerUnderstanding({ generated_at: context.generated_at, one_line_understanding: { text: oneLineSignals[0]?.text || '当前资料有限，先建立对客户处境的基本理解。', evidence_ids: oneLineSignals[0]?.evidence_ids || [], confidence: oneLineSignals[0]?.evidence_ids?.length ? 'HIGH' : 'LOW', type: oneLineSignals[0]?.evidence_ids?.length ? 'FACT_BASED' : 'SYNTHESIS' }, top_issues: [...issueCandidates, ...provisionalDirections], current_life_phase: events[0] || null, current_needs: usableNeeds, core_blocks: [], resources_and_strengths: resources, key_tensions: [], knowledge_gaps: gaps, next_conversation: [nextConversation], service_cautions: [{ text: '先确认再解释', detail: '资料不足时不把推测当成事实。', evidence_ids: [] }], meta: { overall_confidence: issueCandidates.length ? 'MEDIUM' : 'LOW', evidence_count: context.evidence_refs?.length || 0 } }, { evidenceIds: (context.evidence_refs || []).map((item) => item.evidence_id), now: context.generated_at })
   return applyCurrentIssuePolicy(normalized, {
     currentIssueEvidenceIds: (context.current_issue_candidates?.evidence || context.current_needs || []).flatMap((item) => item.evidence_ids || []),

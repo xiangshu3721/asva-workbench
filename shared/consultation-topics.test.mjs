@@ -30,6 +30,19 @@ describe('consultation topic signals v1', () => {
     expect(result.topics).toEqual([expect.objectContaining({ title: '职业与发展方面的咨询方向', source: 'NOTES', verification_status: 'UNKNOWN' })])
   })
 
+  it('keeps an explicitly stated next-life-stage exploration as a provisional direction', () => {
+    const result = read({ customer: { need: '46岁，处在二次生命诞生的过程，面对的问题接下来如何度过自己的人生' } })
+    expect(result.topics).toEqual([expect.objectContaining({ title: '人生转型与下一阶段生活方向', kind: 'PROVISIONAL_DIRECTION', specific_problem_known: false })])
+    expect(JSON.stringify(result)).not.toMatch(/焦虑|创伤|倦怠/)
+  })
+
+  it('keeps a stated career transition separate from work background and interests', () => {
+    const result = read({ customer: { need: '做人力资源十年时间，喜欢心理学，想要做职业转型' } })
+    expect(result.topics).toEqual([expect.objectContaining({ title: '职业转型与未来发展方向探索', kind: 'PROVISIONAL_DIRECTION', specific_problem_known: false })])
+    expect(JSON.stringify(result)).not.toMatch(/焦虑|创伤|倦怠/)
+    expect(read({ customer: { notes: '从事人力资源十年，喜欢心理学。' } }).topics).toEqual([])
+  })
+
   it('keeps two independent concerns rather than collapsing the record to one category', () => {
     const result = read({ customer: { notes: '最近工作压力大，也和伴侣总是争吵。' } })
     expect(result.topics.map((item) => item.kind)).toEqual(['EXPLICIT_CONCERN', 'EXPLICIT_CONCERN'])
