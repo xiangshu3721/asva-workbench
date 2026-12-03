@@ -44,7 +44,15 @@ function createWorkspace() {
   }
 }
 
-function createRepository({ updateDelayMs = () => 0 } = {}) {
+function createBudgetGuard() {
+  return {
+    reserve: vi.fn(async ({ operationId, sourceId, sourceVersion, actorId }) => ({ duplicate: false, reservation: { operationId, sourceId, sourceVersion, actorId, day: '2026-12-03', status: 'RESERVED' } })),
+    markAttempted: vi.fn(async () => {}),
+    complete: vi.fn(async () => {}),
+  }
+}
+
+function createRepository({ updateDelayMs = () => 0, aiBudgetGuard = createBudgetGuard() } = {}) {
   const database = createWorkspace()
   let persistedRow = database._rows.customers[0]
   getRecordMock.mockImplementation(async () => persistedRow)
@@ -54,7 +62,7 @@ function createRepository({ updateDelayMs = () => 0 } = {}) {
     persistedRow = { ...persistedRow, record_id: recordId, fields: { ...persistedRow.fields, ...nextFields } }
     return persistedRow
   })
-  const repository = new FeishuRepository({ authRepository: {} })
+  const repository = new FeishuRepository({ authRepository: {}, aiBudgetGuard })
   repository.load = vi.fn(async () => database)
   repository.invalidateDatabaseCache = vi.fn()
   repository._testDatabase = database
@@ -120,6 +128,39 @@ describe('consultation understanding refresh reliability', () => {
     expect(result).toMatchObject({ status: 'FRESH', meta: { source: 'DEEPSEEK' } })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(repository.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('reserves and finalizes one shared budget operation for a successful deep understanding call', async () => {
+    const aiBudgetGuard = createBudgetGuard()
+    const repository = createRepository({ aiBudgetGuard })
+    vi.stubGlobal('fetch', vi.fn(async () => response(validUnderstanding())))
+
+    await expect(repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })).resolves.toMatchObject({ status: 'FRESH' })
+    expect(aiBudgetGuard.reserve).toHaveBeenCalledTimes(1)
+    expect(aiBudgetGuard.markAttempted).toHaveBeenCalledTimes(1)
+    expect(aiBudgetGuard.complete).toHaveBeenCalledWith(expect.objectContaining({ operationId: expect.stringMatching(/^understanding:/) }), expect.objectContaining({ status: 'SUCCEEDED' }))
+  })
+
+  it('preserves an existing valid understanding when the shared budget rejects the call', async () => {
+    const aiBudgetGuard = createBudgetGuard()
+    aiBudgetGuard.reserve.mockRejectedValue(Object.assign(new Error('daily limit'), { code: 'AI_BUDGET_DAILY_LIMIT_REACHED', status: 429 }))
+    const repository = createRepository({ aiBudgetGuard })
+    const customer = repository._testDatabase.customers[0]
+    customer.need = '职业转型'
+    customer.understanding = validUnderstanding()
+    customer.understandingMeta = {
+      status: 'FRESH',
+      inputFingerprint: understandingInputFingerprint({ customer, evidenceItems: [], conflicts: [] }),
+      promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION,
+      provider: 'DEEPSEEK',
+    }
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
+    expect(result).toMatchObject({ status: 'FRESH', understanding: customer.understanding, meta: { source: 'DEEPSEEK', diagnostic: { stage: 'BUDGET_GUARD', error_code: 'AI_BUDGET_DAILY_LIMIT_REACHED', persistence_result: 'NOT_STARTED' } } })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(updateRecordMock).not.toHaveBeenCalled()
   })
 
   it('accepts a bounded JSON object when a provider adds harmless wrapper text', async () => {

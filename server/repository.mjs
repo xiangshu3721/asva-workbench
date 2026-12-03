@@ -28,7 +28,7 @@ import { processingErrorMessage } from '../shared/source-processing-state.mjs'
 import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
-import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSource } from './ai-budget-guard.mjs'
+import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
 const statusMap = { 待分配: 'WAIT_ASSIGN', 已分配: 'WAIT_FOLLOW_UP', 已联系: 'WAIT_FOLLOW_UP', 待联系: 'WAIT_FOLLOW_UP', 待跟进: 'WAIT_FOLLOW_UP', 已接待: 'WAIT_FEEDBACK', 已完成: 'COMPLETED', FOLLOWING: 'WAIT_FOLLOW_UP' }
@@ -83,10 +83,21 @@ function unknownUnderstandingStatusWrite(error) {
 }
 const understandingDiagnosticErrorCode = (value) => {
   const code = String(value || '').trim().toUpperCase()
-  return /^(DEEPSEEK_(TIMEOUT|UNAVAILABLE|UPSTREAM_OVERLOADED|INVALID_RESPONSE|RESPONSE_READ_FAILED|RATE_LIMIT|OUTPUT_TRUNCATED)|UNDERSTANDING_(QUALITY_FAILED|REFRESH_BUDGET_EXCEEDED|METADATA_WRITE_TIMEOUT|STATUS_WRITE_UNKNOWN)|ASSESSMENT_READ_FAILED)$/.test(code)
+  return /^(DEEPSEEK_(TIMEOUT|UNAVAILABLE|UPSTREAM_OVERLOADED|INVALID_RESPONSE|RESPONSE_READ_FAILED|RATE_LIMIT|OUTPUT_TRUNCATED)|UNDERSTANDING_(QUALITY_FAILED|REFRESH_BUDGET_EXCEEDED|METADATA_WRITE_TIMEOUT|STATUS_WRITE_UNKNOWN)|AI_BUDGET_(CONTROL_DISABLED|EMERGENCY_PAUSED|DAILY_LIMIT_REACHED|CONCURRENCY_REACHED|LIMIT_INVALID|STORE_UNAVAILABLE|STORE_UNCONFIGURED|RESERVATION_UNKNOWN|RESERVATION_INVALID|DUPLICATE_OPERATION)|ASSESSMENT_READ_FAILED)$/.test(code)
     ? code
     : 'UNDERSTANDING_REFRESH_FAILED'
 }
+const understandingUnknownModelResult = (error) => new Set([
+  'DEEPSEEK_TIMEOUT',
+  'DEEPSEEK_UNAVAILABLE',
+  'DEEPSEEK_UPSTREAM_OVERLOADED',
+  'DEEPSEEK_INVALID_RESPONSE',
+  'DEEPSEEK_RESPONSE_READ_FAILED',
+  'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED',
+  'REQUEST_TIMEOUT',
+  'HTTP_502',
+  'HTTP_504',
+]).has(String(error?.code || '').toUpperCase())
 const createUnderstandingDiagnostic = () => ({
   schema_version: 'understanding-diagnostic-v1',
   trace_id: `UND-${crypto.randomUUID()}`,
@@ -2073,6 +2084,54 @@ export class FeishuRepository {
     const currentMeta = customerRecord.understandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) { stages.result = 'REUSED_PROCESSING'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_UNDERSTANDING_PROMPT_VERSION) { stages.result = 'REUSED_FRESH'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
+    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION })
+    let reservationResult
+    try {
+      diagnostic.stage = 'BUDGET_GUARD'
+      reservationResult = await this.aiBudgetGuard.reserve({
+        operationId,
+        sourceId: `customer:${customerId}`,
+        sourceVersion: inputFingerprint,
+        actorId,
+        dailyLimit: config.features.onDemandAiDailyLimit,
+        maxConcurrent: config.features.onDemandAiMaxConcurrent,
+      })
+    } catch (error) {
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      // A quota/control failure must never replace an already valid result.
+      // Return a scoped read shape with an in-memory diagnostic; do not write a
+      // second metadata record merely to report a rejected reservation.
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    if (reservationResult?.duplicate) {
+      diagnostic.error_code = 'AI_BUDGET_DUPLICATE_OPERATION'
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'REUSED_BUDGET'
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    const reservation = reservationResult?.reservation
+    if (!reservation) {
+      const error = new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
+      diagnostic.error_code = error.code
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    try {
+      await this.aiBudgetGuard.markAttempted(reservation)
+    } catch (error) {
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      this.audit('REFRESH_CUSTOMER_UNDERSTANDING', customerId, actorId, 'FAIL', diagnostic.error_code)
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
     const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
     const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status)
     const processingWriteStartedAt = Date.now()
@@ -2089,13 +2148,15 @@ export class FeishuRepository {
     let result
     let terminalMeta
     let refreshError = null
+    let modelUsage = { inputTokens: 0, outputTokens: 0 }
+    const callId = getCurrentCallId()
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const modelStartedAt = Date.now()
       try {
         diagnostic.stage = 'MODEL_REQUEST'
-        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues, onDiagnostic: (event) => {
+        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues, callId, onDiagnostic: (event) => {
           diagnostic.model_call_status = event.model_call_status || diagnostic.model_call_status
           diagnostic.model_http_status = Number.isInteger(event.http_status) ? event.http_status : diagnostic.model_http_status
           if (event.error_code) diagnostic.error_code = understandingDiagnosticErrorCode(event.error_code)
@@ -2105,6 +2166,7 @@ export class FeishuRepository {
         modelMs = Date.now() - modelStartedAt
         stages.deepseek_ms = modelMs
         diagnostic.timings_ms.model = modelMs
+        modelUsage = consumeCallUsage(callId)
       }
       diagnostic.stage = 'QUALITY_GATE'
       const quality = qualityCheckCustomerUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), openConflictFields: conflicts.filter((item) => item.status === 'OPEN').map((item) => item.fieldKey) })
@@ -2136,6 +2198,16 @@ export class FeishuRepository {
       stages.terminal_write_ms = Date.now() - terminalWriteStartedAt
       diagnostic.timings_ms.terminal_write = stages.terminal_write_ms
       diagnostic.timings_ms.total = Date.now() - startedAt
+    }
+    try {
+      if (refreshError) {
+        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !understandingUnknownModelResult(refreshError), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+      } else {
+        await this.aiBudgetGuard.complete(reservation, { status: 'SUCCEEDED', inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+      }
+    } catch (completionError) {
+      this.audit('REFRESH_CUSTOMER_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
+      throw completionError
     }
     if (refreshError) {
       stages.result = 'STRUCTURED_FALLBACK'

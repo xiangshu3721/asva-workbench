@@ -15,6 +15,14 @@ export const operationIdForSource = (source = {}) => {
   return `source:${source.id}:${contentVersion}:${source.extractorVersion || 'evidence-v1'}`
 }
 
+// Customer understanding shares the same durable PG budget as source
+// processing.  Keep the operation id stable for one customer snapshot so a
+// repeated browser request cannot create a second billable model call.
+export const operationIdForUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '' } = {}) => {
+  const value = `${customerId}:${promptVersion}:${inputFingerprint}`
+  return `understanding:${crypto.createHash('sha256').update(value).digest('hex')}`
+}
+
 export const chinaDay = (date = new Date()) => {
   const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
   const value = (type) => parts.find((part) => part.type === type)?.value || ''
