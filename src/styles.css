@@ -1061,6 +1061,8 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .operations-overview { margin-top: 0; }
 .operations-overview-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .operations-overview-heading .dashboard-heading { margin: 0; }
+.operations-data-status { display: block; margin-top: 6px; color: var(--muted); font-size: 10px; }
+.operations-data-status.stale { color: #8d6b35; }
 .operations-range-switch { display: flex; flex: 0 0 auto; gap: 4px; padding: 4px; border-radius: 10px; background: #edf6f1; }
 .operations-range-switch button { min-width: 48px; padding: 7px 9px; border-radius: 7px; color: var(--muted); background: transparent; font-size: 10px; }
 .operations-range-switch button.active { color: var(--ink); background: #fff; box-shadow: 0 2px 7px rgba(31, 50, 87, .08); font-weight: 700; }

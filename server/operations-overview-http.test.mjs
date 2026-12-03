@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { once } from 'node:events'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearOperationsOverviewCacheForTesting } from './operations-overview.mjs'
 
 const state = vi.hoisted(() => ({ status: 200, body: '', requests: [] }))
 const overview = () => ({
@@ -62,7 +63,7 @@ async function request(path, staffId) {
   return { response, payload }
 }
 
-beforeEach(() => { state.status = 200; state.body = JSON.stringify(overview()); state.requests.length = 0 })
+beforeEach(() => { clearOperationsOverviewCacheForTesting(); state.status = 200; state.body = JSON.stringify(overview()); state.requests.length = 0 })
 afterAll(async () => {
   await new Promise((resolve) => server.close(resolve))
   await new Promise((resolve) => upstream.close(resolve))
