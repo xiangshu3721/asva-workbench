@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { importAssessmentFromShareUrl, readAssessmentReport, buildShareUrl } from './assessment-import.mjs'
+import { importAssessmentFromShareUrl, readAssessmentReport, buildShareUrl, parseAssessmentShareUrl } from './assessment-import.mjs'
 
 // Synthetic report data for testing (matches star assessment structure)
 const syntheticReport = {
@@ -39,6 +39,28 @@ const syntheticReport = {
 const validShareUrl = 'https://xiangshu3721.github.io/mindtest-web/r/#synthetic_test_01.secret_key_1234567'
 
 describe('assessment-import', () => {
+  describe('native loves5 H5 share URL', () => {
+    it('parses the source query scores without a network call and preserves ties and rank', async () => {
+      const url = 'https://xiangshu3721.github.io/5loves/?r=8-8-4-6-4'
+      const parsed = parseAssessmentShareUrl(url, 'CUS-SYNTHETIC-1')
+      expect(parsed.provider).toBe('5loves-h5')
+      expect(parsed.localReport.assessmentId).toBe('loves5')
+      expect(parsed.localReport.reportContent.viewModel.primaries).toEqual(['A', 'B'])
+      expect(parsed.localReport.reportContent.viewModel.ranked).toEqual(['A', 'B', 'D', 'C', 'E'])
+      expect(parsed.localReport.completedAt).toBe('')
+      const preview = await importAssessmentFromShareUrl(url, { customerId: 'CUS-SYNTHETIC-1' })
+      expect(preview.provider).toBe('5loves-h5')
+      expect(preview.displayPayload.rows).toHaveLength(5)
+      expect(preview.displayPayload.primaries).toEqual(['A', 'B'])
+    })
+
+    it('rejects malformed scores, non-canonical hosts and missing customer identity', () => {
+      expect(() => parseAssessmentShareUrl('https://xiangshu3721.github.io/5loves/?r=8-8-4-6-4')).toThrow()
+      expect(() => parseAssessmentShareUrl('https://evil.example/5loves/?r=8-8-4-6-4', 'CUS-1')).toThrow()
+      expect(() => parseAssessmentShareUrl('https://xiangshu3721.github.io/5loves/?r=12-12-12-0-0', 'CUS-1')).toThrow()
+    })
+  })
+
   describe('buildShareUrl', () => {
     it('builds a valid share URL from reportId and linkSecret', () => {
       const url = buildShareUrl('rpt_abc123', 'secret456')

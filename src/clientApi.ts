@@ -265,7 +265,7 @@ export interface WorkbenchApi {
   overrideServiceNecessity(actorId: string, input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }): Promise<SourceWorkspace>
   reviewProposal(actorId: string, proposalId: string, decision: 'CONFIRM' | 'REJECT'): Promise<SourceWorkspace>
   resolveConflict(actorId: string, conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN'): Promise<SourceWorkspace>
-  importAssessment(actorId: string, shareUrl: string): Promise<AssessmentPreview>
+  importAssessment(actorId: string, shareUrl: string, customerId?: string): Promise<AssessmentPreview>
   confirmAssessmentBinding(actorId: string, customerId: string, input: { shareUrl: string; nameConfirmedBy?: string; nameConfirmedReason?: string; customerConsent?: boolean; customerConsentRecord?: string }): Promise<AssessmentBinding>
   getCustomerAssessments(actorId: string, customerId: string): Promise<CustomerAssessmentsResponse>
   getAssessmentSnapshot(actorId: string, bindingId: string): Promise<AssessmentSnapshotResponse>
@@ -660,7 +660,7 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     overrideServiceNecessity: (actorId, input) => request<SourceWorkspace>('/api/privacy/service-necessity', actorId, { method: 'POST', body: JSON.stringify(input) }),
     reviewProposal: (actorId, proposalId, decision) => request<SourceWorkspace>(`/api/profile-proposals/${encodeURIComponent(proposalId)}/review`, actorId, { method: 'POST', body: JSON.stringify({ decision }) }),
     resolveConflict: (actorId, conflictId, resolution) => request<SourceWorkspace>(`/api/evidence-conflicts/${encodeURIComponent(conflictId)}/resolve`, actorId, { method: 'POST', body: JSON.stringify({ resolution }) }),
-    importAssessment: (actorId, shareUrl) => request<AssessmentPreview>('/api/assessments/import', actorId, { method: 'POST', body: JSON.stringify({ shareUrl }) }, { softTimeoutMs: 20000, hardTimeoutMs: 25000 }),
+    importAssessment: (actorId, shareUrl, customerId) => request<AssessmentPreview>('/api/assessments/import', actorId, { method: 'POST', body: JSON.stringify({ shareUrl, ...(customerId ? { customerId } : {}) }) }, { softTimeoutMs: 20000, hardTimeoutMs: 25000 }),
     confirmAssessmentBinding: (actorId, customerId, input) => request<AssessmentBinding>(`/api/customers/${encodeURIComponent(customerId)}/assessments/confirm`, actorId, { method: 'POST', body: JSON.stringify(input) }),
     getCustomerAssessments: (actorId, customerId) => request<CustomerAssessmentsResponse>(`/api/customers/${encodeURIComponent(customerId)}/assessments`, actorId),
     getAssessmentSnapshot: (actorId, bindingId) => request<AssessmentSnapshotResponse>(`/api/assessments/bindings/${encodeURIComponent(bindingId)}/snapshot`, actorId),

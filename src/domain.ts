@@ -73,6 +73,19 @@ export interface CustomerUnderstandingMeta {
   evidenceCount?: number
   quality?: { ungroundedClaimRate: number; unsupportedDiagnosis: boolean; unknownHandling: boolean; contradictionHandling: boolean }
   errorCode?: string
+  diagnostic?: {
+    schema_version: 'understanding-diagnostic-v1'
+    trace_id: string
+    stage: string
+    error_code: string | null
+    model_call_status: 'NOT_STARTED' | 'STARTED' | 'SUCCEEDED' | 'FAILED'
+    model_http_status: number | null
+    model_response_shape: { choice_count: number; finish_reason: string; content_kind: string; content_length: number | null } | null
+    quality_gate: 'NOT_RUN' | 'PASSED' | 'REJECTED'
+    quality_rejection_reasons: string[]
+    persistence_result: 'NOT_STARTED' | 'CONFIRMED'
+    timings_ms: { queue_wait: number | null; source_read: number | null; processing_write: number | null; model: number | null; terminal_write: number | null; total: number | null }
+  }
   assessmentUnavailable?: boolean
 }
 

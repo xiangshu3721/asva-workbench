@@ -934,6 +934,29 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 
 /* V1.3: Assessment card visualization */
 .assessment-card-viz { margin: 8px 0; padding: 10px; border-radius: 8px; background: #f8fafd; }
+.assessment-card-viz-loves5 { background: #fff8f7; border: 1px solid #f0d8d7; }
+.assessment-card-viz-data { background: #fbfaf6; border: 1px solid #e8e1d6; }
+.assessment-viz-highlight { margin: 0 0 7px; color: #59443f; font-size: 12px; font-weight: 650; }
+.assessment-source-bar-row { display: grid; grid-template-columns: minmax(82px, 1fr) minmax(64px, 2fr) 44px; align-items: center; gap: 8px; margin: 5px 0; color: #5e625c; font-size: 11px; }
+.assessment-source-bar-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assessment-source-bar-row > strong { text-align: right; color: #464c45; font-variant-numeric: tabular-nums; font-size: 11px; }
+.assessment-source-bar-track { position: relative; height: 8px; border-radius: 99px; background: #ece8de; overflow: hidden; }
+.assessment-source-bar-track i { display: block; height: 100%; border-radius: inherit; background: #c66c78; }
+.assessment-source-bar-track b { position: absolute; top: -2px; height: 12px; width: 2px; background: #8b3f4a; }
+.assessment-viz-missing, .assessment-viz-note { display: block; margin: 6px 0 0; color: #85877f; font-size: 10px; }
+.assessment-gcd-meter { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: baseline; margin-bottom: 8px; color: #55705e; font-size: 11px; }
+.assessment-gcd-meter strong { color: #315b3b; font-size: 17px; font-family: "Songti SC", serif; }
+.assessment-gcd-meter .assessment-source-bar-track { grid-column: 1 / -1; }
+.assessment-pyramid-stack { display: grid; justify-items: center; gap: 3px; padding: 4px 0; }
+.assessment-pyramid-level { display: flex; justify-content: space-between; gap: 8px; border: 1px solid; border-radius: 5px; padding: 4px 8px; color: #52615a; font-size: 10px; background: #fffefa; }
+.assessment-pyramid-level strong { font-variant-numeric: tabular-nums; }
+.assessment-source-radar { display: block; width: 100%; max-width: 230px; height: auto; margin: 2px auto; overflow: visible; }
+.assessment-source-radar-grid { fill: none; stroke: #d9ddd4; stroke-width: 1; }
+.assessment-source-radar-axis { stroke: #d9ddd4; stroke-width: 1; }
+.assessment-source-radar-label { fill: #667369; font-size: 7px; font-family: "PingFang SC", sans-serif; }
+.assessment-ecr-map { position: relative; width: min(100%, 220px); aspect-ratio: 1.35; margin: 8px auto 4px; border: 1px solid #d9ded7; background: linear-gradient(90deg, transparent calc(50% - .5px), #d9ded7 50%, transparent calc(50% + .5px)), linear-gradient(0deg, transparent calc(50% - .5px), #d9ded7 50%, transparent calc(50% + .5px)); }
+.assessment-ecr-map i { position: absolute; width: 9px; height: 9px; transform: translate(-50%, -50%); border: 2px solid white; border-radius: 50%; box-shadow: 0 0 0 1px #59706a; }
+.assessment-ecr-map small { position: absolute; bottom: 3px; left: 0; width: 100%; text-align: center; color: #68756b; font-size: 9px; }
 
 /* Star hexagram — adapted from mindtest-web star report CSS */
 .assessment-card-viz-star { background: linear-gradient(180deg, rgba(255, 252, 248, 0.7), transparent 280px), #f3ece4; border: 1px solid rgba(36, 28, 24, 0.08); }
@@ -1069,4 +1092,53 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
   .operations-detail-grid, .operations-content-skeleton { grid-template-columns: 1fr; gap: 10px; }
   .operations-content-skeleton span { min-height: 180px; }
   .operations-inline-error { align-items: flex-start; flex-direction: column; }
+}
+
+.assessment-card-render-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: #765b34;
+  background: #fbf5e9;
+  font-size: 13px;
+}
+
+/* V1.4.2 assessment presentation: ECR quadrant, root journey, and panel controls. */
+.assessment-ecr-map { background: none; }
+.assessment-ecr-axis-x, .assessment-ecr-axis-y { position: absolute; z-index: 1; color: #68756b; font-size: 9px; }
+.assessment-ecr-axis-x { top: 50%; left: 0; width: 100%; border-top: 1px solid #d9ded7; padding-right: 3px; text-align: right; transform: translateY(-50%); }
+.assessment-ecr-axis-y { top: 0; left: 50%; height: 100%; border-left: 1px solid #d9ded7; padding-top: 3px; writing-mode: vertical-rl; transform: translateX(-50%); }
+.assessment-ecr-map i { z-index: 2; }
+.assessment-ecr-map small { bottom: -15px; }
+.assessment-ecr-details { display: grid; gap: 3px; margin: 16px 0 4px; color: #59665d; font-size: 11px; line-height: 1.55; }
+.assessment-ecr-details p { margin: 0; }
+
+.assessment-root-life-modules { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px 0 8px; }
+.assessment-root-module { display: grid; min-width: 0; justify-items: center; gap: 2px; color: var(--root-module-color); text-align: center; }
+.assessment-root-module svg { width: 58px; height: 58px; overflow: visible; }
+.assessment-root-module-track, .assessment-root-module-progress { fill: none; stroke-width: 5; }
+.assessment-root-module-track { stroke: color-mix(in srgb, var(--root-module-color) 18%, white); }
+.assessment-root-module-progress { stroke: var(--root-module-color); stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; }
+.assessment-root-module text { fill: #344239; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.assessment-root-module strong { overflow-wrap: anywhere; font-size: 10px; }
+.assessment-root-module small { color: #85877f; font-size: 9px; line-height: 1.25; }
+.assessment-root-abilities { border-top: 1px solid #e7ebe4; padding-top: 4px; }
+.assessment-root-abilities h4 { margin: 0; color: #52615a; font-size: 11px; font-weight: 650; }
+.assessment-card-viz-root .assessment-source-radar { max-width: 220px; }
+
+.assessment-panel-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.assessment-collapse-button { min-height: 32px; padding: 5px 4px; border: 0; color: #55705e; background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.assessment-collapse-button:hover { color: #315b3b; }
+
+@media (max-width: 480px) {
+  .assessment-root-life-modules { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
+  .assessment-root-module svg { width: 50px; height: 50px; }
+  .assessment-root-module strong { font-size: 9px; }
+  .assessment-root-module small { font-size: 8px; }
+}
+
+@media (max-width: 480px) {
+  .assessment-panel .customer-section-heading { align-items: flex-start; gap: 8px; }
+  .assessment-panel-actions { gap: 5px; }
+  .assessment-collapse-button { font-size: 11px; }
+  .assessment-panel-actions .secondary-button { padding-inline: 9px; }
 }

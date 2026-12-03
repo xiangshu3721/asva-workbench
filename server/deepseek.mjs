@@ -27,13 +27,18 @@ export function classifyDeepSeekResponse({ status = 0, aborted = false, invalidJ
 
 export const HUMAN_LANGUAGE_RULE = '最终面向导师和管理员展示的解释必须使用自然、直接的中文；不要输出内部英文枚举、字段名、代码、Schema 名称、版本号、系统状态标识或调试信息。遇到信息不足时直接说“待确认”“资料还不够”，不要把内部值原样写进解释。'
 
-const RETRYABLE_DEEPSEEK_CODES = new Set(['DEEPSEEK_TIMEOUT', 'DEEPSEEK_UNAVAILABLE', 'DEEPSEEK_UPSTREAM_OVERLOADED', 'DEEPSEEK_INVALID_RESPONSE', 'DEEPSEEK_RATE_LIMIT'])
+const RETRYABLE_DEEPSEEK_CODES = new Set(['DEEPSEEK_TIMEOUT', 'DEEPSEEK_UNAVAILABLE', 'DEEPSEEK_UPSTREAM_OVERLOADED', 'DEEPSEEK_INVALID_RESPONSE', 'DEEPSEEK_RESPONSE_READ_FAILED', 'DEEPSEEK_RATE_LIMIT'])
 // DEEPSEEK_OUTPUT_TRUNCATED is non-transient (same max_tokens → same truncation); do not burn extra attempts.
 export const EVIDENCE_EXTRACT_TIMEOUT_MS = 25_000
 export const EVIDENCE_EXTRACT_MAX_ATTEMPTS = 1
 // Keep a complete consultation refresh below the 60s CloudBase function
 // ceiling after the Feishu read/write budget has been reserved.
-export const CUSTOMER_UNDERSTANDING_TIMEOUT_MS = 22_000
+// The refresh path reserves 8s for the terminal Feishu write inside a 45s
+// request budget.  Keep the provider timeout below that generation deadline;
+// 22s was the old value and matched the production AbortError exactly.
+export const CUSTOMER_UNDERSTANDING_TIMEOUT_MS = 30_000
+export const CUSTOMER_UNDERSTANDING_MAX_TOKENS = 4096
+export const CUSTOMER_UNDERSTANDING_THINKING = { type: 'disabled' }
 
 // R048.14: Track token usage per-call instead of process-global.
 // Each callDeepSeek invocation returns an object with content and usage.
@@ -76,6 +81,7 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), timeoutMs)
     try {
+  options.onDiagnostic?.({ model_call_status: 'STARTED', model, attempt })
   const humanizedMessages = messages.map((message) => message.role === 'system' && !message.content.includes(HUMAN_LANGUAGE_RULE)
     ? { ...message, content: `${message.content}\n${HUMAN_LANGUAGE_RULE}` }
     : message)
@@ -96,8 +102,22 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     let payload = null
     try {
       payload = await response.json()
-    } catch {
-      if (response.ok) throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502 })
+    } catch (error) {
+      // response.json() consumes the body under the same AbortController as
+      // fetch().  An AbortError here is a provider-read timeout, not malformed
+      // JSON.  Preserve HTTP failures separately and only call a SyntaxError
+      // invalid JSON; transport/decode/read failures are unavailable.
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        throw Object.assign(new Error('DeepSeek 响应体读取超时'), { code: 'DEEPSEEK_TIMEOUT', status: 504 })
+      }
+      if (!response.ok) {
+        const code = classifyDeepSeekResponse({ status: response.status })
+        throw Object.assign(new Error(`DeepSeek HTTP ${response.status} 响应体读取失败`), { code, status: response.status, httpStatus: response.status })
+      }
+      if (error?.name === 'SyntaxError') {
+        throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502 })
+      }
+      throw Object.assign(new Error('DeepSeek 响应体读取失败'), { code: 'DEEPSEEK_RESPONSE_READ_FAILED', status: 502 })
     }
     if (!response.ok) {
       const providerError = payload?.error && typeof payload.error === 'object' ? payload.error : {}
@@ -115,7 +135,14 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     }
     const choice = payload?.choices?.[0]
     const finishReason = choice?.finish_reason || ''
-    const content = choice?.message?.content?.trim()
+    const rawContent = choice?.message?.content
+    const content = typeof rawContent === 'string' ? rawContent.trim() : ''
+    const responseShape = {
+      choice_count: Array.isArray(payload?.choices) ? payload.choices.length : 0,
+      finish_reason: typeof finishReason === 'string' ? finishReason.slice(0, 40) : '',
+      content_kind: Array.isArray(rawContent) ? 'array' : typeof rawContent,
+      content_length: typeof rawContent === 'string' ? rawContent.length : null,
+    }
     const usage = extractTokensFromPayload(payload)
     // Track usage per-call if callId provided, otherwise accumulate globally
     if (options.callId) {
@@ -123,10 +150,11 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
     } else {
       lastUsage = { inputTokens: lastUsage.inputTokens + usage.inputTokens, outputTokens: lastUsage.outputTokens + usage.outputTokens }
     }
-    console.info('[ASVA_DEEPSEEK]', JSON.stringify({ operation: options.operation || 'unknown', model, attempt, http_status: response.status, finish_reason: finishReason, output_length: content?.length || 0, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, call_id: options.callId || 'global', duration_ms: Date.now() - startedAt }))
-    if (finishReason === 'length') throw Object.assign(new Error('DeepSeek 输出被截断'), { code: 'DEEPSEEK_OUTPUT_TRUNCATED', status: 502 })
-    if (!content) throw Object.assign(new Error('DeepSeek 返回内容为空或缺少 choices.message.content'), { code: classifyDeepSeekResponse({ emptyContent: true }), status: 502 })
-    if (options.requireJson && !parseJson(content)) throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502 })
+    console.info('[ASVA_DEEPSEEK]', JSON.stringify({ operation: options.operation || 'unknown', model, attempt, http_status: response.status, finish_reason: finishReason, output_length: content?.length || 0, call_id: options.callId || 'global', duration_ms: Date.now() - startedAt }))
+    if (finishReason === 'length') throw Object.assign(new Error('DeepSeek 输出被截断'), { code: 'DEEPSEEK_OUTPUT_TRUNCATED', status: 502, responseShape })
+    if (!content) throw Object.assign(new Error('DeepSeek 返回内容为空或缺少 choices.message.content'), { code: classifyDeepSeekResponse({ emptyContent: true }), status: 502, responseShape })
+    if (options.requireJson && !parseJson(content)) throw Object.assign(new Error('DeepSeek 返回内容不是有效 JSON'), { code: classifyDeepSeekResponse({ invalidJson: true }), status: 502, responseShape })
+    options.onDiagnostic?.({ model_call_status: 'SUCCEEDED', model, attempt, http_status: response.status })
     return content
   } catch (error) {
     lastError = error?.name === 'AbortError'
@@ -148,6 +176,7 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
       retry_after: lastError?.retryAfter,
       duration_ms: Date.now() - startedAt,
     }))
+    options.onDiagnostic?.({ model_call_status: 'FAILED', model, attempt, http_status: lastError?.httpStatus, error_code: lastError?.code || 'DEEPSEEK_UNAVAILABLE', response_shape: lastError?.responseShape })
     if (attempt >= maxAttempts || !RETRYABLE_DEEPSEEK_CODES.has(lastError?.code)) throw lastError
   } finally {
     clearTimeout(timeout)
@@ -157,10 +186,36 @@ async function callDeepSeek(messages, temperature = 0.2, options = {}) {
 }
 
 function parseJson(content) {
-  try { return JSON.parse(content) } catch {
-    const fenced = String(content || '').match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
-    try { return fenced ? JSON.parse(fenced[1]) : null } catch { return null }
+  const text = String(content || '').trim()
+  const candidates = [text]
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
+  if (fenced?.[1]) candidates.push(fenced[1])
+  for (const candidate of candidates) {
+    try { return JSON.parse(candidate) } catch { /* try the next safely bounded object */ }
   }
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    let depth = 0
+    let quoted = false
+    let escaped = false
+    for (let index = start; index < text.length; index += 1) {
+      const character = text[index]
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (character === '\\') escaped = true
+        else if (character === '"') quoted = false
+        continue
+      }
+      if (character === '"') { quoted = true; continue }
+      if (character === '{') depth += 1
+      if (character === '}') {
+        depth -= 1
+        if (depth === 0) {
+          try { return JSON.parse(text.slice(start, index + 1)) } catch { break }
+        }
+      }
+    }
+  }
+  return null
 }
 
 const QUERY_OPERATIONS = new Set(['ENTITY_DETAIL', 'ENTITY_LIST', 'COUNT', 'AGGREGATE', 'GROUP_AGGREGATE', 'SUMMARY', 'RANK', 'TREND', 'COMPARE'])
@@ -409,7 +464,7 @@ export async function createCustomerUnderstanding(input) {
     { role: 'system', content: '模块分工必须互不替代：core_blocks 只写可观察的行为或现实循环；key_tensions 只写两个同时存在、彼此拉扯的方向，并填写 side_a 与 side_b；next_conversation 只写下一次具体探索方向，必须包含 focus、why_now、suggested_entry，suggested_entry 要像导师可以直接说给客户的一句话，最多 1 至 2 个开场问题；working_hypotheses 只写尚未证实的解释可能，保持 LOW 把握。不要把同一段内容在这四个模块中重复复述。' },
     { role: 'system', content: 'V1.2 assessment_summaries 处理规则：如果 assessment_summaries.available 为 true，其中包含客户已完成并导入的心理测评摘要。这些是客户自评的结构化整理，不是临床诊断。职业六芒星(star)帮助理解客户的内在动力和价值追求；情绪系列测评(beattie-*)帮助理解客户自评的情绪表现。可以将测评结果作为佐证或资源线索，但不能仅凭测评进行诊断推断。若测评 headline 或 caution 显示值得关注的信号，可写入 knowledge_gaps 或 service_cautions，但必须标注来源为 assessment_evidence_ref，并注明"客户自评，待进一步确认"。不得将测评结果作为 top_issues 的唯一依据；不得用于销售能力或购买意愿判断。' },
     { role: 'user', content: JSON.stringify(llmContext) },
-  ], 0.15, { operation: 'customer_understanding', timeoutMs: CUSTOMER_UNDERSTANDING_TIMEOUT_MS, maxAttempts: 1, responseFormat: { type: 'json_object' }, requireJson: true })
+  ], 0.15, { operation: 'customer_understanding', timeoutMs: input?.timeoutMs ?? CUSTOMER_UNDERSTANDING_TIMEOUT_MS, maxAttempts: 1, maxTokens: input?.maxTokens ?? CUSTOMER_UNDERSTANDING_MAX_TOKENS, thinking: input?.thinking ?? CUSTOMER_UNDERSTANDING_THINKING, responseFormat: { type: 'json_object' }, requireJson: true, callId: input?.callId, onDiagnostic: input?.onDiagnostic })
   const normalized = normalizeCustomerUnderstanding(parseJson(raw), { evidenceIds: [...aliasToId.keys()], now: new Date().toISOString() })
   const restoreEvidenceIds = (value) => {
     if (Array.isArray(value)) return value.map(restoreEvidenceIds)

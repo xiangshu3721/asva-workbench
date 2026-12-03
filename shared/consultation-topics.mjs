@@ -5,6 +5,9 @@ const ISSUE_FIELDS = new Set(['current_core_issue', 'current_stressors', 'curren
 const RECORDED_FIELDS = new Set(['need', 'help_expectation'])
 const CONCERN = /(困扰|压力(?:大|很大|增加|沉重)?|焦虑|难受|痛苦|烦恼|冲突|争吵|吵架|失眠|睡不着|担心|害怕|不安|疲惫|迷茫|困惑|纠结|卡住|矛盾|困难|难以|无法|影响|委屈|不知所措|不知道(?:如何|怎么)|不清楚(?:如何|怎么))/
 const REQUEST = /(想|希望|需要|计划|更多|优先|打算|准备|考虑|对于|关于|围绕|寻求).{0,24}(?:咨询|聊|谈|探讨|讨论|交流|理清|改善|处理|解决|帮助)|(?:咨询|聊聊|探讨|讨论|交流).{0,20}(?:情感|关系|婚姻|家庭|亲子|工作|职业|发展|生活|自己|未来)/
+// An explicitly stated exploration or transition is a preliminary direction;
+// background facts such as an occupation, interest, age, or score are not.
+const DEVELOPMENTAL_DIRECTION = /(?:二次生命|人生(?:的)?(?:下一阶段|方向|转型|探索)|(?:接下来|未来).{0,16}(?:如何度过|怎么过|人生|生活|方向)|(?:探索|思考|考虑|规划|寻找).{0,18}(?:人生|生活|下一阶段|方向)|(?:职业|工作|事业).{0,16}(?:转型|方向|发展|选择|探索)|(?:想|希望|计划|准备|考虑|探索).{0,18}(?:职业转型|职业方向|职业发展|人生方向|生活方向)|(?:自我|个人).{0,8}(?:成长|发展|探索)|(?:成长|发展).{0,12}(?:方向|路径|规划)|(?:职业|人生|生活|发展).{0,12}(?:选择|决定|决策))/
 const NO_REQUEST = /(不想|并不想|没有想|不需要|无需|没有必要).{0,12}(咨询|聊|谈|帮助)|(?:没有|并无|不存在|不觉得|并不)(?:.{0,5})(?:困扰|问题|压力|冲突|困难)/
 const RESOLVED = /(已(?:经)?(?:解决|缓解|恢复|过去|走出)|不再(?:困扰|需要|影响|焦虑|难受|痛苦|担心|害怕|不安|疲惫|迷茫|困惑|纠结|失眠|睡不着)|已经没事|现在(?:已经)?没问题|(?:已经|现在|目前).{0,6}不(?:再)?(?:感到|觉得)?(?:焦虑|难受|痛苦|担心|害怕|不安|疲惫|迷茫|困惑|纠结|失眠|睡不着))/
 const HISTORICAL = /^(?:以前|过去|曾经|多年前|去年|前年|上(?:个)?月|当时|那时|此前|[一二三四五六七八九十\d]+年前)/
@@ -47,7 +50,18 @@ function concerns(text) {
   return CONCERN.test(text) && !NO_REQUEST.test(text) && !RESOLVED.test(text) && !HISTORICAL.test(text)
 }
 function directs(text) {
-  return REQUEST.test(text) && !NO_REQUEST.test(text) && !RESOLVED.test(text) && !HISTORICAL.test(text)
+  return (REQUEST.test(text) || DEVELOPMENTAL_DIRECTION.test(text)) && !NO_REQUEST.test(text) && !RESOLVED.test(text) && !HISTORICAL.test(text)
+}
+function directionTitle(text) {
+  if (/(职业|工作|事业).{0,16}转型|职业转型/.test(text)) return '职业转型与未来发展方向探索'
+  if (/二次生命|人生(?:的)?(?:下一阶段|方向|转型|探索)|(?:接下来|未来).{0,16}(?:如何度过|怎么过|人生|生活|方向)/.test(text)) return '人生转型与下一阶段生活方向'
+  if (/(?:自我|个人).{0,8}(?:成长|发展|探索)|(?:成长|发展).{0,12}(?:方向|路径|规划)/.test(text)) return '自我成长与发展方向探索'
+  if (/(职业|人生|生活|发展).{0,12}(?:选择|决定|决策)/.test(text)) return '重要选择与发展方向探索'
+  if (/(情感|感情|伴侣|婚姻|夫妻|恋爱|亲密关系)/.test(text)) return '亲密关系方面的咨询方向'
+  if (/(亲子|孩子|子女|父母|家庭|育儿|养育)/.test(text)) return '家庭与亲子方面的咨询方向'
+  if (/(职业|工作|事业|发展)/.test(text)) return '职业与发展方面的咨询方向'
+  if (/(生活|自我|成长|方向感|人生)/.test(text)) return '生活与成长方面的咨询方向'
+  return clean(text, 100)
 }
 function classifyText(text, candidate) {
   if (!text || AI_CLAIM.test(text) || THIRD_PARTY_HYPOTHESIS.test(text) || !safeSource(candidate)) return []
@@ -56,8 +70,7 @@ function classifyText(text, candidate) {
   // Concerns are not split by topic words: "work pressure affects sleep" is one
   // reported difficulty, not two independently established difficulties.
   const kind = concerns(text) ? 'EXPLICIT_CONCERN' : 'PROVISIONAL_DIRECTION'
-  const titles = kind === 'EXPLICIT_CONCERN' ? [clean(text, 100)] :
-    domains.length ? domains.map((domain) => `${domain}方面的咨询方向`) : [clean(text, 100)]
+  const titles = kind === 'EXPLICIT_CONCERN' ? [clean(text, 100)] : [directionTitle(text)]
   return titles.map((title) => ({
     title,
     kind,

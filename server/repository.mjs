@@ -14,6 +14,9 @@ import { CHANGE_TYPES, CONFLICT_RESOLUTIONS, CONFLICT_STATUSES, CONFLICT_TYPES, 
 import { isSnapshotEvidence, materializeCustomerProfile, shouldAutoConfirmEvidence, summaryInputFingerprint } from '../shared/profile-materialization.mjs'
 import { buildCustomerUnderstandingContext, createLocalCustomerUnderstanding, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_UNDERSTANDING_VERSION, qualityCheckCustomerUnderstanding, understandingInputFingerprint, understandingBaseFingerprint } from '../shared/customer-understanding.mjs'
 import { extractAllAssessmentSummaries, assessmentResultFingerprint } from '../shared/assessment-understanding.mjs'
+import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION } from '../shared/assessment-registry.mjs'
+import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
+import { getAssessmentAdapter } from './assessment-adapters.mjs'
 import { AUTO_RECOVERY_CIRCUIT_MAX_PER_DAY, AUTO_RETRY_CAP_REACHED, formatAutomaticProcessingFailure, hasReachedAutoRetryCap, isNonRetryableAutoProcessingError, isStaleProcessing, processingErrorCode, shouldAutoRecoverSource } from '../shared/processing-contract.mjs'
 import { buildBasicDashboard } from './basic-dashboard.mjs'
 import { boundedReadAfterWrite, READ_AFTER_WRITE_DELAYS_MS, RECENT_WRITE_WINDOW_MS } from './read-after-write.mjs'
@@ -25,7 +28,7 @@ import { processingErrorMessage } from '../shared/source-processing-state.mjs'
 import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
-import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSource } from './ai-budget-guard.mjs'
+import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
 const statusMap = { 待分配: 'WAIT_ASSIGN', 已分配: 'WAIT_FOLLOW_UP', 已联系: 'WAIT_FOLLOW_UP', 待联系: 'WAIT_FOLLOW_UP', 待跟进: 'WAIT_FOLLOW_UP', 已接待: 'WAIT_FEEDBACK', 已完成: 'COMPLETED', FOLLOWING: 'WAIT_FOLLOW_UP' }
@@ -78,6 +81,36 @@ function activeUnderstandingProcessing(meta = {}, timestamp = Date.now()) {
 function unknownUnderstandingStatusWrite(error) {
   return Object.assign(new Error('咨询理解状态写入结果暂时无法确认，请稍后重试。'), { code: 'UNDERSTANDING_STATUS_WRITE_UNKNOWN', status: 503, cause: error })
 }
+const understandingDiagnosticErrorCode = (value) => {
+  const code = String(value || '').trim().toUpperCase()
+  return /^(DEEPSEEK_(TIMEOUT|UNAVAILABLE|UPSTREAM_OVERLOADED|INVALID_RESPONSE|RESPONSE_READ_FAILED|RATE_LIMIT|OUTPUT_TRUNCATED)|UNDERSTANDING_(QUALITY_FAILED|REFRESH_BUDGET_EXCEEDED|METADATA_WRITE_TIMEOUT|STATUS_WRITE_UNKNOWN)|AI_BUDGET_(CONTROL_DISABLED|EMERGENCY_PAUSED|DAILY_LIMIT_REACHED|CONCURRENCY_REACHED|LIMIT_INVALID|STORE_UNAVAILABLE|STORE_UNCONFIGURED|RESERVATION_UNKNOWN|RESERVATION_INVALID|DUPLICATE_OPERATION)|ASSESSMENT_READ_FAILED)$/.test(code)
+    ? code
+    : 'UNDERSTANDING_REFRESH_FAILED'
+}
+const understandingUnknownModelResult = (error) => new Set([
+  'DEEPSEEK_TIMEOUT',
+  'DEEPSEEK_UNAVAILABLE',
+  'DEEPSEEK_UPSTREAM_OVERLOADED',
+  'DEEPSEEK_INVALID_RESPONSE',
+  'DEEPSEEK_RESPONSE_READ_FAILED',
+  'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED',
+  'REQUEST_TIMEOUT',
+  'HTTP_502',
+  'HTTP_504',
+]).has(String(error?.code || '').toUpperCase())
+const createUnderstandingDiagnostic = () => ({
+  schema_version: 'understanding-diagnostic-v1',
+  trace_id: `UND-${crypto.randomUUID()}`,
+  stage: 'PREPARING',
+  error_code: null,
+  model_call_status: 'NOT_STARTED',
+  model_http_status: null,
+  model_response_shape: null,
+  quality_gate: 'NOT_RUN',
+  quality_rejection_reasons: [],
+  persistence_result: 'NOT_STARTED',
+  timings_ms: { queue_wait: null, source_read: null, processing_write: null, model: null, terminal_write: null, total: null },
+})
 const canonicalMutationValue = (value) => {
   if (Array.isArray(value)) return value.map(canonicalMutationValue)
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalMutationValue(value[key])]))
@@ -1942,7 +1975,15 @@ export class FeishuRepository {
         this.assessmentStore.getCustomerAssessments(customerId),
         timeoutPromise,
       ])
-      const summaries = extractAllAssessmentSummaries(bindings || [])
+      const repairedBindings = await Promise.all((bindings || []).map(async (binding) => {
+        const preview = repairAssessmentPreview(binding, getAssessmentAdapter)
+        if (binding?.snapshot && typeof binding.snapshot === 'object' && binding.preview?.displayPayloadVersion !== ASSESSMENT_DISPLAY_PAYLOAD_VERSION) {
+          const cacheValue = preview || { assessmentId: binding.assessmentId || binding.snapshot.assessmentId || '', displayPayloadVersion: ASSESSMENT_DISPLAY_PAYLOAD_VERSION, resultState: 'INVALID_SNAPSHOT' }
+          try { await this.assessmentStore.repairPreview?.(binding.bindingId, binding.snapshotHash, cacheValue) } catch { /* Use the reparsed result for this request. */ }
+        }
+        return { ...binding, preview }
+      }))
+      const summaries = extractAllAssessmentSummaries(repairedBindings)
       return { status: 'OK', summaries, errorCode: '' }
     } catch (error) {
       const errorCode = error?.code || 'ASSESSMENT_READ_FAILED'
@@ -2004,6 +2045,8 @@ export class FeishuRepository {
       terminal_write_ms: null,
       result: 'INCOMPLETE',
     }
+    const diagnostic = createUnderstandingDiagnostic()
+    diagnostic.timings_ms.queue_wait = stages.queue_wait_ms
     try {
     const deadline = startedAt + CUSTOMER_UNDERSTANDING_REFRESH_BUDGET_MS
     const generationDeadline = deadline - CUSTOMER_UNDERSTANDING_FINAL_WRITE_RESERVE_MS
@@ -2016,6 +2059,7 @@ export class FeishuRepository {
       database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
     } finally {
       stages.feishu_read_ms = Date.now() - sourceReadStartedAt
+      diagnostic.timings_ms.source_read = stages.feishu_read_ms
     }
     const feishuReadMs = stages.feishu_read_ms
     if (database._dataFreshness === 'DELAYED') throw Object.assign(new Error('客户资料暂时无法读取，未使用旧资料重新整理。'), { code: 'UNDERSTANDING_SOURCE_READ_FAILED', status: 503 })
@@ -2040,7 +2084,55 @@ export class FeishuRepository {
     const currentMeta = customerRecord.understandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) { stages.result = 'REUSED_PROCESSING'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_UNDERSTANDING_PROMPT_VERSION) { stages.result = 'REUSED_FRESH'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
-    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), payload: customerRecord.understanding || null }
+    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION })
+    let reservationResult
+    try {
+      diagnostic.stage = 'BUDGET_GUARD'
+      reservationResult = await this.aiBudgetGuard.reserve({
+        operationId,
+        sourceId: `customer:${customerId}`,
+        sourceVersion: inputFingerprint,
+        actorId,
+        dailyLimit: config.features.onDemandAiDailyLimit,
+        maxConcurrent: config.features.onDemandAiMaxConcurrent,
+      })
+    } catch (error) {
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      // A quota/control failure must never replace an already valid result.
+      // Return a scoped read shape with an in-memory diagnostic; do not write a
+      // second metadata record merely to report a rejected reservation.
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    if (reservationResult?.duplicate) {
+      diagnostic.error_code = 'AI_BUDGET_DUPLICATE_OPERATION'
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'REUSED_BUDGET'
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    const reservation = reservationResult?.reservation
+    if (!reservation) {
+      const error = new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
+      diagnostic.error_code = error.code
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    try {
+      await this.aiBudgetGuard.markAttempted(reservation)
+    } catch (error) {
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'NOT_STARTED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      stages.result = 'BUDGET_GUARD_REJECTED'
+      this.audit('REFRESH_CUSTOMER_UNDERSTANDING', customerId, actorId, 'FAIL', diagnostic.error_code)
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    }
+    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
     const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status)
     const processingWriteStartedAt = Date.now()
     try {
@@ -2050,28 +2142,49 @@ export class FeishuRepository {
       throw unknownUnderstandingStatusWrite(error)
     } finally {
       stages.processing_write_ms = Date.now() - processingWriteStartedAt
+      diagnostic.timings_ms.processing_write = stages.processing_write_ms
     }
     let modelMs = 0
     let result
     let terminalMeta
     let refreshError = null
+    let modelUsage = { inputTokens: 0, outputTokens: 0 }
+    const callId = getCurrentCallId()
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const modelStartedAt = Date.now()
       try {
-        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
+        diagnostic.stage = 'MODEL_REQUEST'
+        result = await withinUnderstandingRefreshBudget(() => createCustomerUnderstanding({ context, redactValues, callId, onDiagnostic: (event) => {
+          diagnostic.model_call_status = event.model_call_status || diagnostic.model_call_status
+          diagnostic.model_http_status = Number.isInteger(event.http_status) ? event.http_status : diagnostic.model_http_status
+          if (event.error_code) diagnostic.error_code = understandingDiagnosticErrorCode(event.error_code)
+          if (event.response_shape && typeof event.response_shape === 'object') diagnostic.model_response_shape = event.response_shape
+        } }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
       } finally {
         modelMs = Date.now() - modelStartedAt
         stages.deepseek_ms = modelMs
+        diagnostic.timings_ms.model = modelMs
+        modelUsage = consumeCallUsage(callId)
       }
+      diagnostic.stage = 'QUALITY_GATE'
       const quality = qualityCheckCustomerUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), openConflictFields: conflicts.filter((item) => item.status === 'OPEN').map((item) => item.fieldKey) })
+      diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
+      diagnostic.quality_rejection_reasons = quality.ok ? [] : (quality.errors || []).map((item) => String(item).slice(0, 80)).slice(0, 12)
       if (!quality.ok) throw Object.assign(new Error('客户理解质量门禁未通过'), { code: 'UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
-      terminalMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
+      diagnostic.stage = 'PERSISTENCE'
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      terminalMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, diagnostic, payload: result }
     } catch (error) {
       refreshError = error
+      diagnostic.stage = error?.code === 'UNDERSTANDING_QUALITY_FAILED' ? 'QUALITY_GATE' : 'MODEL_OR_RESPONSE'
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
       result = customerRecord.understanding || createLocalCustomerUnderstanding(context)
-      terminalMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'UNDERSTANDING_REFRESH_FAILED', payload: result }
+      terminalMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: result }
     }
     const terminalWriteStartedAt = Date.now()
     try {
@@ -2083,6 +2196,18 @@ export class FeishuRepository {
       throw unknownUnderstandingStatusWrite(error)
     } finally {
       stages.terminal_write_ms = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.terminal_write = stages.terminal_write_ms
+      diagnostic.timings_ms.total = Date.now() - startedAt
+    }
+    try {
+      if (refreshError) {
+        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !understandingUnknownModelResult(refreshError), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+      } else {
+        await this.aiBudgetGuard.complete(reservation, { status: 'SUCCEEDED', inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+      }
+    } catch (completionError) {
+      this.audit('REFRESH_CUSTOMER_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
+      throw completionError
     }
     if (refreshError) {
       stages.result = 'STRUCTURED_FALLBACK'

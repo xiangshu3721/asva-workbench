@@ -54,6 +54,8 @@ const fixtures: Fixture[] = [
   { id: 'S6C-19', title: 'foreign customer evidence is not inherited', evidenceItems: [directEvidence('SOMEONE-ELSE', 'EV-FOREIGN')], expected: 'INSUFFICIENT_INFORMATION' },
   { id: 'S6C-20', title: 'current work concern stays when relationship issue is resolved in same sentence', customer: { notes: '最近工作压力很大，但伴侣争吵已经解决。' }, expected: 'HAS_SIGNALS', kind: 'EXPLICIT_CONCERN', subject: '工作压力', issueCount: 1 },
   { id: 'S6C-21', title: 'current work concern after historical relationship clause', customer: { notes: '去年与伴侣争吵很严重，最近工作压力很大。' }, expected: 'HAS_SIGNALS', kind: 'EXPLICIT_CONCERN', subject: '工作压力', issueCount: 1 },
+  { id: 'S6C-22', title: 'life-stage exploration is a grounded preliminary direction', customer: { need: '46岁，处在二次生命诞生的过程，面对的问题接下来如何度过自己的人生' }, expected: 'HAS_SIGNALS', kind: 'PROVISIONAL_DIRECTION', subject: '人生转型' },
+  { id: 'S6C-23', title: 'career transition is a grounded preliminary direction', customer: { need: '做人力资源十年时间，喜欢心理学，想要做职业转型' }, expected: 'HAS_SIGNALS', kind: 'PROVISIONAL_DIRECTION', subject: '职业转型' },
 ]
 
 function runFixture(fixture: Fixture) {

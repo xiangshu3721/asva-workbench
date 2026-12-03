@@ -9,6 +9,7 @@
 // - Missing or invalid data is represented as empty, not defaulted to "normal".
 
 import crypto from 'node:crypto'
+import { ASSESSMENT_REGISTRY, ASSESSMENT_DISPLAY_NAMES, hasValidAssessmentResult } from './assessment-registry.mjs'
 
 export const ASSESSMENT_UNDERSTANDING_VERSION = 'assessment-understanding-v1'
 
@@ -16,29 +17,6 @@ export const ASSESSMENT_UNDERSTANDING_VERSION = 'assessment-understanding-v1'
  * Assessment types that are currently supported for AI understanding.
  * Only assessments with real H5 share capability are included.
  */
-const SUPPORTED_ASSESSMENT_IDS = new Set([
-  'star',
-  'beattie-emotional-health',
-  'beattie-anger',
-  'beattie-fear',
-  'beattie-drama',
-  'beattie-guilt',
-  'beattie-grief',
-])
-
-/**
- * Human-readable assessment names for context display.
- */
-const ASSESSMENT_DISPLAY_NAMES = {
-  'star': '职业六芒星',
-  'beattie-emotional-health': '情绪健康测试',
-  'beattie-anger': '愤怒测试',
-  'beattie-fear': '恐惧测试',
-  'beattie-drama': '戏剧化与不幸成瘾测试',
-  'beattie-guilt': '内疚测试',
-  'beattie-grief': '悲痛与失落测试',
-}
-
 /**
  * Check if an assessment binding is eligible for AI understanding.
  */
@@ -46,10 +24,13 @@ function isEligibleForUnderstanding(binding) {
   if (!binding) return false
   if (binding.status !== 'ACTIVE') return false
   if (binding.sourceRevoked || binding.localRevoked) return false
-  if (!SUPPORTED_ASSESSMENT_IDS.has(binding.assessmentId)) return false
+  if (!ASSESSMENT_REGISTRY[binding.assessmentId]?.aiSummary) return false
+  if (binding.customerConsent !== true) return false
   // Preview must exist and contain basic data
   if (!binding.preview || typeof binding.preview !== 'object') return false
+  if (binding.preview.assessmentId !== binding.assessmentId) return false
   if (!binding.preview.assessmentId) return false
+  if (!hasValidAssessmentResult(binding.preview)) return false
   return true
 }
 
@@ -67,7 +48,7 @@ export function extractAssessmentSummary(binding) {
         .map((m) => ({
           name: String(m.name || '').slice(0, 40),
           labels: Array.isArray(m.labels)
-            ? m.labels.filter((l) => typeof l === 'string' && l.trim()).map((l) => String(l).slice(0, 80)).slice(0, 5)
+            ? m.labels.filter((l) => typeof l === 'string' && l.trim()).map((l) => String(l).slice(0, 80)).slice(0, preview.assessmentId === 'root' && m.name === '八维核心能力' ? 8 : 5)
             : [],
         }))
         .filter((m) => m.labels.length > 0)

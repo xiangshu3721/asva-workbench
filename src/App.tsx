@@ -19,18 +19,8 @@ import { releasesMatch } from './release-meta'
 import { aiFailureMessage, persistenceFailureMessage, sourceProcessingPresentation } from '../shared/source-processing-state.mjs'
 import { canCommitCustomerResponse, createCustomerScopedState, isCustomerScopedStateFor, type CustomerScopedState } from './customer-switch-safety'
 
-// V1.3: Assessment H5 share capability set.
-// Only these assessments have actual H5 share pages and can show "查看原报告".
-const H5_CAPABLE_ASSESSMENT_IDS = new Set([
-  'star',
-  'beattie-emotional-health',
-  'beattie-anger',
-  'beattie-fear',
-  'beattie-drama',
-  'beattie-guilt',
-  'beattie-grief',
-  'sefs',
-])
+// @ts-expect-error Shared capability registry intentionally stays framework-neutral.
+import { hasH5ShareCapability } from '../shared/assessment-registry.mjs'
 import { UNASSIGNED_OWNER_FILTER, filterCustomerDirectory, ownerFilterStaffOptions, type OwnerFilterValue } from './customer-directory-filter'
 import { customerDirectoryConcernPreview } from './customer-directory-concern-preview'
 import { consultationAiDisplayStatus } from './consultation-ai-display-status'
@@ -48,6 +38,8 @@ import { isSourceSavePending, shouldStartSourceAi, transitionSourceSaveState, ty
 import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, isAutomaticProfileInProgress } from './customer-profile-status'
 import { buildConsultationPanelView, type ConsultationIssueCard, type ConsultationPanelState } from './consultation-panel-view'
 import { consultationCacheDecision, currentConsultationTopics } from './consultation-cache-policy'
+import { AssessmentCardErrorBoundary, AssessmentCardVisualization, AssessmentMetricsPreview, assessmentDisplayText } from './AssessmentCardVisualization'
+import { AssessmentPanelControls, revealAssessmentForImport } from './AssessmentPanelControls'
 import { createConsultationRefreshFlight } from './consultation-refresh-flight'
 // @ts-expect-error Shared runtime module intentionally stays framework-neutral.
 import { validateCustomerContacts } from '../shared/customer-foundation.mjs'
@@ -1505,8 +1497,10 @@ function CustomerUnderstandingPanel({ response, fallback, fallbackTopics, status
   const entryPoints = consultationView.entryPoints
   const consultationStatus = consultationAiDisplayStatus(status, error, consultationView.state === 'HAS_SIGNALS')
   const notice = consultationStatus.notice
+  const diagnostic = status === 'FAILED' ? scopedResponse?.meta.diagnostic : undefined
   const hasPanelMaterial = Boolean(understanding) || consultationView.state !== 'UNAVAILABLE'
-  const consultationContent = (loading || status === 'PROCESSING') && !hasPanelMaterial ? <p className="understanding-empty">正在读取该客户的咨询档案…</p> : !hasPanelMaterial ? <div className="sales-empty"><p>{refreshFailed ? '重新整理未完成，暂时没有可用结果。' : error ? '咨询理解读取失败，可以稍后重试。' : '还没有整理这个客户的 AI 档案。'}</p><button className="primary-button small" type="button" disabled={refreshing} onClick={onRefresh}>{refreshing ? '整理中…' : error ? '重试' : '开始整理'}</button><span>{understandingStatusLabel(status)}</span></div> : <>{notice && <p className="understanding-read-warning">{notice}</p>}<div className="consultation-grid">
+  const diagnosticView = diagnostic ? <details className="understanding-evidence"><summary>查看本次整理诊断</summary><div><small>追踪号：{diagnostic.trace_id}</small><small>阶段：{diagnostic.stage} · 错误码：{diagnostic.error_code || '—'}</small><small>模型：{diagnostic.model_call_status}{diagnostic.model_http_status ? `（HTTP ${diagnostic.model_http_status}）` : ''} · 质量门禁：{diagnostic.quality_gate} · 持久化：{diagnostic.persistence_result}</small>{diagnostic.model_response_shape && <small>响应形态：choices {diagnostic.model_response_shape.choice_count} · 完成原因 {diagnostic.model_response_shape.finish_reason || '—'} · 内容类型 {diagnostic.model_response_shape.content_kind} · 内容长度 {diagnostic.model_response_shape.content_length ?? '—'}</small>}<small>耗时：读取 {diagnostic.timings_ms.source_read ?? '—'}ms · 模型 {diagnostic.timings_ms.model ?? '—'}ms · 总计 {diagnostic.timings_ms.total ?? '—'}ms</small>{diagnostic.quality_rejection_reasons.length > 0 && <small>质量门禁原因：{diagnostic.quality_rejection_reasons.join('、')}</small>}</div></details> : null
+  const consultationContent = (loading || status === 'PROCESSING') && !hasPanelMaterial ? <p className="understanding-empty">正在读取该客户的咨询档案…</p> : !hasPanelMaterial ? <div className="sales-empty"><p>{refreshFailed ? '重新整理未完成，暂时没有可用结果。' : error ? '咨询理解读取失败，可以稍后重试。' : '还没有整理这个客户的 AI 档案。'}</p>{diagnosticView}<button className="primary-button small" type="button" disabled={refreshing} onClick={onRefresh}>{refreshing ? '整理中…' : error ? '重试' : '开始整理'}</button><span>{understandingStatusLabel(status)}</span></div> : <>{notice && <p className="understanding-read-warning">{notice}</p>}{diagnosticView}<div className="consultation-grid">
       <CurrentCoreIssuesModule issues={consultationView.issues} state={consultationView.state} refs={refs} />
       <ConsultationModule title="咨询切入点" hint="从具体处境开始" items={entryPoints} refs={refs} kind="entry" tone="entry" />
       <ConsultationModule title="服务注意事项" hint="可直接转成行动" items={(understanding?.service_cautions || []).slice(0, 4)} refs={refs} tone="caution" />
@@ -1522,184 +1516,11 @@ function SectionHeading({ title, meta, icon, action }: { title: string; meta?: s
 // Renders enhanced display based on displayPayload.kind.
 // Visual styles adapted from mindtest-web original report rendering.
 // All data comes from stored preview — no external fetches.
-function AssessmentCardVisualization({ displayPayload, assessmentId }: { displayPayload: any; assessmentId: string }) {
-  const kind = displayPayload.kind || ''
-
-  // Star hexagram: SVG hexagram (two triangles) + drive/pursue word lists
-  // Matches mindtest-web star report visual structure
-  if (kind === 'star-hexagram') {
-    const drive = displayPayload.drive?.words || []
-    const pursue = displayPayload.pursue?.words || []
-    const keywords = displayPayload.keywords || []
-    return (
-      <div className="assessment-card-viz assessment-card-viz-star">
-        <div className="star-hexagram-layout">
-          <div className="star-dimension drive">
-            <span className="star-dimension-label drive-name">底层动力</span>
-            <ol className="star-word-list">{drive.map((w: string, i: number) => <li key={i} className="star-word-tag drive">{w}</li>)}</ol>
-          </div>
-          <svg className="star-mark" viewBox="0 0 100 100" aria-hidden="true">
-            <polygon className="up" points="50,8 86.4,71 13.6,71" />
-            <polygon className="down" points="50,92 13.6,29 86.4,29" />
-          </svg>
-          <div className="star-dimension pursue">
-            <span className="star-dimension-label pursue-name">现实追求</span>
-            <ol className="star-word-list">{pursue.map((w: string, i: number) => <li key={i} className="star-word-tag pursue">{w}</li>)}</ol>
-          </div>
-        </div>
-        {keywords.length > 0 && (
-          <div className="star-keywords">
-            {keywords.map((kw: string, i: number) => <span key={i} className="star-keyword-tag">#{kw}</span>)}
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  // Beattie gauge: score + level + sub-scale bars
-  // Matches mindtest-web beattie result-score / score-grid / bar-track visual structure
-  if (kind === 'beattie-gauge') {
-    const pct = displayPayload.percentage ?? null
-    const color = displayPayload.color || '#9e9e9e'
-    const level = displayPayload.level || ''
-    const subScales = displayPayload.subScales || []
-    return (
-      <div className="assessment-card-viz assessment-card-viz-beattie">
-        <div className="beattie-gauge-header">
-          <span className="beattie-level" style={{ color }}>{level}</span>
-          {displayPayload.total != null && (
-            <span className="beattie-score">{displayPayload.total}{displayPayload.maxPossible != null ? `/${displayPayload.maxPossible}` : ''}</span>
-          )}
-          {displayPayload.chapter && <span className="beattie-chapter">第{displayPayload.chapter}章</span>}
-        </div>
-        {pct != null && (
-          <div className="beattie-bar-track">
-            <div className="beattie-bar-fill" style={{ width: `${Math.min(100, pct)}%`, backgroundColor: color }} />
-          </div>
-        )}
-        {subScales.length > 0 && (
-          <div className="beattie-sub-scales">
-            {subScales.map((s: any, i: number) => (
-              <div key={i} className="beattie-sub-scale">
-                <span className="beattie-sub-name">{s.name}</span>
-                <div className="beattie-sub-bar-track">
-                  <div className="beattie-sub-bar-fill" style={{ width: s.maxScore ? `${Math.min(100, ((s.score || 0) / s.maxScore) * 100)}%` : '0%', backgroundColor: color, opacity: 0.7 }} />
-                </div>
-                <span className="beattie-sub-score">{s.score ?? '-'}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  // SEFS radar: SVG radar chart with fixed max score per dimension
-  // Uses fixed scale (maxScorePerDim), not normalized to current max
-  if (kind === 'sefs-radar') {
-    const axes = displayPayload.radarAxes || []
-    const maxScore = displayPayload.maxScorePerDim || 30
-    const top3 = displayPayload.top3 || []
-
-    // SVG radar chart calculation
-    const cx = 100, cy = 100, r = 70
-    const n = axes.length
-    const angleStep = n > 0 ? (2 * Math.PI) / n : 0
-
-    const polarToCart = (angle: number, radius: number) => ({
-      x: cx + radius * Math.cos(angle - Math.PI / 2),
-      y: cy + radius * Math.sin(angle - Math.PI / 2),
-    })
-
-    // Grid rings at 25%, 50%, 75%, 100%
-    const rings = [0.25, 0.5, 0.75, 1.0]
-    const gridLines = rings.map(ring => {
-      const pts = axes.map((_: any, i: number) => {
-        const pt = polarToCart(i * angleStep, r * ring)
-        return `${pt.x},${pt.y}`
-      })
-      return pts.join(' ')
-    })
-
-    // Axis lines from center to each vertex
-    const axisLines = axes.map((_: any, i: number) => {
-      const pt = polarToCart(i * angleStep, r)
-      return { x1: cx, y1: cy, x2: pt.x, y2: pt.y }
-    })
-
-    // Data polygon
-    const dataPoints = axes.map((axis: any, i: number) => {
-      const ratio = maxScore > 0 ? Math.min(1, (axis.score || 0) / maxScore) : 0
-      const pt = polarToCart(i * angleStep, r * ratio)
-      return `${pt.x},${pt.y}`
-    })
-    const dataPolygon = dataPoints.join(' ')
-
-    // Axis labels
-    const labels = axes.map((axis: any, i: number) => {
-      const pt = polarToCart(i * angleStep, r + 16)
-      return { x: pt.x, y: pt.y, name: axis.name || '', score: axis.score ?? 0 }
-    })
-
-    return (
-      <div className="assessment-card-viz assessment-card-viz-sefs">
-        {displayPayload.total != null && <div className="sefs-total">总分：<strong>{displayPayload.total}</strong></div>}
-        {top3.length > 0 && (
-          <div className="sefs-top-dims">
-            <span className="sefs-top-label">关键维度</span>
-            {top3.map((d: any, i: number) => (
-              <span key={i} className="sefs-dim-tag">{d.name}{d.score != null ? ` (${d.score})` : ''}</span>
-            ))}
-          </div>
-        )}
-        {n >= 3 && (
-          <svg className="sefs-radar-svg" viewBox="0 0 200 200" aria-hidden="true">
-            {/* Grid rings */}
-            {gridLines.map((pts, i) => (
-              <polygon key={`ring-${i}`} points={pts} className="sefs-radar-ring" />
-            ))}
-            {/* Axis lines */}
-            {axisLines.map((line: { x1: number; y1: number; x2: number; y2: number }, i: number) => (
-              <line key={`axis-${i}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} className="sefs-radar-axis" />
-            ))}
-            {/* Data polygon */}
-            <polygon points={dataPolygon} className="sefs-radar-data" />
-            {/* Data points */}
-            {axes.map((axis: any, i: number) => {
-              const ratio = maxScore > 0 ? Math.min(1, (axis.score || 0) / maxScore) : 0
-              const pt = polarToCart(i * angleStep, r * ratio)
-              return <circle key={`dot-${i}`} cx={pt.x} cy={pt.y} r="3" className="sefs-radar-dot" />
-            })}
-            {/* Axis labels */}
-            {labels.map((label: { x: number; y: number; name: string }, i: number) => (
-              <text key={`label-${i}`} x={label.x} y={label.y} className="sefs-radar-label" textAnchor="middle" dominantBaseline="central">
-                {label.name}
-              </text>
-            ))}
-          </svg>
-        )}
-      </div>
-    )
-  }
-
-  // Fallback: render keyMetrics as before
-  return (
-    <div className="assessment-card-preview">
-      {(displayPayload.keyMetrics || []).map((m: any, i: number) => (
-        <div key={i} className="assessment-card-metric">
-          <span>{m.name}：</span>
-          <span>{m.labels?.join('、')}</span>
-        </div>
-      ))}
-      {displayPayload.headline && <p className="assessment-card-headline">{displayPayload.headline}</p>}
-    </div>
-  )
-}
-
 function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: { customer: Customer; api: WorkbenchApi; actorId: string; isAdmin: boolean; refreshCustomer?: () => void }) {
   const [assessments, setAssessments] = useState<AssessmentBinding[]>([])
   const [loading, setLoading] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [assessmentExpanded, setAssessmentExpanded] = useState(true)
   const [shareUrl, setShareUrl] = useState('')
   const [preview, setPreview] = useState<AssessmentPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -1745,7 +1566,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
     setPreviewError('')
     setPreview(null)
     try {
-      const result = await api.importAssessment(actorId, shareUrl.trim())
+      const result = await api.importAssessment(actorId, shareUrl.trim(), customer.id)
       setPreview(result)
     } catch (err: any) {
       setPreviewError(err?.message || '导入失败，请检查链接')
@@ -1762,8 +1583,9 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
       // V1.0.1: If name mismatch, ask mentor to confirm before binding
       let confirmedBy = ''
       let confirmedReason = ''
-      if (preview.nickname !== customer.name) {
-        const confirmed = confirm(`报告署名「${preview.nickname}」与客户「${customer.name}」不一致。\n\n已确认该报告属于此客户本人？`)
+      if (!preview.nickname || preview.nickname !== customer.name) {
+        const reason = preview.nickname ? `报告署名「${preview.nickname}」与客户「${customer.name}」不一致。` : '该 H5 分享链接没有包含报告署名。'
+        const confirmed = confirm(`${reason}\n\n已确认这份报告属于此客户本人？`)
         if (!confirmed) {
           setBindLoading(false)
           return
@@ -1939,36 +1761,34 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
 
   return <section className="customer-detail-section assessment-panel">
     <SectionHeading title="心理测评" meta={`${assessments.length} 份报告`} icon="✎" action={
-      <button className="secondary-button small" type="button" onClick={() => { setImportOpen(!importOpen); setPreview(null); setPreviewError(''); setError('') }}>
-        {importOpen ? '取消' : '导入测评'}
-      </button>
+      <AssessmentPanelControls
+        expanded={assessmentExpanded}
+        onToggle={() => setAssessmentExpanded((expanded) => !expanded)}
+        onImport={() => revealAssessmentForImport(assessmentExpanded, () => setAssessmentExpanded(true), () => { setImportOpen(!importOpen); setPreview(null); setPreviewError(''); setError('') })}
+      />
     } />
 
+    {assessmentExpanded && <>
     {importOpen && <div className="assessment-import-form">
-      <p className="assessment-import-hint">粘贴职业六芒星的分享链接，系统将读取报告并预览，确认后绑定到当前客户。</p>
+      <p className="assessment-import-hint">粘贴受支持测评的完整 H5 分享链接，系统将读取报告并预览，确认后绑定到当前客户。</p>
       <p className="assessment-import-target">目标客户：<strong>{customer.name}</strong></p>
       <div className="assessment-import-input-row">
-        <input type="url" className="assessment-share-url-input" placeholder="https://xiangshu3721.github.io/mindtest-web/r/#..." value={shareUrl} onChange={(e) => setShareUrl(e.target.value)} disabled={previewLoading} onKeyDown={(e) => e.key === 'Enter' && handlePreview()} />
+        <input type="url" className="assessment-share-url-input" placeholder="粘贴测评原始 H5 分享链接" value={shareUrl} onChange={(e) => setShareUrl(e.target.value)} disabled={previewLoading} onKeyDown={(e) => e.key === 'Enter' && handlePreview()} />
         <button className="primary-button small" type="button" onClick={handlePreview} disabled={previewLoading || !shareUrl.trim()}>
           {previewLoading ? '读取中…' : '读取报告'}
         </button>
       </div>
       {previewError && <p className="assessment-import-error">{previewError}</p>}
       {error && <p className="assessment-import-error">{error}</p>}
-      {preview && <div className="assessment-preview-card">
+      {preview && <AssessmentCardErrorBoundary key={`import-${preview.reportId}`}><div className="assessment-preview-card">
         <div className="assessment-preview-header">
           <strong>{preview.assessmentName}</strong>
           <span className="assessment-preview-date">{formatDate(preview.completedAt)}</span>
         </div>
-        <p className="assessment-preview-nickname">报告署名：{preview.nickname}</p>
-        {preview.keyMetrics?.map((metric) => (
-          <div key={metric.id} className="assessment-preview-metric">
-            <span className="assessment-metric-name">{metric.name}</span>
-            <span className="assessment-metric-labels">{metric.labels.join('、')}</span>
-          </div>
-        ))}
-        <p className="assessment-preview-headline">{preview.headline}</p>
-        <small className="assessment-preview-caution">{preview.caution}</small>
+        <p className="assessment-preview-nickname">报告署名：{preview.nickname || '分享链接未附署名'}</p>
+        <AssessmentMetricsPreview metrics={preview.keyMetrics} variant="import" />
+        <p className="assessment-preview-headline">{assessmentDisplayText(preview.headline)}</p>
+        <small className="assessment-preview-caution">{assessmentDisplayText(preview.caution)}</small>
         {preview.nickname !== customer.name && <p className="assessment-name-mismatch-warning">⚠️ 报告署名（{preview.nickname}）与客户姓名（{customer.name}）不一致，请确认身份后再导入。</p>}
         <div className="assessment-preview-actions">
           <button className="primary-button" type="button" onClick={handleConfirmBind} disabled={bindLoading}>
@@ -1976,7 +1796,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
           </button>
           <button className="secondary-button" type="button" onClick={() => { setPreview(null); setShareUrl('') }}>重新选择</button>
         </div>
-      </div>}
+      </div></AssessmentCardErrorBoundary>}
     </div>}
 
     {!importOpen && !loading && assessments.length === 0 && !error && (
@@ -2005,7 +1825,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
             {items.map((binding) => {
               const previewData = binding.preview != null && typeof binding.preview === 'object' ? binding.preview as any : null
               const displayPayload = previewData?.displayPayload || null
-              const isH5Capable = H5_CAPABLE_ASSESSMENT_IDS.has(binding.assessmentId)
+              const isH5Capable = hasH5ShareCapability(binding.assessmentId)
               const hasStoredUrl = binding.hasEncryptedShareUrl
               return (
               <article key={binding.bindingId} className="assessment-card">
@@ -2014,24 +1834,21 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
                   <span className="assessment-card-date">{formatDate(binding.completedAt)}</span>
                   {items.length > 1 && binding === latest && <span className="assessment-card-latest">最新</span>}
                 </div>
+                <AssessmentCardErrorBoundary key={`binding-${binding.bindingId}`}><div>
                 {displayPayload ? (
                   <AssessmentCardVisualization displayPayload={displayPayload} assessmentId={binding.assessmentId} />
                 ) : previewData ? (
                   <div className="assessment-card-preview">
-                    {previewData.keyMetrics?.map((m: any) => (
-                      <div key={m.id || m.name} className="assessment-card-metric">
-                        <span>{m.name}：</span>
-                        <span>{m.labels?.join('、')}</span>
-                      </div>
-                    ))}
-                    {previewData.headline && <p className="assessment-card-headline">{previewData.headline}</p>}
+                    <AssessmentMetricsPreview metrics={previewData.keyMetrics} variant="card" />
+                    {previewData.headline && <p className="assessment-card-headline">{assessmentDisplayText(previewData.headline)}</p>}
                   </div>
                 ) : null}
+                </div></AssessmentCardErrorBoundary>
                 <div className="assessment-card-footer">
                   <span className="assessment-card-bound">绑定于 {formatDate(binding.boundAt)}</span>
                   {binding.sourceRevoked && <span className="assessment-card-source-revoked" title="源链接已失效">源已失效</span>}
                   {binding.localRevoked && <span className="assessment-card-revoked" title="本地已撤销">已撤销</span>}
-                  {isH5Capable && hasStoredUrl && (
+                  {hasStoredUrl && (
                     <button className="assessment-card-view-original secondary-button small" type="button" onClick={() => handleViewOriginalReport(binding)}>
                       查看原报告
                     </button>
@@ -2089,6 +1906,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
         </div>
       </div>
     )}
+    </>}
   </section>
 }
 function SummaryFact({ title, value, note, tone }: { title: string; value: string; note?: string; tone: string }) { return <div className={`summary-fact summary-fact-${tone}`}><span>{title}</span><strong>{value}</strong>{note && <small>{note}</small>}</div> }
