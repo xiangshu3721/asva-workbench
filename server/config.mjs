@@ -82,6 +82,10 @@ export const config = {
   environment: legacyEnvironment,
   dataMode: value('DATA_MODE', appEnv === 'mock' ? 'mock' : appEnv === 'staging' ? 'staging' : 'production'),
   productionWriteProtection,
+  jieyouOperations: {
+    baseUrl: value('JIEYOU_OPERATIONS_API_BASE_URL').replace(/\/$/, ''),
+    token: value('JIEYOU_OPERATIONS_API_TOKEN'),
+  },
   allowDevOtp: value('ALLOW_DEV_OTP', 'false') === 'true',
   maxDocumentSizeMb: Number(value('MAX_DOCUMENT_SIZE_MB', '20')) || 20,
   frontendOrigin,
@@ -192,6 +196,7 @@ export function configurationStatus() {
     environment: config.environment,
     dataMode: config.dataMode,
     productionWriteProtection: config.productionWriteProtection,
+    jieyouOperationsConfigured: Boolean(config.jieyouOperations.baseUrl && config.jieyouOperations.token),
     featureFlags: config.features,
   }
 }

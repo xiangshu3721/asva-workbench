@@ -1,9 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_SOURCE_SAVE_TIMEOUT_MS, classifyFetchFailure, createHttpApi, recoverCustomerFinalizeStatus } from './clientApi'
+import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_SOURCE_SAVE_TIMEOUT_MS, classifyFetchFailure, createHttpApi, emptyOperationsOverview, hasOperationsOverviewData, recoverCustomerFinalizeStatus } from './clientApi'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('HTTP environment diagnostics', () => {
+  it('reads the operations.v1 contract through the ASVA session proxy', async () => {
+    const payload = { schema_version: 'operations.v1', generated_at: '2026-12-03T00:00:00.000Z', timezone: 'Asia/Shanghai', range: { key: '7d', timezone: 'Asia/Shanghai', start_at: '2026-11-26T00:00:00+08:00', end_at: '2026-12-04T00:00:00+08:00' }, metrics: { active_anonymous_visitors: 4, valid_chat_sessions: 5, average_effective_turns: 2.4, average_effective_interaction_seconds: 96, successful_booking_visitors: 2, chat_attributed_booking_visitors: 1, human_booking_conversion_rate: 25 }, profiles: { first_use_visitors: 3, returning_visitors: 1, primary_concern_categories: [{ code: 'CAREER', sessions: 3, share: 60 }] } }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await createHttpApi('http://127.0.0.1:8788').operationsOverview('STAFF-1', '7d')
+    expect(result.metrics.human_booking_conversion_rate).toBe(25)
+    expect(result.profiles.primary_concern_categories).toEqual([{ code: 'CAREER', sessions: 3, share: 60 }])
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('http://127.0.0.1:8788/api/admin/operations/overview?range=7d')
+    expect(new Headers(init.headers).get('X-Staff-Id')).toBe('STAFF-1')
+    expect(new Headers(init.headers).get('Authorization')).toBeNull()
+  })
+
+  it('keeps an empty operations response distinct from a failed response', () => {
+    const empty = emptyOperationsOverview('today')
+    expect(hasOperationsOverviewData(empty)).toBe(false)
+    expect(hasOperationsOverviewData({ ...empty, metrics: { ...empty.metrics, active_anonymous_visitors: 1 } })).toBe(true)
+  })
+
   it('classifies HTTP auth failures while preserving the server error code', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'AUTH_INVALID', message: '登录信息验证失败' }), { status: 401, headers: { 'Content-Type': 'application/json' } })))
     await expect(createHttpApi('http://127.0.0.1:8788').login('15000000000', 'bad')).rejects.toMatchObject({ code: 'HTTP_401', serverCode: 'AUTH_INVALID', httpStatus: 401 })

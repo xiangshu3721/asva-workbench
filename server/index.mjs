@@ -13,6 +13,7 @@ import { CloudBaseAssessmentStore, generateBindingId, sanitizeReportForStorage, 
 import { parseStarShareUrl } from '../shared/assessment-import-star-contract.mjs'
 import { normalizeStarReportPreview } from '../shared/assessment-import-star-contract.mjs'
 import { getAssessmentAdapter } from './assessment-adapters.mjs'
+import { fetchOperationsOverview } from './operations-overview.mjs'
 
 // V1.3: Enrich preview from stored snapshot when displayPayload is missing.
 // This backfills V1.3 display enhancements for reports imported before V1.3,
@@ -176,6 +177,11 @@ async function handle(request, response, requestId) {
     return send(request, response, 200, { initial_password: generateInitialPassword({ phone }) }, requestId)
   }
   if (request.method === 'GET' && url.pathname === '/api/admin/ai-processing/control') return send(request, response, 200, await repository.onDemandAiControl(await guardAdmin(request)), requestId)
+  if (request.method === 'GET' && url.pathname === '/api/admin/operations/overview') {
+    await guardAdmin(request)
+    const range = url.searchParams.get('range') || '7d'
+    return send(request, response, 200, await fetchOperationsOverview(range, config.jieyouOperations), requestId)
+  }
   if (request.method === 'POST' && url.pathname === '/api/admin/ai-processing/control') {
     const body = await readBody(request)
     return send(request, response, 200, await repository.setOnDemandAiControl(await guardAdmin(request), body.mode), requestId)

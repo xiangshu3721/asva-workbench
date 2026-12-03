@@ -108,6 +108,23 @@ export interface BasicDashboardCourse { course_id: string; course_name: string; 
 export interface BasicDashboardOwner { staff_id: string; staff_name: string; role: string; customer_count: number }
 export interface BasicDashboardInsight { type: string; text: string }
 export interface BasicDashboard { customer_total: number; new_customers_this_week: number; previous_week_new_customers: number; enrolled_customer_total: number; active_enrollment_total: number; profile_pending_total: number; course_enrollment_distribution: BasicDashboardCourse[]; customer_owner_distribution: BasicDashboardOwner[]; management_insights: BasicDashboardInsight[]; generated_at: string }
+export type OperationsRange = 'today' | '7d' | '30d'
+export interface OperationsOverview {
+  schema_version: 'operations.v1'
+  generated_at: string
+  timezone: 'Asia/Shanghai'
+  range: { key: OperationsRange; timezone: 'Asia/Shanghai'; start_at: string; end_at: string }
+  metrics: {
+    active_anonymous_visitors: number
+    valid_chat_sessions: number
+    average_effective_turns: number
+    average_effective_interaction_seconds: number
+    successful_booking_visitors: number
+    chat_attributed_booking_visitors: number
+    human_booking_conversion_rate: number
+  }
+  profiles: { first_use_visitors: number; returning_visitors: number; primary_concern_categories: Array<{ code: string; sessions: number; share: number }> }
+}
 export interface HealthMetadata { ok: boolean; service: string; appVersion?: string; releaseCounter?: number; release?: string; gitCommit?: string; gitBranch?: string; buildTime?: string | null; appEnv?: string; environment?: string; dataMode?: string; authMode?: string; featureFlags?: Record<string, boolean | number>; authConfigured?: boolean; adminAuthConfigured?: boolean; authCredentialStoreConfigured?: boolean; feishuConfigured?: boolean; deepseekConfigured?: boolean }
 export interface SavePerformanceTrace { request_id?: string; operation_id?: string; result: 'SUCCESS' | 'ERROR'; customer_save_total_ms: number; identity_resolution_ms: number; customer_write_ms: number; enrollment_write_ms: number; profile_change_ms: number; ai_ms: number; other_ms: number }
 export interface EvidenceDebugTrace { source_id: string; processing_status: string; extraction_batch: string; evidence_count: number; proposal_count: number; conflict_count: number; model: string; prompt_version: string; duration_ms: number }
@@ -204,6 +221,7 @@ export interface WorkbenchApi {
   customerDetail(actorId: string, customerId: string): Promise<Database>
   customerProfile(actorId: string, customerId: string): Promise<CustomerProfileResponse>
   basicDashboard(staffId: string): Promise<BasicDashboard>
+  operationsOverview(staffId: string, range: OperationsRange): Promise<OperationsOverview>
   staff(staffId: string): Promise<Staff | undefined>
   customer(actorId: string, id: string): Promise<Customer | undefined>
   createAppointment(input: NewAppointmentInput): Promise<Database>
@@ -314,6 +332,32 @@ export const CLIENT_ON_DEMAND_PROCESS_TIMEOUT_MS = 100_000
 export const CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS = 50_000
 const CUSTOMER_SAVE_STATUS_DELAYS_MS = [0, 500, 1000, 2000, 4000]
 
+export function emptyOperationsOverview(range: OperationsRange): OperationsOverview {
+  return {
+    schema_version: 'operations.v1',
+    generated_at: new Date().toISOString(),
+    timezone: 'Asia/Shanghai',
+    range: { key: range, timezone: 'Asia/Shanghai', start_at: '', end_at: '' },
+    metrics: {
+      active_anonymous_visitors: 0,
+      valid_chat_sessions: 0,
+      average_effective_turns: 0,
+      average_effective_interaction_seconds: 0,
+      successful_booking_visitors: 0,
+      chat_attributed_booking_visitors: 0,
+      human_booking_conversion_rate: 0,
+    },
+    profiles: { first_use_visitors: 0, returning_visitors: 0, primary_concern_categories: [] },
+  }
+}
+
+export function hasOperationsOverviewData(overview: OperationsOverview) {
+  return Object.values(overview.metrics).some((value) => value > 0)
+    || overview.profiles.first_use_visitors > 0
+    || overview.profiles.returning_visitors > 0
+    || overview.profiles.primary_concern_categories.length > 0
+}
+
 function emitCustomerSaveState(operationId: string, status: CustomerMutationStateStatus, customerId?: string) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('asva-customer-save-state', { detail: { operationId, status, customerId: customerId || '' } }))
 }
@@ -361,6 +405,7 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     customerDetail: async (actorId, customerId) => { const database = api.dashboard(actorId); return { ...database, customers: database.customers.filter((item) => item.id === customerId), appointments: database.appointments.filter((item) => item.customerId === customerId), sessions: database.sessions.filter((item) => item.customerId === customerId), enrollments: database.enrollments.filter((item) => item.customerId === customerId), profileChanges: database.profileChanges.filter((item) => item.customerId === customerId) } },
     customerProfile: async (actorId, customerId) => { const customer = await api.customer(actorId, customerId); if (!customer) throw new Error('客户不存在或无权访问'); return { customerId, profileFields: customer.profileFields, profileFieldMeta: customer.profileFieldMeta, profileUpdatedAt: customer.profileUpdatedAt, profileSchemaVersion: customer.profileSchemaVersion, profileVersion: customer.profileVersion, profileMaterialization: customer.profileMaterialization || { schemaVersion: 'profile-materialization-v2', currentSnapshot: {}, sections: [], provisionalItems: [], lifeEvents: [], coverage: { percentage: 0, domains: [] }, aiSummaryStatus: 'STALE' }, autoOrganizeStatus: 'NOT_STARTED' } },
     basicDashboard: async (staffId) => buildBasicDashboard(api.dashboard(staffId)),
+    operationsOverview: async (_staffId, range) => emptyOperationsOverview(range),
     staff: async (staffId) => api.staff(staffId),
     customer: async (actorId, id) => api.customer(actorId, id),
     createAppointment: async (input) => api.createAppointment(input),
@@ -536,6 +581,7 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     customerDetail: async (actorId, customerId) => normalizeDatabaseDto(await request<Database>(`/api/customers/${encodeURIComponent(customerId)}/detail`, actorId)),
     customerProfile: (actorId, customerId) => request<CustomerProfileResponse>(`/api/customers/${encodeURIComponent(customerId)}/profile`, actorId),
     basicDashboard: (staffId) => request<BasicDashboard>('/api/dashboard/basic', staffId),
+    operationsOverview: (staffId, range) => request<OperationsOverview>(`/api/admin/operations/overview?range=${encodeURIComponent(range)}`, staffId),
     staff: async (staffId) => request<Staff>('/api/staff/me', staffId),
     customer: (actorId, id) => request<Customer>(`/api/customers/${encodeURIComponent(id)}`, actorId),
     createAppointment: (input) => request<Database>('/api/appointments', undefined, { method: 'POST', body: JSON.stringify(input) }),

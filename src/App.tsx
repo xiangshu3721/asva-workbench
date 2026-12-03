@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { createGuardedLocalApi, createLocalApi } from './api'
 import type { Appointment, AppointmentWorkflowStatus, Customer, CustomerGrade, CustomerDraftPreview, CustomerSalesUnderstandingV1, CustomerUnderstandingV1, Database, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountResult, ProfileDraft, ProfileMaterialization, ProfileUpdate, ProfileValue, Product, Staff, UnderstandingInsight } from './domain'
 import { createLocalRepository } from './repositories'
-import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding } from './clientApi'
+import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, hasOperationsOverviewData, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type OperationsOverview, type OperationsRange } from './clientApi'
 import { assembleCustomerContext, type AiBrief, type AiCoreSummary } from './customer-ai'
 import { createRuleOneLineUnderstanding, mergeOneLineCustomer, selectOneLineUnderstanding } from './one-line-understanding'
 import { displayProfileValue, PROFILE_SECTIONS, profileSourceLabel, profileUpdateLabel } from './profile'
@@ -555,7 +555,7 @@ function WorkbenchApp() {
 }
 
 function HomePage({ staff, api, cache, cacheRevision, dataReady, onCustomers }: { staff: Staff; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean; onCustomers: (query?: string) => void }) {
-  return <div className="home-page"><div className="welcome-row"><div><div className="eyebrow">ASVA WORKBENCH</div><h1>欢迎回来，{staff.name}<span className="period">。</span></h1><p className="page-lede">这里是客户档案入口，从资料与依据开始。</p></div></div><ResourceBanners /><HomeDataDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} onCustomers={onCustomers} /></div>
+  return <div className="home-page"><div className="welcome-row"><div><div className="eyebrow">ASVA WORKBENCH</div><h1>欢迎回来，{staff.name}<span className="period">。</span></h1><p className="page-lede">这里是客户档案入口，从资料与依据开始。</p></div></div><ResourceBanners /><HomeDataDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} onCustomers={onCustomers} />{staff.permissionRole === 'ADMIN' && <OperationsOverviewDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} />}</div>
 }
 
 function HomeDataDashboard({ staffId, api, cache, cacheRevision, dataReady, onCustomers }: { staffId: string; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean; onCustomers: (query?: string) => void }) {
@@ -591,6 +591,52 @@ function HomeDataDashboard({ staffId, api, cache, cacheRevision, dataReady, onCu
   const donutStyle = { '--dashboard-donut': donutStops ? `conic-gradient(${donutStops})` : '#e9f3ee' } as React.CSSProperties
   const maxOwnerCount = Math.max(1, ...dashboard.customer_owner_distribution.map((item) => item.customer_count))
   return <section className="surface task-surface home-dashboard"><div className="dashboard-heading"><div><SectionTitle title="基础数据看板" /><p>快速掌握客户、课程与客户归属情况</p></div></div><div className="dashboard-metric-grid">{metrics.map((metric, index) => { const content = <><span className="dashboard-metric-mark">0{index + 1}</span><span className="dashboard-metric-label">{metric.label}</span><strong>{metric.value}</strong></>; return metric.onClick ? <button className="dashboard-metric dashboard-metric-action" type="button" onClick={metric.onClick} key={metric.label}>{content}</button> : <div className="dashboard-metric" key={metric.label}>{content}</div> })}</div><div className="dashboard-chart-grid"><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>报名课程情况</h3><span>{dashboard.active_enrollment_total ? `${dashboard.active_enrollment_total} 人次` : '暂无数据'}</span></div>{dashboard.active_enrollment_total ? <div className="dashboard-donut-layout"><div className="dashboard-donut" style={donutStyle}><span><strong>{dashboard.active_enrollment_total}</strong><small>报名人次</small></span></div><div className="dashboard-legend">{dashboard.course_enrollment_distribution.map((item, index) => <div className="dashboard-legend-row" key={item.course_id}><i style={{ background: colors[index % colors.length] }} /><span>{item.course_name}</span><strong>{item.enrollment_count}人次</strong><small>{item.percentage}%</small></div>)}</div></div> : <div className="dashboard-empty">暂无报名数据</div>}</section><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>客户归属分布</h3><span>按当前导师</span></div>{dashboard.customer_owner_distribution.length ? <div className="dashboard-owner-list">{dashboard.customer_owner_distribution.map((item) => <div className="dashboard-owner-row" key={item.staff_id || item.staff_name}><div className="dashboard-owner-label"><span>{item.staff_name}</span><strong>{item.customer_count}</strong></div><div className="dashboard-owner-track"><i style={{ width: `${Math.max(4, item.customer_count / maxOwnerCount * 100)}%` }} /></div></div>)}</div> : <div className="dashboard-empty">暂无客户归属数据</div>}</section></div><section className="dashboard-insights"><h3>管理提示</h3>{dashboard.management_insights.length ? <ul>{dashboard.management_insights.map((item) => <li key={item.type}>{item.text}</li>)}</ul> : <p>暂无需要特别关注的管理提示。</p>}</section></section>
+}
+
+const OPERATIONS_RANGES: Array<{ key: OperationsRange; label: string }> = [{ key: 'today', label: '今日' }, { key: '7d', label: '7天' }, { key: '30d', label: '30天' }]
+const OPERATIONS_TOPIC_LABELS: Record<string, string> = { EMOTION: '情绪状态', CAREER: '职业发展', MONEY: '金钱财务', INTIMACY: '亲密关系', FAMILY: '家庭关系', PARENTING: '亲子教育', SELF_KNOWLEDGE: '自我认识', INTERPERSONAL: '人际互动', BODY_LIFE: '身体与生活', OTHER: '其他' }
+
+function operationsMetricNumber(value: number) {
+  return Number.isInteger(value) ? value.toLocaleString('zh-CN') : value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+}
+
+function OperationsOverviewDashboard({ staffId, api, cache, cacheRevision, dataReady }: { staffId: string; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean }) {
+  const [range, setRange] = useState<OperationsRange>('7d')
+  const cacheKey = `operations-overview:${staffId}:${range}`
+  const [overview, setOverview] = useState<OperationsOverview | null>(() => cache.get<OperationsOverview>(cacheKey) ?? null)
+  const [loading, setLoading] = useState(() => !cache.get<OperationsOverview>(cacheKey))
+  const [error, setError] = useState('')
+  const loadingVisible = useDelayedLoading(loading)
+  useEffect(() => {
+    if (!dataReady) return undefined
+    let cancelled = false
+    const cached = cache.get<OperationsOverview>(cacheKey)
+    setOverview(cached ?? null)
+    setLoading(!cached)
+    setError('')
+    cache.load(cacheKey, () => api.operationsOverview(staffId, range), { ttlMs: DASHBOARD_TTL_MS, force: cacheRevision > 0 }).then((next) => { if (!cancelled) setOverview(next) }).catch((loadError: Error) => { if (!cancelled) setError(loadError.message || '暂时无法获取运营数据') }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [api, cache, cacheKey, cacheRevision, dataReady, range, staffId])
+  const retry = () => { setError(''); setLoading(true); void cache.refresh(cacheKey, () => api.operationsOverview(staffId, range)).then(setOverview).catch((loadError: Error) => setError(loadError.message || '暂时无法获取运营数据')).finally(() => setLoading(false)) }
+  if (!dataReady) return <section className="surface task-surface operations-overview operations-loading-quiet" aria-busy="true"><SectionTitle title="解忧小屋 · 运营概览" /></section>
+  if (loading && !loadingVisible) return <section className="surface task-surface operations-overview operations-loading-quiet" aria-busy="true"><SectionTitle title="解忧小屋 · 运营概览" /></section>
+  if (loading) return <section className="surface task-surface operations-overview" aria-busy="true"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="operations-metric-skeleton" aria-label="运营概览加载中">{Array.from({ length: 6 }, (_, index) => <span key={index} />)}</div><div className="operations-content-skeleton"><span /><span /></div></section>
+  if (!overview) return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="dashboard-error" role="alert"><p>暂时无法获取运营数据，请稍后重试。</p><button className="secondary-button small" type="button" onClick={retry}>重新加载</button></div></section>
+  const { metrics, profiles } = overview
+  const hasData = hasOperationsOverviewData(overview)
+  const metricCards = [
+    ['活跃访客', metrics.active_anonymous_visitors],
+    ['有效会话', metrics.valid_chat_sessions],
+    ['平均有效轮数', metrics.average_effective_turns],
+    ['平均互动时长', `${operationsMetricNumber(metrics.average_effective_interaction_seconds)}秒`],
+    ['成功预约访客', metrics.successful_booking_visitors],
+    ['预约转化率', `${operationsMetricNumber(metrics.human_booking_conversion_rate)}%`],
+  ] as const
+  return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} />{error && <div className="operations-inline-error" role="alert"><span>暂时无法获取最新运营数据，当前显示上次成功读取的数据。</span><button className="text-button" type="button" onClick={retry}>重新加载</button></div>}{!hasData ? <div className="dashboard-empty operations-empty">当前时间范围暂无运营数据</div> : <><div className="operations-metric-grid">{metricCards.map(([label, value], index) => <div className="dashboard-metric" key={label}><span className="dashboard-metric-mark">0{index + 1}</span><span className="dashboard-metric-label">{label}</span><strong>{typeof value === 'number' ? operationsMetricNumber(value) : value}</strong>{label === '预约转化率' && <small className="operations-metric-note">聊天归因预约 {operationsMetricNumber(metrics.chat_attributed_booking_visitors)} 人</small>}</div>)}</div><div className="operations-detail-grid"><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>首次与回访访客</h3><span>按访客首次聊天时间</span></div><div className="operations-profile-grid"><div><span>首次访客</span><strong>{operationsMetricNumber(profiles.first_use_visitors)}</strong></div><div><span>回访访客</span><strong>{operationsMetricNumber(profiles.returning_visitors)}</strong></div></div></section><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>困扰类别分布</h3><span>仅显示达到统计门槛的类别</span></div>{profiles.primary_concern_categories.length ? <div className="operations-category-list">{profiles.primary_concern_categories.map((category) => <div className="operations-category-row" key={category.code}><div className="operations-category-label"><span>{OPERATIONS_TOPIC_LABELS[category.code] || category.code}<small>{category.code}</small></span><strong>{operationsMetricNumber(category.share)}%</strong></div><div className="operations-category-track"><i style={{ width: `${Math.min(100, category.share)}%` }} /></div><small>{operationsMetricNumber(category.sessions)} 个会话</small></div>)}</div> : <div className="dashboard-empty">暂无可展示的困扰类别</div>}</section></div></>}</section>
+}
+
+function OperationsOverviewHeading({ range, onRangeChange }: { range: OperationsRange; onRangeChange: (range: OperationsRange) => void }) {
+  return <div className="operations-overview-heading"><div><div className="dashboard-heading"><div><SectionTitle title="解忧小屋 · 运营概览" /><p>匿名聚合数据，仅用于运营判断，不读取聊天正文</p></div></div></div><div className="operations-range-switch" role="group" aria-label="运营概览时间范围">{OPERATIONS_RANGES.map((item) => <button className={range === item.key ? 'active' : ''} type="button" aria-pressed={range === item.key} onClick={() => onRangeChange(item.key)} key={item.key}>{item.label}</button>)}</div></div>
 }
 
 function ResourceBanners() {
