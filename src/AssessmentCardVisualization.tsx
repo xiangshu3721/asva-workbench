@@ -13,7 +13,6 @@ export function assessmentDisplayText(value: any): string {
   }
   return ''
 }
-
 export function AssessmentMetricsPreview({ metrics, variant = 'card' }: { metrics: any[]; variant?: 'card' | 'import' }) {
   const safeMetrics = Array.isArray(metrics) ? metrics : []
   const isImport = variant === 'import'
@@ -310,4 +309,3 @@ export function AssessmentCardVisualization({ displayPayload, assessmentId }: { 
     </div>
   )
 }
-
