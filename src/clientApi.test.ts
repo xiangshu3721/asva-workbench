@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_SOURCE_SAVE_TIMEOUT_MS, classifyFetchFailure, createHttpApi, emptyOperationsOverview, hasOperationsOverviewData, recoverCustomerFinalizeStatus } from './clientApi'
+import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_SOURCE_SAVE_TIMEOUT_MS, classifyFetchFailure, createHttpApi, emptyOperationsOverview, hasOperationsOverviewData, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, recoverCustomerFinalizeStatus } from './clientApi'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
@@ -21,6 +21,16 @@ describe('HTTP environment diagnostics', () => {
     const empty = emptyOperationsOverview('today')
     expect(hasOperationsOverviewData(empty)).toBe(false)
     expect(hasOperationsOverviewData({ ...empty, metrics: { ...empty.metrics, active_anonymous_visitors: 1 } })).toBe(true)
+  })
+
+  it('keeps successful zero metrics renderable while separating chat and category empty states', () => {
+    const empty = emptyOperationsOverview('today')
+    expect(empty.schema_version).toBe('operations.v1')
+    expect(operationsOverviewHasChatRecords(empty)).toBe(false)
+    expect(operationsOverviewHasVisibleCategories(empty)).toBe(false)
+    const withChats = { ...empty, metrics: { ...empty.metrics, valid_chat_sessions: 2 } }
+    expect(operationsOverviewHasChatRecords(withChats)).toBe(true)
+    expect(operationsOverviewHasVisibleCategories({ ...withChats, profiles: { ...empty.profiles, primary_concern_categories: [{ code: 'CAREER', sessions: 2, share: 100 }] } })).toBe(true)
   })
 
   it('classifies HTTP auth failures while preserving the server error code', async () => {

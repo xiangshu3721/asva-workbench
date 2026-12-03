@@ -358,6 +358,14 @@ export function hasOperationsOverviewData(overview: OperationsOverview) {
     || overview.profiles.primary_concern_categories.length > 0
 }
 
+export function operationsOverviewHasChatRecords(overview: OperationsOverview) {
+  return overview.metrics.valid_chat_sessions > 0
+}
+
+export function operationsOverviewHasVisibleCategories(overview: OperationsOverview) {
+  return overview.profiles.primary_concern_categories.length > 0
+}
+
 function emitCustomerSaveState(operationId: string, status: CustomerMutationStateStatus, customerId?: string) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('asva-customer-save-state', { detail: { operationId, status, customerId: customerId || '' } }))
 }
