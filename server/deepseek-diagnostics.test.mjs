@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./config.mjs', () => ({ config: { appEnv: 'test', deepseek: { apiKey: 'synthetic-test-key', model: 'legacy-model', evidenceModel: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' } } }))
 
-const { classifyDeepSeekResponse, createCustomerUnderstanding, createEvidenceCandidates, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
+const { classifyDeepSeekResponse, createCustomerUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
 
 describe('DeepSeek processing diagnostics', () => {
   it('keeps Evidence extraction within the CloudBase request budget', () => {
@@ -36,6 +36,48 @@ describe('DeepSeek processing diagnostics', () => {
   it('classifies successful HTTP responses with invalid content', () => {
     expect(classifyDeepSeekResponse({ invalidJson: true })).toBe('DEEPSEEK_INVALID_RESPONSE')
     expect(classifyDeepSeekResponse({ emptyContent: true })).toBe('DEEPSEEK_INVALID_RESPONSE')
+  })
+
+  it('classifies an AbortError while reading the response body as a timeout', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => { throw Object.assign(new Error('body read aborted'), { name: 'AbortError' }) },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(createCustomerUnderstanding({ context: { current_snapshot: {}, evidence_refs: [] } })).rejects.toMatchObject({ code: 'DEEPSEEK_TIMEOUT', status: 504 })
+  })
+
+  it('classifies a non-JSON response-body read failure separately from invalid JSON', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => { throw Object.assign(new Error('socket closed'), { name: 'TypeError' }) },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(createCustomerUnderstanding({ context: { current_snapshot: {}, evidence_refs: [] } })).rejects.toMatchObject({ code: 'DEEPSEEK_RESPONSE_READ_FAILED', status: 502 })
+  })
+
+  it('sets explicit structured-understanding thinking and output-token controls', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ knowledge_gaps: [{ question: '待确认事项' }] }) } }] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await createCustomerUnderstanding({ context: { current_snapshot: {}, evidence_refs: [] } })
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.thinking).toEqual(CUSTOMER_UNDERSTANDING_THINKING)
+    expect(body.max_tokens).toBe(CUSTOMER_UNDERSTANDING_MAX_TOKENS)
+    expect(body.response_format).toEqual({ type: 'json_object' })
+  })
+
+  it('fails closed on empty and truncated structured-understanding output', async () => {
+    const emptyFetch = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '   ' } }] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', emptyFetch)
+    await expect(createCustomerUnderstanding({ context: { current_snapshot: {}, evidence_refs: [] } })).rejects.toMatchObject({ code: 'DEEPSEEK_INVALID_RESPONSE' })
+
+    const truncatedFetch = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"knowledge_gaps":[' } }] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', truncatedFetch)
+    await expect(createCustomerUnderstanding({ context: { current_snapshot: {}, evidence_refs: [] } })).rejects.toMatchObject({ code: 'DEEPSEEK_OUTPUT_TRUNCATED' })
   })
 
   it('uses an evidence-only JSON contract without changing the general model settings', async () => {
