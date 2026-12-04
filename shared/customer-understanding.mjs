@@ -189,7 +189,13 @@ export function understandingInputFingerprint({ customer = {}, evidenceItems = [
     : []
   const fingerprintPayload = { base: baseFp, assessments: assessmentFp }
   if (assessmentAuthorization && typeof assessmentAuthorization === 'object') {
-    fingerprintPayload.assessmentAuthorization = { purpose: assessmentAuthorization.purpose || '', status: assessmentAuthorization.status || '', grantedAt: assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || '' }
+    fingerprintPayload.assessmentAuthorization = {
+      purpose: assessmentAuthorization.purpose || '',
+      status: assessmentAuthorization.status || '',
+      grantedAt: assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || assessmentAuthorization.effectiveAt || '',
+      ...(assessmentAuthorization.policyScope ? { policyScope: assessmentAuthorization.policyScope } : {}),
+      ...(assessmentAuthorization.policyVersion ? { policyVersion: assessmentAuthorization.policyVersion } : {}),
+    }
   }
   return hashText(JSON.stringify(fingerprintPayload))
 }
@@ -316,8 +322,10 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     assessment_authorization: assessmentAuthorization && typeof assessmentAuthorization === 'object' ? {
       purpose: safeText(assessmentAuthorization.purpose, 80),
       status: safeText(assessmentAuthorization.status, 40),
-      granted_at: safeText(assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at, 40),
-      source: 'CUSTOMER_EXPLICIT',
+      granted_at: safeText(assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || assessmentAuthorization.effectiveAt, 40),
+      source: assessmentAuthorization.policyScope === 'ALL_CUSTOMERS' ? 'GLOBAL_POLICY' : 'CUSTOMER_EXPLICIT',
+      ...(assessmentAuthorization.policyScope ? { policy_scope: safeText(assessmentAuthorization.policyScope, 40) } : {}),
+      ...(assessmentAuthorization.policyVersion ? { policy_version: safeText(assessmentAuthorization.policyVersion, 80) } : {}),
     } : null,
     input_fingerprint: understandingInputFingerprint({ customer, evidenceItems, conflicts, assessmentSummaries, assessmentAuthorization }),
     base_input_fingerprint: understandingBaseFingerprint({ customer, evidenceItems, conflicts }),
