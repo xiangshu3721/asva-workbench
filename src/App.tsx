@@ -1367,6 +1367,26 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
 }
 
 function understandingStatusLabel(status: string) { return humanizeProcessingStatus(status) }
+function understandingDurationLabel(milliseconds: number | null | undefined) {
+  if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds) || milliseconds < 0) return '暂不可用'
+  return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} 秒` : `${Math.round(milliseconds)} 毫秒`
+}
+function UnderstandingRefreshProgress({ refreshing }: { refreshing: boolean }) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  useEffect(() => {
+    if (!refreshing) { setElapsedSeconds(0); return }
+    const startedAt = Date.now()
+    const updateElapsed = () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000))
+    updateElapsed()
+    const timer = window.setInterval(updateElapsed, 1000)
+    return () => window.clearInterval(timer)
+  }, [refreshing])
+  if (!refreshing) return null
+  const message = elapsedSeconds >= 30
+    ? 'AI 正在处理较长资料，仍在等待模型返回和质量检查。'
+    : '正在读取客户资料与测评，并进行 AI 综合分析。'
+  return <p className="understanding-refresh-progress" role="status" aria-live="polite">{message} 已等待 {elapsedSeconds} 秒，请勿重复点击。</p>
+}
 function CustomerUnderstandingOverview({ localSummary, refs, loading, processing, error, refreshing, onRefresh }: { localSummary: ReturnType<typeof selectOneLineUnderstanding>; refs: CustomerUnderstandingResponse['evidence_refs']; loading: boolean; processing: boolean; error: boolean; refreshing: boolean; onRefresh: () => void }) {
   const display = localSummary
   const notice = localSummary.sourceNotice || (display.source === 'RULE' ? (error ? 'AI 暂不可用，当前显示即时摘要。' : processing || loading ? 'AI 整理中，当前显示即时摘要。' : '') : '')
@@ -1516,22 +1536,29 @@ function CustomerUnderstandingPanel({ response, fallback, fallbackTopics, status
   const entryPoints = consultationView.entryPoints
   const consultationStatus = consultationAiDisplayStatus(status, error, consultationView.state === 'HAS_SIGNALS')
   const notice = consultationStatus.notice
-  const diagnostic = status === 'FAILED' ? scopedResponse?.meta.diagnostic : undefined
+  const diagnostic = scopedResponse?.meta.diagnostic
+  const verifiedSuccess = status === 'FRESH' && diagnostic?.model_call_status === 'SUCCEEDED' && diagnostic.quality_gate === 'PASSED' && diagnostic.persistence_result === 'CONFIRMED'
+  const coreDurationMs = scopedResponse?.meta.durationMs ?? diagnostic?.timings_ms.total
+  const completionLine = status === 'FRESH'
+    ? verifiedSuccess
+      ? `验收通过：AI 调用成功 · 质量检查通过 · 结果保存确认 · 核心处理 ${understandingDurationLabel(coreDurationMs)}`
+      : '结果已更新，但当前记录缺少完整的模型与质量验收信息。'
+    : status === 'FAILED' ? '本次整理未通过验收；系统保留上一版结果。' : ''
   const hasPanelMaterial = Boolean(understanding) || consultationView.state !== 'UNAVAILABLE'
-  const diagnosticView = diagnostic ? <details className="understanding-evidence"><summary>查看本次整理诊断</summary><div><small>追踪号：{diagnostic.trace_id}</small><small>阶段：{diagnostic.stage} · 错误码：{diagnostic.error_code || '—'}</small><small>模型：{diagnostic.model_call_status}{diagnostic.model_http_status ? `（HTTP ${diagnostic.model_http_status}）` : ''} · 质量门禁：{diagnostic.quality_gate} · 持久化：{diagnostic.persistence_result}</small>{diagnostic.model_response_shape && <small>响应形态：choices {diagnostic.model_response_shape.choice_count} · 完成原因 {diagnostic.model_response_shape.finish_reason || '—'} · 内容类型 {diagnostic.model_response_shape.content_kind} · 内容长度 {diagnostic.model_response_shape.content_length ?? '—'}</small>}<small>耗时：读取 {diagnostic.timings_ms.source_read ?? '—'}ms · 模型 {diagnostic.timings_ms.model ?? '—'}ms · 总计 {diagnostic.timings_ms.total ?? '—'}ms</small>{diagnostic.quality_rejection_reasons.length > 0 && <small>质量门禁原因：{diagnostic.quality_rejection_reasons.join('、')}</small>}</div></details> : null
+  const diagnosticView = diagnostic ? <details className="understanding-evidence"><summary>{verifiedSuccess ? '查看成功验收详情' : '查看本次整理诊断'}</summary><div><small>验收结果：{verifiedSuccess ? 'PASS · 模型调用成功 · 质量门禁通过 · 结果保存确认' : `模型 ${diagnostic.model_call_status} · 质量门禁 ${diagnostic.quality_gate} · 持久化 ${diagnostic.persistence_result}`}</small><small>追踪号：{diagnostic.trace_id}</small><small>阶段：{diagnostic.stage} · 错误码：{diagnostic.error_code || '—'}</small><small>模型 HTTP：{diagnostic.model_http_status ?? '—'}</small>{diagnostic.model_response_shape && <small>响应形态：choices {diagnostic.model_response_shape.choice_count} · 完成原因 {diagnostic.model_response_shape.finish_reason || '—'} · 内容类型 {diagnostic.model_response_shape.content_kind} · 内容长度 {diagnostic.model_response_shape.content_length ?? '—'}</small>}<small>耗时：排队 {diagnostic.timings_ms.queue_wait ?? '—'}ms · 客户资料读取 {diagnostic.timings_ms.source_read ?? '—'}ms · 模型 {diagnostic.timings_ms.model ?? '—'}ms</small><small>核心处理耗时：{understandingDurationLabel(coreDurationMs)}</small>{Array.isArray(diagnostic.quality_rejection_reasons) && diagnostic.quality_rejection_reasons.length > 0 && <small>质量门禁原因：{diagnostic.quality_rejection_reasons.join('、')}</small>}</div></details> : null
   const assessmentRefs = refs.filter((item) => item.evidence_type === 'ASSESSMENT_SELF_REPORT')
   const assessmentTotal = scopedResponse?.context_summary.assessment_total_count ?? scopedResponse?.meta.assessmentTotalCount ?? 0
   const assessmentUsed = scopedResponse?.context_summary.assessment_count ?? scopedResponse?.meta.assessmentCount ?? assessmentRefs.length
   const generatedAt = scopedResponse?.meta.generatedAt || scopedResponse?.meta.updatedAt
   const generatedLabel = generatedAt ? new Date(generatedAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' }) : '尚未生成'
-  const understandingSources = view === 'consultation' && scopedResponse ? <div className="understanding-source-summary"><span>当前理解生成：{generatedLabel} · 测评 {assessmentTotal} 份，实际纳入 {assessmentUsed} 份 · {understandingStatusLabel(status)}</span>{assessmentRefs.length > 0 && <details><summary>查看测评来源</summary><div>{assessmentRefs.map((item) => <small key={item.evidence_id}>{item.source_title} · {item.evidence_id}</small>)}</div></details>}{scopedResponse.meta.assessmentUnavailable && <small>测评读取暂不可用，本次未据此刷新。</small>}</div> : null
+  const understandingSources = view === 'consultation' && scopedResponse ? <div className="understanding-source-summary"><span>当前理解生成：{generatedLabel} · 测评 {assessmentTotal} 份，实际纳入 {assessmentUsed} 份 · {understandingStatusLabel(status)}</span>{completionLine && <small className={verifiedSuccess ? 'understanding-verification-success' : 'understanding-verification-note'}>{completionLine}</small>}{assessmentRefs.length > 0 && <details><summary>查看测评来源</summary><div>{assessmentRefs.map((item) => <small key={item.evidence_id}>{item.source_title} · {item.evidence_id}</small>)}</div></details>}{scopedResponse.meta.assessmentUnavailable && <small>测评读取暂不可用，本次未据此刷新。</small>}</div> : null
   const consultationContent = (loading || status === 'PROCESSING') && !hasPanelMaterial ? <p className="understanding-empty">正在读取该客户的咨询档案…</p> : !hasPanelMaterial ? <div className="sales-empty"><p>{refreshFailed ? '重新整理未完成，暂时没有可用结果。' : error ? '咨询理解读取失败，可以稍后重试。' : '还没有整理这个客户的 AI 档案。'}</p>{diagnosticView}<button className="primary-button small" type="button" disabled={refreshing} onClick={onRefresh}>{refreshing ? '整理中…' : error ? '重试' : '开始整理'}</button><span>{understandingStatusLabel(status)}</span></div> : <>{notice && <p className="understanding-read-warning">{notice}</p>}{diagnosticView}<div className="consultation-grid">
       <CurrentCoreIssuesModule issues={consultationView.issues} state={consultationView.state} refs={refs} />
       <ConsultationModule title="咨询切入点" hint="从具体处境开始" items={entryPoints} refs={refs} kind="entry" tone="entry" />
       <ConsultationModule title="服务注意事项" hint="可直接转成行动" items={(understanding?.service_cautions || []).slice(0, 4)} refs={refs} tone="caution" />
       <ConsultationModule title="当前资源" items={strong(understanding?.resources_and_strengths || []).slice(0, 3)} refs={refs} tone="resource" />
     </div></>
-  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div>{understandingSources}{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
+  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div><UnderstandingRefreshProgress refreshing={view === 'consultation' && refreshing} />{understandingSources}{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
 }
 
 function DetailMetric({ label, value, note }: { label: string; value: string; note?: string }) { return <div className="detail-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div> }
