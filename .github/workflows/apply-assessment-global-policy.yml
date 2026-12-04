@@ -53,14 +53,14 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: |
           node --input-type=module <<'NODE'
-          const apiBase = process.env.ASVA_API_URL.replace(/\\/+$/, '')
-const response = await fetch(`${apiBase}/api/health`)
+          const apiBase = process.env.ASVA_API_URL.replace(/\/+$/, '')
+          const response = await fetch(`${apiBase}/api/health`)
           const health = await response.json()
           if (!response.ok || health.ok !== true) throw new Error('Production API health check failed')
           if (health.release !== 'R051.3') throw new Error(`Expected R051.3, got ${health.release || 'unknown'}`)
           if (health.gitCommit !== process.env.EXPECTED_COMMIT) throw new Error('Production API commit does not match this migration workflow commit')
           if (health.appEnv !== 'production' || health.dataMode !== 'production') throw new Error('Production environment identity check failed')
-          process.stdout.write(JSON.stringify({ release: health.release, gitCommit: health.gitCommit, appEnv: health.appEnv, dataMode: health.dataMode }) + '\\n')
+          process.stdout.write(JSON.stringify({ release: health.release, gitCommit: health.gitCommit, appEnv: health.appEnv, dataMode: health.dataMode }) + '\n')
           NODE
 
       - name: Apply global assessment AI policy migration
