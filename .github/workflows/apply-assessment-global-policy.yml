@@ -53,7 +53,8 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: |
           node --input-type=module <<'NODE'
-          const response = await fetch(new URL('/api/health', process.env.ASVA_API_URL))
+          const apiBase = process.env.ASVA_API_URL.replace(/\\/+$/, '')
+const response = await fetch(`${apiBase}/api/health`)
           const health = await response.json()
           if (!response.ok || health.ok !== true) throw new Error('Production API health check failed')
           if (health.release !== 'R051.3') throw new Error(`Expected R051.3, got ${health.release || 'unknown'}`)
