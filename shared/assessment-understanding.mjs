@@ -3,7 +3,7 @@
 // included in the understanding context without sending raw answer data.
 //
 // Rules:
-// - Only ACTIVE, non-revoked bindings with customer consent participate.
+// - Only ACTIVE, non-revoked bindings with report, customer, or global policy authorization participate.
 // - Summaries are derived from the stored preview (keyMetrics, headline, summary).
 // - Raw answer data is never sent to the model.
 // - Missing or invalid data is represented as empty, not defaulted to "normal".
@@ -11,7 +11,7 @@
 import crypto from 'node:crypto'
 import { ASSESSMENT_REGISTRY, ASSESSMENT_DISPLAY_NAMES, hasValidAssessmentResult } from './assessment-registry.mjs'
 
-export const ASSESSMENT_UNDERSTANDING_VERSION = 'assessment-understanding-v1.5'
+export const ASSESSMENT_UNDERSTANDING_VERSION = 'assessment-understanding-v1.5.1'
 export const CUSTOMER_ASSESSMENT_CONSENT_PURPOSE = 'CUSTOMER_UNDERSTANDING_CONSULTATION'
 
 /**
@@ -28,7 +28,10 @@ function isEligibleForUnderstanding(binding, { customerConsent = null } = {}) {
   if (binding.reportConsentRevoked === true) return false
   if (!ASSESSMENT_REGISTRY[binding.assessmentId]?.aiSummary) return false
   const reportConsent = binding.customerConsent === true
-  const customerConsentGranted = customerConsent?.purpose === CUSTOMER_ASSESSMENT_CONSENT_PURPOSE && customerConsent?.status === 'ACTIVE'
+  const hasMatchingCustomerPolicy = customerConsent?.purpose === CUSTOMER_ASSESSMENT_CONSENT_PURPOSE
+  // A customer-level revocation overrides report-level grants and the global default.
+  if (hasMatchingCustomerPolicy && customerConsent.status === 'REVOKED') return false
+  const customerConsentGranted = hasMatchingCustomerPolicy && customerConsent.status === 'ACTIVE'
   if (!reportConsent && !customerConsentGranted) return false
   // Preview must exist and contain basic data
   if (!binding.preview || typeof binding.preview !== 'object') return false
@@ -137,6 +140,7 @@ export function extractAssessmentSummary(binding, options = {}) {
   if (!isEligibleForUnderstanding(binding, options)) return null
 
   const preview = binding.preview
+  const customerConsent = options.customerConsent || null
   const keyMetrics = Array.isArray(preview.keyMetrics)
     ? preview.keyMetrics
         .filter((m) => m && typeof m === 'object' && m.name)
@@ -175,7 +179,11 @@ export function extractAssessmentSummary(binding, options = {}) {
     key_metrics: keyMetrics,
     structured_result: extractStructuredAssessmentResult(binding),
     assessment_evidence_ref: assessmentEvidenceRef,
-    authorization_basis: binding.customerConsent === true ? 'REPORT_CONSENT' : 'CUSTOMER_CONSENT',
+    authorization_basis: binding.customerConsent === true
+      ? 'REPORT_CONSENT'
+      : customerConsent?.policyScope === 'ALL_CUSTOMERS'
+        ? 'GLOBAL_POLICY'
+        : 'CUSTOMER_CONSENT',
     snapshot_version: binding.schemaVersion || binding.preview?.displayPayloadVersion || '',
     // Content hash for fingerprinting - changes when preview changes
     content_hash: binding.snapshotHash || '',

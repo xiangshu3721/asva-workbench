@@ -1,0 +1,36 @@
+name: ASVA Assessment Policy Tests
+
+on:
+  pull_request:
+    paths:
+      - 'shared/assessment-understanding.mjs'
+      - 'shared/assessment-understanding.test.mjs'
+      - 'shared/customer-understanding.mjs'
+      - 'shared/customer-understanding.test.mjs'
+      - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
+      - 'server/assessment-global-policy-migration.test.mjs'
+  push:
+    branches: [master]
+    paths:
+      - 'shared/assessment-understanding.mjs'
+      - 'shared/assessment-understanding.test.mjs'
+      - 'shared/customer-understanding.mjs'
+      - 'shared/customer-understanding.test.mjs'
+      - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
+      - 'server/assessment-global-policy-migration.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  assessment-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test -- shared/assessment-understanding.test.mjs server/assessment-global-policy-migration.test.mjs
+      - run: npm run typecheck

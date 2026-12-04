@@ -188,8 +188,14 @@ export function understandingInputFingerprint({ customer = {}, evidenceItems = [
     ? assessmentSummaries.map((s) => ({ id: s.assessment_id || '', hash: s.content_hash || '', ver: s.assessment_version || '', at: s.completed_at || '', ref: s.assessment_evidence_ref || '', basis: s.authorization_basis || '' })).sort((a, b) => a.id.localeCompare(b.id))
     : []
   const fingerprintPayload = { base: baseFp, assessments: assessmentFp }
-  if (assessmentAuthorization && typeof assessmentAuthorization === 'object') {
-    fingerprintPayload.assessmentAuthorization = { purpose: assessmentAuthorization.purpose || '', status: assessmentAuthorization.status || '', grantedAt: assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || '' }
+  if (assessmentFp.length > 0 && assessmentAuthorization && typeof assessmentAuthorization === 'object') {
+    fingerprintPayload.assessmentAuthorization = {
+      purpose: assessmentAuthorization.purpose || '',
+      status: assessmentAuthorization.status || '',
+      grantedAt: assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || assessmentAuthorization.effectiveAt || '',
+      ...(assessmentAuthorization.policyScope ? { policyScope: assessmentAuthorization.policyScope } : {}),
+      ...(assessmentAuthorization.policyVersion ? { policyVersion: assessmentAuthorization.policyVersion } : {}),
+    }
   }
   return hashText(JSON.stringify(fingerprintPayload))
 }
@@ -313,11 +319,13 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     assessment_fingerprint: assessmentSummaries.length > 0
       ? hashText(JSON.stringify(assessmentSummaries.map((item) => ({ id: item.assessment_id, hash: item.content_hash, version: item.assessment_version, completed_at: item.completed_at })).sort((a, b) => a.id.localeCompare(b.id))))
       : '',
-    assessment_authorization: assessmentAuthorization && typeof assessmentAuthorization === 'object' ? {
+    assessment_authorization: assessmentSummaries.length > 0 && assessmentAuthorization && typeof assessmentAuthorization === 'object' ? {
       purpose: safeText(assessmentAuthorization.purpose, 80),
       status: safeText(assessmentAuthorization.status, 40),
-      granted_at: safeText(assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at, 40),
-      source: 'CUSTOMER_EXPLICIT',
+      granted_at: safeText(assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || assessmentAuthorization.effectiveAt, 40),
+      source: assessmentAuthorization.policyScope === 'ALL_CUSTOMERS' ? 'GLOBAL_POLICY' : 'CUSTOMER_EXPLICIT',
+      ...(assessmentAuthorization.policyScope ? { policy_scope: safeText(assessmentAuthorization.policyScope, 40) } : {}),
+      ...(assessmentAuthorization.policyVersion ? { policy_version: safeText(assessmentAuthorization.policyVersion, 80) } : {}),
     } : null,
     input_fingerprint: understandingInputFingerprint({ customer, evidenceItems, conflicts, assessmentSummaries, assessmentAuthorization }),
     base_input_fingerprint: understandingBaseFingerprint({ customer, evidenceItems, conflicts }),

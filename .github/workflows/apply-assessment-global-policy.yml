@@ -1,0 +1,103 @@
+name: Apply ASVA Global Assessment AI Policy (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type APPLY_ASVA_ASSESSMENT_POLICY to activate the workspace-wide consultation policy.
+        required: true
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asva-assessment-global-policy-production
+  cancel-in-progress: false
+
+jobs:
+  apply-policy:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: cloudbase-production
+    env:
+      TCB_ENV_ID: root-journey-prod-d4d7pzd0a8f805
+      TCB_CLOUDBASE_API_KEY: ${{ secrets.CLOUDBASE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install pinned CloudBase CLI
+        run: npm install --global @cloudbase/cli@3.8.1
+
+      - name: Require explicit migration confirmation
+        run: test "${{ inputs.confirm }}" = "APPLY_ASVA_ASSESSMENT_POLICY"
+
+      - name: Log in to the fixed CloudBase environment
+        run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
+
+      - name: Verify production API and rollback baseline
+        run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
+
+      - name: Require the exact R051.3 API build before changing policy
+        env:
+          ASVA_API_URL: https://root-journey-prod-d4d7pzd0a8f805-1304965105.ap-shanghai.app.tcloudbase.com/asva-api
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          const apiBase = process.env.ASVA_API_URL.replace(/\\/+$/, '')
+const response = await fetch(`${apiBase}/api/health`)
+          const health = await response.json()
+          if (!response.ok || health.ok !== true) throw new Error('Production API health check failed')
+          if (health.release !== 'R051.3') throw new Error(`Expected R051.3, got ${health.release || 'unknown'}`)
+          if (health.gitCommit !== process.env.EXPECTED_COMMIT) throw new Error('Production API commit does not match this migration workflow commit')
+          if (health.appEnv !== 'production' || health.dataMode !== 'production') throw new Error('Production environment identity check failed')
+          process.stdout.write(JSON.stringify({ release: health.release, gitCommit: health.gitCommit, appEnv: health.appEnv, dataMode: health.dataMode }) + '\\n')
+          NODE
+
+      - name: Apply global assessment AI policy migration
+        run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat cloudbase/migrations/20261204200000_v151_global_assessment_ai_default.sql)" --json
+
+      - name: Verify global policy is active
+        run: |
+          cat > "$RUNNER_TEMP/verify-global-assessment-policy.sql" <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1
+              FROM public.asva_assessment_global_ai_policy
+              WHERE policy_key = 'DEFAULT'
+                AND purpose = 'CUSTOMER_UNDERSTANDING_CONSULTATION'
+                AND status = 'ACTIVE'
+                AND policy_version = 'assessment-ai-global-default-v1'
+            ) THEN
+              RAISE EXCEPTION 'ASVA global assessment AI policy is not active';
+            END IF;
+          END
+          $$;
+          SELECT policy_key, purpose, status, policy_version, effective_at
+          FROM public.asva_assessment_global_ai_policy
+          WHERE policy_key = 'DEFAULT';
+          SQL
+          tcb db execute -e "$TCB_ENV_ID" --sql "$(cat "$RUNNER_TEMP/verify-global-assessment-policy.sql")" --json
+
+      - name: Publish non-sensitive release summary
+        if: always()
+        run: |
+          {
+            echo '## ASVA global assessment AI policy'
+            echo '- Scope: all customers and all supported active assessments'
+            echo '- Purpose: customer understanding and consultation only'
+            echo '- Customer-level and report-level revocations: preserved'
+            echo '- Historical report consent fields: not rewritten'
+            echo '- Sales understanding: no assessment data added'
+            echo '- Worker, Cron, routes, and environment variables: not modified'
+          } >> "$GITHUB_STEP_SUMMARY"
