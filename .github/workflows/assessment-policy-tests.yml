@@ -5,6 +5,8 @@ on:
     paths:
       - 'shared/assessment-understanding.mjs'
       - 'shared/assessment-understanding.test.mjs'
+      - 'shared/customer-understanding.mjs'
+      - 'shared/customer-understanding.test.mjs'
       - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
       - 'server/assessment-global-policy-migration.test.mjs'
   push:
@@ -12,6 +14,8 @@ on:
     paths:
       - 'shared/assessment-understanding.mjs'
       - 'shared/assessment-understanding.test.mjs'
+      - 'shared/customer-understanding.mjs'
+      - 'shared/customer-understanding.test.mjs'
       - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
       - 'server/assessment-global-policy-migration.test.mjs'
 
