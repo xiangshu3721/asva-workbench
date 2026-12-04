@@ -77,6 +77,21 @@ describe('CustomerUnderstandingV1 contract', () => {
     expect(globalContext.input_fingerprint).not.toBe(context.input_fingerprint)
   })
 
+  it('does not invalidate customers without eligible assessments when the global policy is active', () => {
+    const globalPolicy = {
+      purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+      status: 'ACTIVE',
+      policyScope: 'ALL_CUSTOMERS',
+      policyVersion: 'assessment-ai-global-default-v1',
+      effectiveAt: '2026-12-04T12:00:00Z',
+    }
+    const withoutPolicy = understandingInputFingerprint({ customer, evidenceItems: [] })
+    const withPolicy = understandingInputFingerprint({ customer, evidenceItems: [], assessmentSummaries: [], assessmentAuthorization: globalPolicy })
+    expect(withPolicy).toBe(withoutPolicy)
+    const context = buildCustomerUnderstandingContext({ customer, assessmentAuthorization: globalPolicy })
+    expect(context.assessment_authorization).toBeNull()
+  })
+
   it('keeps v4 understanding fingerprints stable while snapshot-only records change', () => {
     const customers = [
       { id: 'CUS-LEGACY-A', profileVersion: 4, notes: '旧客户A：关注职业转型', need: '理清工作方向', goal: '完成转型计划', helpExpectation: '先确定下周行动', source: '转介绍', profileFields: { occupation: '设计师' }, supplementaryItems: [{ id: 'SUP-A', text: '已参加首次沟通', source: 'MANUAL', status: 'ACTIVE', verificationStatus: 'HUMAN_VERIFIED' }] },
