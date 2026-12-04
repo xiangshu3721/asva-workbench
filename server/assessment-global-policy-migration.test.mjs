@@ -17,6 +17,7 @@ describe('ASVA global assessment AI policy migration', () => {
     expect(customerLookup).toBeGreaterThan(-1)
     expect(globalFallback).toBeGreaterThan(customerLookup)
     expect(migrationSql).toContain("p.status = 'ACTIVE'")
+    expect(migrationSql).toContain("OR COALESCE(v_consent->>'status', '') = 'REVOKED'")
   })
 
   it('does not backfill or rewrite historical report-level consent fields', () => {
