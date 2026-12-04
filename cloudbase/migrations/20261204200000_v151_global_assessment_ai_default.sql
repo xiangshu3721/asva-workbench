@@ -178,13 +178,13 @@ BEGIN
   IF v_base ? 'binding' AND jsonb_typeof(v_base->'binding') = 'object' THEN
     v_item := v_base->'binding';
     SELECT e.event_type INTO v_latest_event FROM public.asva_assessment_events e WHERE e.binding_id = v_item->>'id' AND e.event_type IN ('CONSENT_GRANTED', 'CONSENT_REVOKED') ORDER BY e.created_at DESC, e.id DESC LIMIT 1;
-    v_report_revoked := v_latest_event = 'CONSENT_REVOKED' AND COALESCE((v_item->>'customerConsent')::boolean, false) = false;
+    v_report_revoked := (v_latest_event = 'CONSENT_REVOKED' AND COALESCE((v_item->>'customerConsent')::boolean, false) = false) OR COALESCE(v_consent->>'status', '') = 'REVOKED';
     v_base := jsonb_set(v_base, '{binding}', v_item || jsonb_build_object('customerAiConsent', v_consent, 'reportConsentRevoked', v_report_revoked), true);
   END IF;
   IF v_base ? 'bindings' AND jsonb_typeof(v_base->'bindings') = 'array' THEN
     FOR v_item IN SELECT value FROM jsonb_array_elements(v_base->'bindings') LOOP
       SELECT e.event_type INTO v_latest_event FROM public.asva_assessment_events e WHERE e.binding_id = v_item->>'id' AND e.event_type IN ('CONSENT_GRANTED', 'CONSENT_REVOKED') ORDER BY e.created_at DESC, e.id DESC LIMIT 1;
-      v_report_revoked := v_latest_event = 'CONSENT_REVOKED' AND COALESCE((v_item->>'customerConsent')::boolean, false) = false;
+      v_report_revoked := (v_latest_event = 'CONSENT_REVOKED' AND COALESCE((v_item->>'customerConsent')::boolean, false) = false) OR COALESCE(v_consent->>'status', '') = 'REVOKED';
       v_bindings := v_bindings || jsonb_build_array(v_item || jsonb_build_object('customerAiConsent', v_consent, 'reportConsentRevoked', v_report_revoked));
     END LOOP;
     v_base := jsonb_set(v_base, '{bindings}', v_bindings, true);
