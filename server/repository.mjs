@@ -109,7 +109,7 @@ const createUnderstandingDiagnostic = () => ({
   quality_gate: 'NOT_RUN',
   quality_rejection_reasons: [],
   persistence_result: 'NOT_STARTED',
-  timings_ms: { queue_wait: null, assessment_read: null, source_read: null, processing_write: null, model: null, terminal_write: null, total: null },
+  timings_ms: { queue_wait: null, source_read: null, processing_write: null, model: null, terminal_write: null, total: null },
 })
 const canonicalMutationValue = (value) => {
   if (Array.isArray(value)) return value.map(canonicalMutationValue)
@@ -2049,7 +2049,6 @@ export class FeishuRepository {
     // Null means a stage never ran, not that it took zero milliseconds.
     const stages = {
       queue_wait_ms: Number.isFinite(queuedAt) ? Math.max(0, startedAt - queuedAt) : null,
-      assessment_read_ms: null,
       feishu_read_ms: null,
       processing_write_ms: null,
       deepseek_ms: null,
@@ -2063,11 +2062,7 @@ export class FeishuRepository {
     const generationDeadline = deadline - CUSTOMER_UNDERSTANDING_FINAL_WRITE_RESERVE_MS
     this.invalidateDatabaseCache()
     // V1.2 final: Start assessment load in parallel with Feishu load (separate DB).
-    const assessmentReadStartedAt = Date.now()
-    const assessmentPromise = this.loadAssessmentSummariesSafe(customerId).finally(() => {
-      stages.assessment_read_ms = Date.now() - assessmentReadStartedAt
-      diagnostic.timings_ms.assessment_read = stages.assessment_read_ms
-    })
+    const assessmentPromise = this.loadAssessmentSummariesSafe(customerId)
     const sourceReadStartedAt = Date.now()
     let database
     try {
