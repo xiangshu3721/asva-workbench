@@ -71,7 +71,7 @@ SELECT
   p.policy_key,
   p.purpose,
   'GLOBAL_POLICY_ACTIVATED',
-  p.declared_by,
+  'SYSTEM_MIGRATION',
   jsonb_build_object(
     'scope', 'ALL_CUSTOMERS_ALL_ACTIVE_ASSESSMENTS',
     'policyVersion', p.policy_version,
