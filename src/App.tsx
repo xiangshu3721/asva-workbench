@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { createGuardedLocalApi, createLocalApi } from './api'
 import type { Appointment, AppointmentWorkflowStatus, Customer, CustomerGrade, CustomerDraftPreview, CustomerSalesUnderstandingV1, CustomerUnderstandingV1, Database, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountResult, ProfileDraft, ProfileMaterialization, ProfileUpdate, ProfileValue, Product, Staff, UnderstandingInsight } from './domain'
 import { createLocalRepository } from './repositories'
-import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type CustomerAssessmentConsent, type OperationsOverview, type OperationsRange } from './clientApi'
+import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type OperationsOverview, type OperationsRange } from './clientApi'
 import { assembleCustomerContext, type AiBrief, type AiCoreSummary } from './customer-ai'
 import { createRuleOneLineUnderstanding, mergeOneLineCustomer, selectOneLineUnderstanding } from './one-line-understanding'
 import { displayProfileValue, PROFILE_SECTIONS, profileSourceLabel, profileUpdateLabel } from './profile'
@@ -1543,7 +1543,6 @@ function SectionHeading({ title, meta, icon, action }: { title: string; meta?: s
 // All data comes from stored preview — no external fetches.
 function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: { customer: Customer; api: WorkbenchApi; actorId: string; isAdmin: boolean; refreshCustomer?: () => void }) {
   const [assessments, setAssessments] = useState<AssessmentBinding[]>([])
-  const [customerConsent, setCustomerConsent] = useState<CustomerAssessmentConsent | null>(null)
   const [loading, setLoading] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [assessmentExpanded, setAssessmentExpanded] = useState(true)
@@ -1571,7 +1570,6 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
         return tb - ta
       })
       setAssessments(sorted)
-      setCustomerConsent(result.customerConsent || null)
     } catch (err: any) {
       console.error('Failed to load assessments:', err)
       setError('加载测评记录失败')
@@ -1579,31 +1577,6 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
       setLoading(false)
     }
   }, [api, actorId, customer.id])
-
-  const handleCustomerConsent = async () => {
-    const active = customerConsent?.status === 'ACTIVE'
-    if (active) {
-      const reason = prompt('请记录客户撤销“测评用于客户理解及咨询服务”的原因：')
-      if (!reason?.trim()) return
-      try {
-        await api.updateCustomerAssessmentConsent(actorId, customer.id, { action: 'revoke', reason: reason.trim() })
-        await loadAssessments()
-      } catch (err: any) {
-        alert(err?.message || '撤销授权失败')
-      }
-      return
-    }
-    const confirmed = confirm('请先确认客户已明确同意：\n\n已导入及未来导入的有效心理测评，可以用于客户综合理解和咨询服务。\n\n此授权不用于销售画像、购买意愿、支付能力或营销推断；单份报告明确撤销时仍不会使用。')
-    if (!confirmed) return
-    const consentRecord = prompt('请记录客户明确授权的方式或原话（必填）：')
-    if (!consentRecord?.trim()) return
-    try {
-      await api.updateCustomerAssessmentConsent(actorId, customer.id, { consentRecord: consentRecord.trim() })
-      await loadAssessments()
-    } catch (err: any) {
-      alert(err?.message || '授权失败')
-    }
-  }
 
   useEffect(() => {
     if (!loadedRef.current) {
@@ -1821,12 +1794,8 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
     } />
 
     {assessmentExpanded && <>
-    {assessments.length > 0 && <div className="assessment-consent-bar">
-      <div><strong>客户理解授权</strong><small>{customerConsent?.status === 'ACTIVE' ? '已授权：用于客户理解及咨询服务，不用于销售判断。' : customerConsent?.status === 'REVOKED' ? '客户级授权已撤销，当前测评不会进入咨询 AI。' : '未取得客户级授权；已有明确的单份授权仍按原记录生效。'}</small></div>
-      <button className="secondary-button small" type="button" onClick={() => void handleCustomerConsent()}>{customerConsent?.status === 'ACTIVE' ? '撤销授权' : customerConsent?.status === 'REVOKED' ? '重新授权' : '一次性授权'}</button>
-    </div>}
     {importOpen && <div className="assessment-import-form">
-      <p className="assessment-import-hint">粘贴受支持测评的完整 H5 分享链接，系统将读取报告并预览，确认后绑定到当前客户。</p>
+      <p className="assessment-import-hint">粘贴受支持测评的完整 H5 分享链接，系统将读取报告并预览，确认后按客户资料录入流程绑定。仅客户已获准用于客户理解及咨询服务的有效测评会进入咨询 AI；已解绑、撤销或失效的测评不会使用，也不用于销售判断。</p>
       <p className="assessment-import-target">目标客户：<strong>{customer.name}</strong></p>
       <div className="assessment-import-input-row">
         <input type="url" className="assessment-share-url-input" placeholder="粘贴测评原始 H5 分享链接" value={shareUrl} onChange={(e) => setShareUrl(e.target.value)} disabled={previewLoading} onKeyDown={(e) => e.key === 'Enter' && handlePreview()} />
