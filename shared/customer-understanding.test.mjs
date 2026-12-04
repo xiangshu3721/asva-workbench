@@ -55,6 +55,26 @@ describe('CustomerUnderstandingV1 contract', () => {
     expect(context.assessment_evidence_refs[0]).toMatchObject({ evidence_id: 'ASM-123456', evidence_type: 'ASSESSMENT_SELF_REPORT', source_id: 'assessment:ecr' })
     expect(context.evidence_refs.map((item) => item.evidence_id)).toContain('ASM-123456')
     expect(context.input_fingerprint).not.toBe(buildCustomerUnderstandingContext({ customer, assessmentSummaries: [assessment], assessmentAuthorization: { ...active, status: 'REVOKED' } }).input_fingerprint)
+
+    const globalPolicy = {
+      purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+      status: 'ACTIVE',
+      policyScope: 'ALL_CUSTOMERS',
+      policyVersion: 'assessment-ai-global-default-v1',
+      effectiveAt: '2026-12-04T12:00:00Z',
+    }
+    const globalContext = buildCustomerUnderstandingContext({
+      customer,
+      assessmentSummaries: [{ ...assessment, authorization_basis: 'GLOBAL_POLICY' }],
+      assessmentAuthorization: globalPolicy,
+      assessmentTotalCount: 9,
+    })
+    expect(globalContext.assessment_authorization).toMatchObject({
+      source: 'GLOBAL_POLICY',
+      policy_scope: 'ALL_CUSTOMERS',
+      policy_version: 'assessment-ai-global-default-v1',
+    })
+    expect(globalContext.input_fingerprint).not.toBe(context.input_fingerprint)
   })
 
   it('keeps v4 understanding fingerprints stable while snapshot-only records change', () => {
