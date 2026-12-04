@@ -1,10 +1,10 @@
-name: Apply ASVA Global Assessment AI Policy (manual)
+name: Deploy ASVA R051.3 and Apply Global Assessment Policy (manual)
 
 on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: Type APPLY_ASVA_ASSESSMENT_POLICY to activate the workspace-wide consultation policy.
+        description: Type DEPLOY_ASVA_API_AND_APPLY_ASSESSMENT_POLICY to deploy R051.3 and activate the workspace-wide consultation policy.
         required: true
         type: string
         default: ''
@@ -38,14 +38,20 @@ jobs:
       - name: Install pinned CloudBase CLI
         run: npm install --global @cloudbase/cli@3.8.1
 
-      - name: Require explicit migration confirmation
-        run: test "${{ inputs.confirm }}" = "APPLY_ASVA_ASSESSMENT_POLICY"
+      - name: Require explicit release and policy confirmation
+        run: test "${{ inputs.confirm }}" = "DEPLOY_ASVA_API_AND_APPLY_ASSESSMENT_POLICY"
 
       - name: Log in to the fixed CloudBase environment
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
 
       - name: Verify production API and rollback baseline
         run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
+
+      - name: Build R051.3 API bundle
+        run: npm run build:meta && npm run build:cloudbase
+
+      - name: Deploy asva-api code only and verify health
+        run: node scripts/cloudbase-api-release.mjs deploy --backup-dir "$RUNNER_TEMP/asva-api-baseline" --candidate-dir cloudbase/functions/asva-api --env-id "$TCB_ENV_ID"
 
       - name: Require the exact R051.3 API build before changing policy
         env:
@@ -93,7 +99,8 @@ jobs:
         if: always()
         run: |
           {
-            echo '## ASVA global assessment AI policy'
+            echo '## ASVA R051.3 API release and global assessment AI policy'
+            echo '- API: asva-api only, R051.3'
             echo '- Scope: all customers and all supported active assessments'
             echo '- Purpose: customer understanding and consultation only'
             echo '- Customer-level and report-level revocations: preserved'
