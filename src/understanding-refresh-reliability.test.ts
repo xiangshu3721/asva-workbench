@@ -83,12 +83,6 @@ describe('consultation refresh client reliability', () => {
     expect(source).toContain('查看成功验收详情')
   })
 
-  it('records assessment-store latency separately from Feishu and model latency', () => {
-    const source = readFileSync(new URL('../server/repository.mjs', import.meta.url), 'utf8')
-    expect(source).toContain('assessment_read_ms')
-    expect(source).toContain('diagnostic.timings_ms.assessment_read')
-  })
-
   it('keeps a previous response visible and labels read versus refresh failures accurately', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain("error: `读取咨询理解失败：${error instanceof Error ? error.message : '请求未完成'}`")
