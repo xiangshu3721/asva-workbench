@@ -89,7 +89,7 @@ export interface CustomerUnderstandingMeta {
     quality_gate: 'NOT_RUN' | 'PASSED' | 'REJECTED'
     quality_rejection_reasons: string[]
     persistence_result: 'NOT_STARTED' | 'CONFIRMED'
-    timings_ms: { queue_wait: number | null; source_read: number | null; processing_write: number | null; model: number | null; terminal_write: number | null; total: number | null }
+    timings_ms: { queue_wait: number | null; assessment_read: number | null; source_read: number | null; processing_write: number | null; model: number | null; terminal_write: number | null; total: number | null }
   }
 }
 
