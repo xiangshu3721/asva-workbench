@@ -65,7 +65,7 @@ describe('assessment-understanding', () => {
       expect(extractAssessmentSummary(makeBinding({ localRevoked: true }))).toBeNull()
     })
 
-    it('requires explicit customer AI consent and a valid result instead of placeholders', () => {
+    it('requires valid authorization and a valid result instead of placeholders', () => {
       expect(extractAssessmentSummary(makeBinding({ customerConsent: false }))).toBeNull()
       const invalidPreview = {
         ...makeBinding().preview,
@@ -82,6 +82,23 @@ describe('assessment-understanding', () => {
       expect(extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent })).toMatchObject({ authorization_basis: 'CUSTOMER_CONSENT' })
       expect(extractAssessmentSummary(makeBinding({ customerConsent: false, reportConsentRevoked: true }), { customerConsent })).toBeNull()
       expect(extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent: { purpose: 'OTHER', status: 'ACTIVE' } })).toBeNull()
+    })
+
+    it('includes historical default-false bindings under the global consultation policy', () => {
+      const globalPolicy = {
+        purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+        status: 'ACTIVE',
+        policyScope: 'ALL_CUSTOMERS',
+        policyVersion: 'assessment-ai-global-default-v1',
+      }
+      const summary = extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent: globalPolicy })
+      expect(summary).toMatchObject({ authorization_basis: 'GLOBAL_POLICY' })
+    })
+
+    it('customer-level revocation overrides report-level grants and the global default', () => {
+      const revoked = { purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', status: 'REVOKED' }
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: true }), { customerConsent: revoked })).toBeNull()
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent: revoked })).toBeNull()
     })
 
     it('keeps complete numeric dimensions and excludes raw answer or secret fields', () => {
@@ -102,13 +119,20 @@ describe('assessment-understanding', () => {
       expect(JSON.stringify(summary)).not.toContain('do-not-send')
     })
 
-    it('accepts valid consented summaries for all 18 registered assessment types', () => {
+    it('accepts all 18 registered assessment types under the global default policy', () => {
+      const globalPolicy = {
+        purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+        status: 'ACTIVE',
+        policyScope: 'ALL_CUSTOMERS',
+        policyVersion: 'assessment-ai-global-default-v1',
+      }
       const summaries = ASSESSMENT_IDS.map((assessmentId, index) => extractAssessmentSummary(makeBinding({
         bindingId: `ABD-${index}`,
         assessmentId,
+        customerConsent: false,
         assessmentName: assessmentId,
         preview: { ...makeBinding().preview, assessmentId, assessmentName: assessmentId, displayPayload: { items: [{ name: '合成指标', score: 1, maxScore: 5 }] } },
-      })))
+      }), { customerConsent: globalPolicy }))
       expect(summaries).toHaveLength(18)
       expect(summaries.every(Boolean)).toBe(true)
     })
