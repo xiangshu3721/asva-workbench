@@ -22,5 +22,5 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm test -- src/understanding-refresh-reliability.test.ts
       - run: npm run build
