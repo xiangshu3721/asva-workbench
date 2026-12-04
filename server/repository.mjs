@@ -13,7 +13,7 @@ import { documentFileRef, extractDocument, parseDocumentFileRef } from './docume
 import { CHANGE_TYPES, CONFLICT_RESOLUTIONS, CONFLICT_STATUSES, CONFLICT_TYPES, EVIDENCE_REVIEW_STATUSES, EVIDENCE_TYPES, PROPOSAL_ACTIONS, SEMANTIC_KINDS, SOURCE_STATUSES, SOURCE_TYPES, classifyEvidenceChange, conflictId, contentHash, dedupeEvidence, evidenceEquivalent, evidenceLogicalKey, normalizeEvidenceCandidate, normalizeText, proposalId, stableId, chunkText, sourcePerspectiveFromRole } from '../shared/evidence-contract.mjs'
 import { isSnapshotEvidence, materializeCustomerProfile, shouldAutoConfirmEvidence, summaryInputFingerprint } from '../shared/profile-materialization.mjs'
 import { buildCustomerUnderstandingContext, createLocalCustomerUnderstanding, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_UNDERSTANDING_VERSION, qualityCheckCustomerUnderstanding, understandingInputFingerprint, understandingBaseFingerprint } from '../shared/customer-understanding.mjs'
-import { extractAllAssessmentSummaries, assessmentResultFingerprint } from '../shared/assessment-understanding.mjs'
+import { extractAllAssessmentSummaries, assessmentResultFingerprint, CUSTOMER_ASSESSMENT_CONSENT_PURPOSE } from '../shared/assessment-understanding.mjs'
 import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION } from '../shared/assessment-registry.mjs'
 import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
 import { getAssessmentAdapter } from './assessment-adapters.mjs'
@@ -28,7 +28,7 @@ import { processingErrorMessage } from '../shared/source-processing-state.mjs'
 import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
-import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
+import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
 const statusMap = { 待分配: 'WAIT_ASSIGN', 已分配: 'WAIT_FOLLOW_UP', 已联系: 'WAIT_FOLLOW_UP', 待联系: 'WAIT_FOLLOW_UP', 待跟进: 'WAIT_FOLLOW_UP', 已接待: 'WAIT_FEEDBACK', 已完成: 'COMPLETED', FOLLOWING: 'WAIT_FOLLOW_UP' }
@@ -1124,7 +1124,9 @@ function customerUnderstandingResponse({ customerId, customerRecord, context, st
   const effectiveBaseFingerprint = assessmentUnavailable ? (storedMeta.baseInputFingerprint || baseFingerprint) : baseFingerprint
   const matchesCurrentRulesAndData = storedMeta.inputFingerprint === effectiveFingerprint && storedMeta.promptVersion === CUSTOMER_UNDERSTANDING_PROMPT_VERSION
   const fresh = storedMeta.status === 'FRESH' && matchesCurrentRulesAndData
-  const status = fresh ? 'FRESH' : activeUnderstandingProcessing(storedMeta) ? 'PROCESSING' : storedMeta.status === 'FAILED' && matchesCurrentRulesAndData ? 'FAILED' : 'STALE'
+  const status = assessmentUnavailable && ['FRESH', 'PROCESSING', 'FAILED', 'STALE'].includes(storedMeta.status)
+    ? storedMeta.status
+    : fresh ? 'FRESH' : activeUnderstandingProcessing(storedMeta) ? 'PROCESSING' : storedMeta.status === 'FAILED' && matchesCurrentRulesAndData ? 'FAILED' : 'STALE'
   const resolvedUnderstanding = understanding || createLocalCustomerUnderstanding(context)
   const source = storedMeta.provider || (customerRecord.understanding ? 'DEEPSEEK' : 'STRUCTURED_FALLBACK')
   return {
@@ -1148,10 +1150,14 @@ function customerUnderstandingResponse({ customerId, customerRecord, context, st
       profileVersion: customerRecord.profileVersion || 0,
       promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION,
       assessmentUnavailable: assessmentUnavailable || undefined,
+      assessmentCount: Number(context.assessment_count || 0),
+      assessmentTotalCount: Number(context.assessment_total_count || 0),
+      assessmentFingerprint: context.assessment_fingerprint || '',
+      assessmentAuthorization: context.assessment_authorization || null,
     },
     evidence_refs: context.evidence_refs,
     consultation_topics: context.consultation_topics,
-    context_summary: { coverage_gaps: context.coverage_gaps, evidence_count: context.evidence_refs.length, density: context.context_density, has_meaningful_input: Boolean(context.recorded_context?.notes || context.recorded_context?.current_need || context.recorded_context?.current_goal || context.recorded_context?.help_expectation || context.current_issue_candidates?.provisional?.length || context.current_issue_candidates?.evidence?.length || context.evidence_refs?.length || Object.entries(context.current_snapshot || {}).some(([key, value]) => !['grade', 'paid', 'source'].includes(key) && Boolean(value))) },
+    context_summary: { coverage_gaps: context.coverage_gaps, evidence_count: context.evidence_refs.length, density: context.context_density, assessment_count: Number(context.assessment_count || 0), assessment_total_count: Number(context.assessment_total_count || 0), assessment_evidence_count: Array.isArray(context.assessment_evidence_refs) ? context.assessment_evidence_refs.length : 0, assessment_authorization: context.assessment_authorization || null, has_meaningful_input: Boolean(context.recorded_context?.notes || context.recorded_context?.current_need || context.recorded_context?.current_goal || context.recorded_context?.help_expectation || context.current_issue_candidates?.provisional?.length || context.current_issue_candidates?.evidence?.length || context.evidence_refs?.length || Object.entries(context.current_snapshot || {}).some(([key, value]) => !['grade', 'paid', 'source'].includes(key) && Boolean(value))) },
   }
 }
 
@@ -1971,11 +1977,15 @@ export class FeishuRepository {
       const timeoutPromise = new Promise((_, reject) => {
         setTimeout(() => reject(Object.assign(new Error('Assessment read timeout'), { code: 'ASSESSMENT_READ_TIMEOUT' })), timeoutMs)
       })
-      const bindings = await Promise.race([
-        this.assessmentStore.getCustomerAssessments(customerId),
+      const assessmentContext = await Promise.race([
+        this.assessmentStore.getCustomerAssessmentContext
+          ? this.assessmentStore.getCustomerAssessmentContext(customerId)
+          : this.assessmentStore.getCustomerAssessments(customerId).then((bindings) => ({ bindings, customerConsent: null })),
         timeoutPromise,
       ])
-      const repairedBindings = await Promise.all((bindings || []).map(async (binding) => {
+      const bindings = assessmentContext?.bindings || []
+      const customerConsent = assessmentContext?.customerConsent || null
+      const repairedBindings = await Promise.all(bindings.map(async (binding) => {
         const preview = repairAssessmentPreview(binding, getAssessmentAdapter)
         if (binding?.snapshot && typeof binding.snapshot === 'object' && binding.preview?.displayPayloadVersion !== ASSESSMENT_DISPLAY_PAYLOAD_VERSION) {
           const cacheValue = preview || { assessmentId: binding.assessmentId || binding.snapshot.assessmentId || '', displayPayloadVersion: ASSESSMENT_DISPLAY_PAYLOAD_VERSION, resultState: 'INVALID_SNAPSHOT' }
@@ -1983,8 +1993,8 @@ export class FeishuRepository {
         }
         return { ...binding, preview }
       }))
-      const summaries = extractAllAssessmentSummaries(repairedBindings)
-      return { status: 'OK', summaries, errorCode: '' }
+      const summaries = extractAllAssessmentSummaries(repairedBindings, { customerConsent })
+      return { status: 'OK', summaries, customerConsent, bindingCount: bindings.length, errorCode: '' }
     } catch (error) {
       const errorCode = error?.code || 'ASSESSMENT_READ_FAILED'
       console.info('[ASVA_ASSESSMENT_READ]', JSON.stringify({ customerId, result: 'FAILED', error_code: errorCode }))
@@ -2012,7 +2022,7 @@ export class FeishuRepository {
       // Return stored understanding as-is; status remains whatever it was
       return customerUnderstandingResponse({ customerId, customerRecord, context: buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts }), storedMeta, assessmentUnavailable: true })
     }
-    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts, assessmentSummaries: assessmentResult.summaries })
+    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts, assessmentSummaries: assessmentResult.summaries, assessmentAuthorization: assessmentResult.customerConsent, assessmentTotalCount: assessmentResult.bindingCount })
     return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: customerRecord.understandingMeta || {} })
   }
 
@@ -2078,8 +2088,8 @@ export class FeishuRepository {
       const fallbackContext = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts })
       return customerUnderstandingResponse({ customerId, customerRecord, context: fallbackContext, storedMeta, assessmentUnavailable: true })
     }
-    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts, assessmentSummaries: assessmentResult.summaries })
-    const inputFingerprint = context.input_fingerprint || understandingInputFingerprint({ customer: customerRecord, evidenceItems, conflicts, assessmentSummaries: assessmentResult.summaries })
+    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts, assessmentSummaries: assessmentResult.summaries, assessmentAuthorization: assessmentResult.customerConsent, assessmentTotalCount: assessmentResult.bindingCount })
+    const inputFingerprint = context.input_fingerprint || understandingInputFingerprint({ customer: customerRecord, evidenceItems, conflicts, assessmentSummaries: assessmentResult.summaries, assessmentAuthorization: assessmentResult.customerConsent })
     const baseInputFingerprint = context.base_input_fingerprint || understandingBaseFingerprint({ customer: customerRecord, evidenceItems, conflicts })
     const currentMeta = customerRecord.understandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) { stages.result = 'REUSED_PROCESSING'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
@@ -2268,14 +2278,33 @@ export class FeishuRepository {
     const processingAge = currentMeta.updatedAt ? Date.now() - new Date(currentMeta.updatedAt).getTime() : Number.POSITIVE_INFINITY
     if (!force && currentMeta.status === 'PROCESSING' && processingAge >= 0 && processingAge < 5 * 60 * 1000) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
+    const reservationResult = await this.aiBudgetGuard.reserve({
+      operationId,
+      sourceId: `customer:${customerId}:sales`,
+      sourceVersion: inputFingerprint,
+      actorId,
+      dailyLimit: config.features.onDemandAiDailyLimit,
+      maxConcurrent: config.features.onDemandAiMaxConcurrent,
+    })
+    if (reservationResult?.duplicate) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const reservation = reservationResult?.reservation
+    if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
+    await this.aiBudgetGuard.markAttempted(reservation)
     const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), payload: customerRecord.salesUnderstanding || null }
     const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status)
-    await writeMeta(processingMeta)
+    await writeMeta(processingMeta).catch(async (error) => {
+      await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
+      throw error
+    })
     const startedAt = Date.now()
+    let refreshError = null
+    let modelUsage = { inputTokens: 0, outputTokens: 0 }
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
+      const callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
-      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
+      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
       const freshMeta = { ...processingMeta, status: 'FRESH', generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
@@ -2283,9 +2312,16 @@ export class FeishuRepository {
       this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING', customerId, actorId)
       return this.getCustomerSalesUnderstanding(actorId, customerId)
     } catch (error) {
+      refreshError = error
       const failedMeta = { ...processingMeta, status: 'FAILED', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
       await writeMeta(failedMeta).catch(() => {})
       throw error
+    } finally {
+      modelUsage = consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }
+      await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: true, inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
+        this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
+        if (!refreshError) throw completionError
+      })
     }
   }
 

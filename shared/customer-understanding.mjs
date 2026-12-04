@@ -2,8 +2,8 @@ import { materializeCustomerProfile, summaryInputFingerprint } from './profile-m
 import { buildConsultationInputSnapshot } from './consultation-input-snapshot.mjs'
 import { buildConsultationTopics } from './consultation-topics.mjs'
 
-export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1'
-export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v5-assessment-integration'
+export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.5'
+export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.5-multisource-assessment'
 export const CONTEXT_DENSITY_POLICY_VERSION = 'DENSITY_V1'
 export const UNDERSTANDING_STATUSES = new Set(['FRESH', 'STALE', 'PROCESSING', 'FAILED'])
 export const UNDERSTANDING_CONFIDENCE = new Set(['LOW', 'MEDIUM', 'HIGH'])
@@ -181,13 +181,17 @@ export function understandingBaseFingerprint({ customer = {}, evidenceItems = []
   return hashText(JSON.stringify({ base: summaryInputFingerprint({ customer, evidenceItems }), profileVersion: customer.profileVersion || 0, recordedContext, confirmed, openConflicts }))
 }
 
-export function understandingInputFingerprint({ customer = {}, evidenceItems = [], conflicts = [], assessmentSummaries = [] } = {}) {
+export function understandingInputFingerprint({ customer = {}, evidenceItems = [], conflicts = [], assessmentSummaries = [], assessmentAuthorization = null } = {}) {
   const baseFp = understandingBaseFingerprint({ customer, evidenceItems, conflicts })
   // V1.2: Include assessment summaries in fingerprint so changes invalidate cache
   const assessmentFp = Array.isArray(assessmentSummaries)
-    ? assessmentSummaries.map((s) => ({ id: s.assessment_id || '', hash: s.content_hash || '', ver: s.assessment_version || '', at: s.completed_at || '' })).sort((a, b) => a.id.localeCompare(b.id))
+    ? assessmentSummaries.map((s) => ({ id: s.assessment_id || '', hash: s.content_hash || '', ver: s.assessment_version || '', at: s.completed_at || '', ref: s.assessment_evidence_ref || '', basis: s.authorization_basis || '' })).sort((a, b) => a.id.localeCompare(b.id))
     : []
-  return hashText(JSON.stringify({ base: baseFp, assessments: assessmentFp }))
+  const fingerprintPayload = { base: baseFp, assessments: assessmentFp }
+  if (assessmentAuthorization && typeof assessmentAuthorization === 'object') {
+    fingerprintPayload.assessmentAuthorization = { purpose: assessmentAuthorization.purpose || '', status: assessmentAuthorization.status || '', grantedAt: assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at || '' }
+  }
+  return hashText(JSON.stringify(fingerprintPayload))
 }
 
 /**
@@ -204,6 +208,10 @@ function buildAssessmentSectionForContext(summaries) {
     summaries: summaries.map((s) => ({
       assessment_id: safeText(s.assessment_id, 40),
       assessment_name: safeText(s.assessment_name, 60),
+      assessment_version: safeText(s.assessment_version, 80),
+      snapshot_version: safeText(s.snapshot_version, 80),
+      assessment_evidence_ref: safeText(s.assessment_evidence_ref, 40),
+      authorization_basis: safeText(s.authorization_basis, 40),
       completed_at: safeText(s.completed_at, 40),
       headline: safeText(s.headline, 200),
       summary: safeText(s.summary, 400),
@@ -214,11 +222,29 @@ function buildAssessmentSectionForContext(summaries) {
             labels: Array.isArray(m.labels) ? m.labels.map((l) => safeText(l, 80)).filter(Boolean).slice(0, 5) : [],
           })).slice(0, 4)
         : [],
+      structured_result: s.structured_result && typeof s.structured_result === 'object' ? s.structured_result : {},
     })),
   }
 }
 
-export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems = [], sourceRecords = [], sessions = [], conflicts = [], assessmentSummaries = [], now = new Date().toISOString() } = {}) {
+function assessmentEvidenceRefs(summaries) {
+  return (Array.isArray(summaries) ? summaries : []).map((summary) => ({
+    evidence_id: safeText(summary.assessment_evidence_ref, 40),
+    source_id: `assessment:${safeText(summary.assessment_id, 40)}`,
+    source_title: safeText(summary.assessment_name || '心理测评', 80),
+    display_text: '已获准用于咨询理解的测评自评结构化结果',
+    excerpt: safeText(summary.headline || summary.summary || '测评自评结果，待结合客户现实经历确认。', 220),
+    occurred_at: summary.completed_at || null,
+    evidence_type: 'ASSESSMENT_SELF_REPORT',
+    source_perspective: 'CUSTOMER_FIRST_PARTY',
+    content_source: 'ASSESSMENT_SNAPSHOT',
+    information_nature: 'SELF_REPORTED',
+    verification_status: 'AUTHORIZED_FOR_CONSULTATION',
+    provenance_status: 'EXPLICIT',
+  })).filter((item) => item.evidence_id)
+}
+
+export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems = [], sourceRecords = [], sessions = [], conflicts = [], assessmentSummaries = [], assessmentAuthorization = null, assessmentTotalCount = null, now = new Date().toISOString() } = {}) {
   const consultationInputSnapshot = buildConsultationInputSnapshot({ customer, evidenceItems, sourceRecords, sessions, conflicts, now })
   const confirmed = evidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' && item.evidenceType !== 'HYPOTHESIS')
   const hypotheses = evidenceItems.filter((item) => item.evidenceType === 'HYPOTHESIS' || item.reviewStatus !== 'CONFIRMED')
@@ -236,6 +262,7 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
   const resources = sortedEvidence(confirmed.filter((item) => item.semanticKind === 'RESOURCE' || ['strengths', 'current_resources', 'support_system'].includes(item.fieldKey)), { current: true }).slice(0, 8)
   const density = classifyUnderstandingContextDensity({ profileCoverage: renderer.coverage.percentage, confirmedEvidenceCount: confirmed.length, sourceCount: sourceRecords.filter((item) => item.customerId === customer.id).length, knownDomainCount: renderer.coverage.domains.filter((item) => item.status === 'KNOWN').length, lifeEventCount: events.length })
   const evidenceRefs = [...currentIssueEvidence, ...provisionalTopicEvidence, ...currentEvidence, ...events, ...needs, ...selfMeanings, ...observations, ...resources, ...hypotheses.slice(0, 5)].filter((item, index, list) => list.findIndex((candidate) => candidate.id === item.id) === index).map((item) => evidenceRef(item, sourceRecords))
+  const assessmentRefs = assessmentEvidenceRefs(assessmentSummaries)
   const openConflictRefs = conflicts.filter((item) => item.status === 'OPEN').slice(0, 8).map((item) => ({ field_key: item.fieldKey, current_value: valueText(item.currentValue), proposed_value: valueText(item.newValue), evidence_ids: unique([item.currentEvidenceId, item.newEvidenceId]).filter((id) => knownIds.has(id)) }))
   const recordedContext = {
     notes: safeText(customer.notes, 1200),
@@ -271,7 +298,7 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     resources: resources.map((item) => ({ text: safeText(item.displayText), evidence_ids: [item.id] })),
     open_conflicts: openConflictRefs,
     coverage_gaps: renderer.coverage.domains.filter((item) => item.status !== 'KNOWN').map((item) => item.name),
-    evidence_refs: evidenceRefs,
+    evidence_refs: [...evidenceRefs, ...assessmentRefs],
     recorded_context: recordedContext,
     source_summaries: consultationInputSnapshot.sources.slice(0, 8).map((item) => ({ source_id: item.source_id, title: item.title, source_type: item.source_type, occurred_at: item.occurred_at })),
     communication_records: consultationInputSnapshot.historical.communications,
@@ -280,7 +307,19 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     working_hypotheses: hypotheses.filter((item) => item.evidenceType === 'HYPOTHESIS').slice(0, 5).map((item) => ({ text: safeText(item.displayText), evidence_ids: [item.id] })),
     context_density: density,
     assessment_summaries: buildAssessmentSectionForContext(assessmentSummaries),
-    input_fingerprint: understandingInputFingerprint({ customer, evidenceItems, conflicts, assessmentSummaries }),
+    assessment_evidence_refs: assessmentRefs,
+    assessment_count: assessmentSummaries.length,
+    assessment_total_count: Number.isFinite(Number(assessmentTotalCount)) ? Number(assessmentTotalCount) : assessmentSummaries.length,
+    assessment_fingerprint: assessmentSummaries.length > 0
+      ? hashText(JSON.stringify(assessmentSummaries.map((item) => ({ id: item.assessment_id, hash: item.content_hash, version: item.assessment_version, completed_at: item.completed_at })).sort((a, b) => a.id.localeCompare(b.id))))
+      : '',
+    assessment_authorization: assessmentAuthorization && typeof assessmentAuthorization === 'object' ? {
+      purpose: safeText(assessmentAuthorization.purpose, 80),
+      status: safeText(assessmentAuthorization.status, 40),
+      granted_at: safeText(assessmentAuthorization.grantedAt || assessmentAuthorization.granted_at, 40),
+      source: 'CUSTOMER_EXPLICIT',
+    } : null,
+    input_fingerprint: understandingInputFingerprint({ customer, evidenceItems, conflicts, assessmentSummaries, assessmentAuthorization }),
     base_input_fingerprint: understandingBaseFingerprint({ customer, evidenceItems, conflicts }),
   }
 }

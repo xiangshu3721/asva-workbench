@@ -46,6 +46,17 @@ describe('CustomerUnderstandingV1 contract', () => {
     expect(understandingInputFingerprint({ customer, evidenceItems: [fact()] })).not.toBe(understandingInputFingerprint({ customer, evidenceItems: [fact({ id: 'EVD-2' })] }))
   })
 
+  it('keeps assessment sources traceable and changes fingerprint when authorization changes', () => {
+    const assessment = { assessment_id: 'ecr', assessment_name: 'ECR 成人依恋', assessment_evidence_ref: 'ASM-123456', authorization_basis: 'CUSTOMER_CONSENT', content_hash: 'hash-1', assessment_version: 'ecr-v1', completed_at: '2026-12-01' }
+    const active = { purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', status: 'ACTIVE', grantedAt: '2026-12-04T00:00:00Z' }
+    const context = buildCustomerUnderstandingContext({ customer, assessmentSummaries: [assessment], assessmentAuthorization: active, assessmentTotalCount: 9 })
+    expect(context.assessment_count).toBe(1)
+    expect(context.assessment_total_count).toBe(9)
+    expect(context.assessment_evidence_refs[0]).toMatchObject({ evidence_id: 'ASM-123456', evidence_type: 'ASSESSMENT_SELF_REPORT', source_id: 'assessment:ecr' })
+    expect(context.evidence_refs.map((item) => item.evidence_id)).toContain('ASM-123456')
+    expect(context.input_fingerprint).not.toBe(buildCustomerUnderstandingContext({ customer, assessmentSummaries: [assessment], assessmentAuthorization: { ...active, status: 'REVOKED' } }).input_fingerprint)
+  })
+
   it('keeps v4 understanding fingerprints stable while snapshot-only records change', () => {
     const customers = [
       { id: 'CUS-LEGACY-A', profileVersion: 4, notes: '旧客户A：关注职业转型', need: '理清工作方向', goal: '完成转型计划', helpExpectation: '先确定下周行动', source: '转介绍', profileFields: { occupation: '设计师' }, supplementaryItems: [{ id: 'SUP-A', text: '已参加首次沟通', source: 'MANUAL', status: 'ACTIVE', verificationStatus: 'HUMAN_VERIFIED' }] },

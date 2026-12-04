@@ -114,15 +114,21 @@ export class PgTestAssessmentStore {
     return { bindingId, consentGranted: true }
   }
 
-  async revokeConsent(bindingId, actorId, reason) {
-    const result = await this.rpc('revoke_consent', { bindingId, actorId: actorId || '', reason: reason || '', now: new Date().toISOString() })
+  async grantCustomerConsent(customerId, actorId, consentRecord) {
+    const result = await this.rpc('grant_customer_consent', { customerId, actorId: actorId || '', purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', consentRecord: consentRecord || '', now: new Date().toISOString() })
     if (result.error) throw Object.assign(new Error(result.error.message), { code: result.error.code, status: result.error.status })
-    return { bindingId, consentRevoked: true }
+    return { customerId, consentGranted: true, purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION' }
   }
 
-  async getCustomerAssessments(customerId) {
+  async revokeCustomerConsent(customerId, actorId, reason) {
+    const result = await this.rpc('revoke_customer_consent', { customerId, actorId: actorId || '', purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', reason: reason || '', now: new Date().toISOString() })
+    if (result.error) throw Object.assign(new Error(result.error.message), { code: result.error.code, status: result.error.status })
+    return { customerId, consentRevoked: true, purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION' }
+  }
+
+  async getCustomerAssessmentContext(customerId) {
     const result = await this.rpc('get', { customerId })
-    return (result.bindings || []).map(b => ({
+    return { bindings: (result.bindings || []).map((b) => ({
       bindingId: b.id,
       provider: b.provider,
       reportId: b.reportId,
@@ -136,12 +142,24 @@ export class PgTestAssessmentStore {
       boundBy: b.boundBy,
       status: b.status,
       snapshotHash: b.snapshotHash,
+      snapshot: b.snapshot,
       preview: b.preview,
       nameMismatch: b.nameMismatch,
       customerConsent: b.customerConsent,
+      reportConsentRevoked: b.reportConsentRevoked,
       sourceRevoked: b.sourceRevoked,
       localRevoked: b.localRevoked,
-    }))
+    })), customerConsent: result.customerAiConsent || null }
+  }
+
+  async revokeConsent(bindingId, actorId, reason) {
+    const result = await this.rpc('revoke_consent', { bindingId, actorId: actorId || '', reason: reason || '', now: new Date().toISOString() })
+    if (result.error) throw Object.assign(new Error(result.error.message), { code: result.error.code, status: result.error.status })
+    return { bindingId, consentRevoked: true }
+  }
+
+  async getCustomerAssessments(customerId) {
+    return (await this.getCustomerAssessmentContext(customerId)).bindings
   }
 
   async getCustomerAssessmentHistory(customerId, assessmentId) {
@@ -166,6 +184,7 @@ export class PgTestAssessmentStore {
       shareUrl: '',
       nameMismatch: b.nameMismatch,
       customerConsent: b.customerConsent,
+      reportConsentRevoked: b.reportConsentRevoked,
       sourceRevoked: b.sourceRevoked,
       localRevoked: b.localRevoked,
     }

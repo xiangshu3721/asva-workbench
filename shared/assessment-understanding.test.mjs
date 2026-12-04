@@ -77,6 +77,31 @@ describe('assessment-understanding', () => {
       expect(extractAssessmentSummary(makeBinding({ preview: { ...makeBinding().preview, assessmentId: 'pdq4' } }))).toBeNull()
     })
 
+    it('allows customer-level consent while preserving report-level revocation precedence', () => {
+      const customerConsent = { purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', status: 'ACTIVE', grantedAt: '2026-12-04T00:00:00Z' }
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent })).toMatchObject({ authorization_basis: 'CUSTOMER_CONSENT' })
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: false, reportConsentRevoked: true }), { customerConsent })).toBeNull()
+      expect(extractAssessmentSummary(makeBinding({ customerConsent: false }), { customerConsent: { purpose: 'OTHER', status: 'ACTIVE' } })).toBeNull()
+    })
+
+    it('keeps complete numeric dimensions and excludes raw answer or secret fields', () => {
+      const summary = extractAssessmentSummary(makeBinding({
+        customerConsent: false,
+        snapshot: {
+          schemaVersion: 'snapshot-v2',
+          dimensions: [{ id: 'a', name: '维度A', score: 3.5, maxScore: 5, cutoff: 2.5, rank: 2, answers: ['不要发送'] }],
+          shareKey: 'do-not-send',
+        },
+        preview: {
+          ...makeBinding().preview,
+          displayPayload: { items: [{ id: 'a', name: '维度A', score: 3.5, maxScore: 5, cutoff: 2.5, labels: ['中等'] }] },
+        },
+      }), { customerConsent: { purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION', status: 'ACTIVE' } })
+      expect(summary.structured_result.dimensions[0]).toMatchObject({ score: 3.5, max_score: 5, cutoff: 2.5, labels: ['中等'] })
+      expect(JSON.stringify(summary)).not.toContain('不要发送')
+      expect(JSON.stringify(summary)).not.toContain('do-not-send')
+    })
+
     it('accepts valid consented summaries for all 18 registered assessment types', () => {
       const summaries = ASSESSMENT_IDS.map((assessmentId, index) => extractAssessmentSummary(makeBinding({
         bindingId: `ABD-${index}`,

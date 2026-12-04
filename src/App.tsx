@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { createGuardedLocalApi, createLocalApi } from './api'
 import type { Appointment, AppointmentWorkflowStatus, Customer, CustomerGrade, CustomerDraftPreview, CustomerSalesUnderstandingV1, CustomerUnderstandingV1, Database, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountResult, ProfileDraft, ProfileMaterialization, ProfileUpdate, ProfileValue, Product, Staff, UnderstandingInsight } from './domain'
 import { createLocalRepository } from './repositories'
-import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type OperationsOverview, type OperationsRange } from './clientApi'
+import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type CustomerAssessmentConsent, type OperationsOverview, type OperationsRange } from './clientApi'
 import { assembleCustomerContext, type AiBrief, type AiCoreSummary } from './customer-ai'
 import { createRuleOneLineUnderstanding, mergeOneLineCustomer, selectOneLineUnderstanding } from './one-line-understanding'
 import { displayProfileValue, PROFILE_SECTIONS, profileSourceLabel, profileUpdateLabel } from './profile'
@@ -1519,13 +1519,19 @@ function CustomerUnderstandingPanel({ response, fallback, fallbackTopics, status
   const diagnostic = status === 'FAILED' ? scopedResponse?.meta.diagnostic : undefined
   const hasPanelMaterial = Boolean(understanding) || consultationView.state !== 'UNAVAILABLE'
   const diagnosticView = diagnostic ? <details className="understanding-evidence"><summary>查看本次整理诊断</summary><div><small>追踪号：{diagnostic.trace_id}</small><small>阶段：{diagnostic.stage} · 错误码：{diagnostic.error_code || '—'}</small><small>模型：{diagnostic.model_call_status}{diagnostic.model_http_status ? `（HTTP ${diagnostic.model_http_status}）` : ''} · 质量门禁：{diagnostic.quality_gate} · 持久化：{diagnostic.persistence_result}</small>{diagnostic.model_response_shape && <small>响应形态：choices {diagnostic.model_response_shape.choice_count} · 完成原因 {diagnostic.model_response_shape.finish_reason || '—'} · 内容类型 {diagnostic.model_response_shape.content_kind} · 内容长度 {diagnostic.model_response_shape.content_length ?? '—'}</small>}<small>耗时：读取 {diagnostic.timings_ms.source_read ?? '—'}ms · 模型 {diagnostic.timings_ms.model ?? '—'}ms · 总计 {diagnostic.timings_ms.total ?? '—'}ms</small>{diagnostic.quality_rejection_reasons.length > 0 && <small>质量门禁原因：{diagnostic.quality_rejection_reasons.join('、')}</small>}</div></details> : null
+  const assessmentRefs = refs.filter((item) => item.evidence_type === 'ASSESSMENT_SELF_REPORT')
+  const assessmentTotal = scopedResponse?.context_summary.assessment_total_count ?? scopedResponse?.meta.assessmentTotalCount ?? 0
+  const assessmentUsed = scopedResponse?.context_summary.assessment_count ?? scopedResponse?.meta.assessmentCount ?? assessmentRefs.length
+  const generatedAt = scopedResponse?.meta.generatedAt || scopedResponse?.meta.updatedAt
+  const generatedLabel = generatedAt ? new Date(generatedAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' }) : '尚未生成'
+  const understandingSources = view === 'consultation' && scopedResponse ? <div className="understanding-source-summary"><span>当前理解生成：{generatedLabel} · 测评 {assessmentTotal} 份，实际纳入 {assessmentUsed} 份 · {understandingStatusLabel(status)}</span>{assessmentRefs.length > 0 && <details><summary>查看测评来源</summary><div>{assessmentRefs.map((item) => <small key={item.evidence_id}>{item.source_title} · {item.evidence_id}</small>)}</div></details>}{scopedResponse.meta.assessmentUnavailable && <small>测评读取暂不可用，本次未据此刷新。</small>}</div> : null
   const consultationContent = (loading || status === 'PROCESSING') && !hasPanelMaterial ? <p className="understanding-empty">正在读取该客户的咨询档案…</p> : !hasPanelMaterial ? <div className="sales-empty"><p>{refreshFailed ? '重新整理未完成，暂时没有可用结果。' : error ? '咨询理解读取失败，可以稍后重试。' : '还没有整理这个客户的 AI 档案。'}</p>{diagnosticView}<button className="primary-button small" type="button" disabled={refreshing} onClick={onRefresh}>{refreshing ? '整理中…' : error ? '重试' : '开始整理'}</button><span>{understandingStatusLabel(status)}</span></div> : <>{notice && <p className="understanding-read-warning">{notice}</p>}{diagnosticView}<div className="consultation-grid">
       <CurrentCoreIssuesModule issues={consultationView.issues} state={consultationView.state} refs={refs} />
       <ConsultationModule title="咨询切入点" hint="从具体处境开始" items={entryPoints} refs={refs} kind="entry" tone="entry" />
       <ConsultationModule title="服务注意事项" hint="可直接转成行动" items={(understanding?.service_cautions || []).slice(0, 4)} refs={refs} tone="caution" />
       <ConsultationModule title="当前资源" items={strong(understanding?.resources_and_strengths || []).slice(0, 3)} refs={refs} tone="resource" />
     </div></>
-  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div>{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
+  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div>{understandingSources}{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
 }
 
 function DetailMetric({ label, value, note }: { label: string; value: string; note?: string }) { return <div className="detail-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div> }
@@ -1537,6 +1543,7 @@ function SectionHeading({ title, meta, icon, action }: { title: string; meta?: s
 // All data comes from stored preview — no external fetches.
 function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: { customer: Customer; api: WorkbenchApi; actorId: string; isAdmin: boolean; refreshCustomer?: () => void }) {
   const [assessments, setAssessments] = useState<AssessmentBinding[]>([])
+  const [customerConsent, setCustomerConsent] = useState<CustomerAssessmentConsent | null>(null)
   const [loading, setLoading] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [assessmentExpanded, setAssessmentExpanded] = useState(true)
@@ -1564,6 +1571,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
         return tb - ta
       })
       setAssessments(sorted)
+      setCustomerConsent(result.customerConsent || null)
     } catch (err: any) {
       console.error('Failed to load assessments:', err)
       setError('加载测评记录失败')
@@ -1571,6 +1579,31 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
       setLoading(false)
     }
   }, [api, actorId, customer.id])
+
+  const handleCustomerConsent = async () => {
+    const active = customerConsent?.status === 'ACTIVE'
+    if (active) {
+      const reason = prompt('请记录客户撤销“测评用于客户理解及咨询服务”的原因：')
+      if (!reason?.trim()) return
+      try {
+        await api.updateCustomerAssessmentConsent(actorId, customer.id, { action: 'revoke', reason: reason.trim() })
+        await loadAssessments()
+      } catch (err: any) {
+        alert(err?.message || '撤销授权失败')
+      }
+      return
+    }
+    const confirmed = confirm('请先确认客户已明确同意：\n\n已导入及未来导入的有效心理测评，可以用于客户综合理解和咨询服务。\n\n此授权不用于销售画像、购买意愿、支付能力或营销推断；单份报告明确撤销时仍不会使用。')
+    if (!confirmed) return
+    const consentRecord = prompt('请记录客户明确授权的方式或原话（必填）：')
+    if (!consentRecord?.trim()) return
+    try {
+      await api.updateCustomerAssessmentConsent(actorId, customer.id, { consentRecord: consentRecord.trim() })
+      await loadAssessments()
+    } catch (err: any) {
+      alert(err?.message || '授权失败')
+    }
+  }
 
   useEffect(() => {
     if (!loadedRef.current) {
@@ -1788,6 +1821,10 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
     } />
 
     {assessmentExpanded && <>
+    {assessments.length > 0 && <div className="assessment-consent-bar">
+      <div><strong>客户理解授权</strong><small>{customerConsent?.status === 'ACTIVE' ? '已授权：用于客户理解及咨询服务，不用于销售判断。' : customerConsent?.status === 'REVOKED' ? '客户级授权已撤销，当前测评不会进入咨询 AI。' : '未取得客户级授权；已有明确的单份授权仍按原记录生效。'}</small></div>
+      <button className="secondary-button small" type="button" onClick={() => void handleCustomerConsent()}>{customerConsent?.status === 'ACTIVE' ? '撤销授权' : customerConsent?.status === 'REVOKED' ? '重新授权' : '一次性授权'}</button>
+    </div>}
     {importOpen && <div className="assessment-import-form">
       <p className="assessment-import-hint">粘贴受支持测评的完整 H5 分享链接，系统将读取报告并预览，确认后绑定到当前客户。</p>
       <p className="assessment-import-target">目标客户：<strong>{customer.name}</strong></p>
@@ -1867,6 +1904,7 @@ function AssessmentPanel({ customer, api, actorId, isAdmin, refreshCustomer }: {
                   <span className="assessment-card-bound">绑定于 {formatDate(binding.boundAt)}</span>
                   {binding.sourceRevoked && <span className="assessment-card-source-revoked" title="源链接已失效">源已失效</span>}
                   {binding.localRevoked && <span className="assessment-card-revoked" title="本地已撤销">已撤销</span>}
+                  {binding.reportConsentRevoked && <span className="assessment-card-revoked" title="单份报告明确撤销 AI 使用">单份 AI 已撤销</span>}
                   {hasStoredUrl && (
                     <button className="assessment-card-view-original secondary-button small" type="button" onClick={() => handleViewOriginalReport(binding)}>
                       查看原报告
