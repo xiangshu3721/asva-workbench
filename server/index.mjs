@@ -11,7 +11,7 @@ import { responseHeaders } from './cors.mjs'
 import { importAssessmentFromShareUrl, parseAssessmentShareUrl, readAssessmentReport } from './assessment-import.mjs'
 import { CloudBaseAssessmentStore, generateBindingId, sanitizeReportForStorage, sanitizeShareUrl, snapshotHash } from './assessment-pg-store.mjs'
 import { getAssessmentAdapter } from './assessment-adapters.mjs'
-import { fetchOperationsOverview } from './operations-overview.mjs'
+import { fetchOperationsOverviewCached } from './operations-overview.mjs'
 import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION, hasValidAssessmentResult } from '../shared/assessment-registry.mjs'
 import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
 
@@ -163,9 +163,20 @@ async function handle(request, response, requestId) {
   }
   if (request.method === 'GET' && url.pathname === '/api/admin/ai-processing/control') return send(request, response, 200, await repository.onDemandAiControl(await guardAdmin(request)), requestId)
   if (request.method === 'GET' && url.pathname === '/api/admin/operations/overview') {
-    await guardAdmin(request)
     const range = url.searchParams.get('range') || '7d'
-    return send(request, response, 200, await fetchOperationsOverview(range, config.jieyouOperations), requestId)
+    const startedAt = performance.now()
+    let authMs = null
+    try {
+      const authStartedAt = performance.now()
+      await guardAdmin(request)
+      authMs = Math.round(performance.now() - authStartedAt)
+      const result = await fetchOperationsOverviewCached(range, config.jieyouOperations)
+      console.info('[ASVA_OPERATIONS_TIMING]', JSON.stringify({ request_id: requestId, range, auth_ms: authMs, upstream_ms: result.upstreamMs, upstream_status: result.upstreamStatus, cache_hit: result.cacheHit, coalesced: result.coalesced === true, cache_state: result.overview.cache_info?.state, total_ms: Math.round(performance.now() - startedAt), result: result.stale ? 'STALE' : 'SUCCESS' }))
+      return send(request, response, 200, result.overview, requestId)
+    } catch (error) {
+      console.info('[ASVA_OPERATIONS_TIMING]', JSON.stringify({ request_id: requestId, range, auth_ms: authMs, upstream_ms: error?.upstreamDurationMs || null, upstream_status: error?.upstreamStatus || null, cache_hit: false, total_ms: Math.round(performance.now() - startedAt), result: 'ERROR', error_code: errorCode(error) }))
+      throw error
+    }
   }
   if (request.method === 'POST' && url.pathname === '/api/admin/ai-processing/control') {
     const body = await readBody(request)

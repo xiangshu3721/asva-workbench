@@ -124,6 +124,7 @@ export interface OperationsOverview {
     human_booking_conversion_rate: number
   }
   profiles: { first_use_visitors: number; returning_visitors: number; primary_concern_categories: Array<{ code: string; sessions: number; share: number }> }
+  cache_info?: { state: 'FRESH' | 'STALE'; cached_at: string; served_at: string; stale_reason?: string }
 }
 export interface HealthMetadata { ok: boolean; service: string; appVersion?: string; releaseCounter?: number; release?: string; gitCommit?: string; gitBranch?: string; buildTime?: string | null; appEnv?: string; environment?: string; dataMode?: string; authMode?: string; featureFlags?: Record<string, boolean | number>; authConfigured?: boolean; adminAuthConfigured?: boolean; authCredentialStoreConfigured?: boolean; feishuConfigured?: boolean; deepseekConfigured?: boolean }
 export interface SavePerformanceTrace { request_id?: string; operation_id?: string; result: 'SUCCESS' | 'ERROR'; customer_save_total_ms: number; identity_resolution_ms: number; customer_write_ms: number; enrollment_write_ms: number; profile_change_ms: number; ai_ms: number; other_ms: number }
