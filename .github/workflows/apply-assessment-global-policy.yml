@@ -47,6 +47,21 @@ jobs:
       - name: Verify production API and rollback baseline
         run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
 
+      - name: Require the exact R051.3 API build before changing policy
+        env:
+          ASVA_API_URL: https://root-journey-prod-d4d7pzd0a8f805-1304965105.ap-shanghai.app.tcloudbase.com/asva-api
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          const response = await fetch(new URL('/api/health', process.env.ASVA_API_URL))
+          const health = await response.json()
+          if (!response.ok || health.ok !== true) throw new Error('Production API health check failed')
+          if (health.release !== 'R051.3') throw new Error(`Expected R051.3, got ${health.release || 'unknown'}`)
+          if (health.gitCommit !== process.env.EXPECTED_COMMIT) throw new Error('Production API commit does not match this migration workflow commit')
+          if (health.appEnv !== 'production' || health.dataMode !== 'production') throw new Error('Production environment identity check failed')
+          process.stdout.write(JSON.stringify({ release: health.release, gitCommit: health.gitCommit, appEnv: health.appEnv, dataMode: health.dataMode }) + '\\n')
+          NODE
+
       - name: Apply global assessment AI policy migration
         run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat cloudbase/migrations/20261204200000_v151_global_assessment_ai_default.sql)" --json
 
