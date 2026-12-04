@@ -73,6 +73,22 @@ describe('consultation refresh client reliability', () => {
     expect(handled).toHaveLength(2)
   })
 
+  it('shows elapsed refresh progress and exposes a verified successful result', () => {
+    const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+    expect(source).toContain('function UnderstandingRefreshProgress')
+    expect(source).toContain('已等待 {elapsedSeconds} 秒')
+    expect(source).toContain("diagnostic?.model_call_status === 'SUCCEEDED'")
+    expect(source).toContain("diagnostic.quality_gate === 'PASSED'")
+    expect(source).toContain("diagnostic.persistence_result === 'CONFIRMED'")
+    expect(source).toContain('查看成功验收详情')
+  })
+
+  it('records assessment-store latency separately from Feishu and model latency', () => {
+    const source = readFileSync(new URL('../server/repository.mjs', import.meta.url), 'utf8')
+    expect(source).toContain('assessment_read_ms')
+    expect(source).toContain('diagnostic.timings_ms.assessment_read')
+  })
+
   it('keeps a previous response visible and labels read versus refresh failures accurately', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain("error: `读取咨询理解失败：${error instanceof Error ? error.message : '请求未完成'}`")
