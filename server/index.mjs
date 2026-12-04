@@ -520,7 +520,10 @@ async function handle(request, response, requestId) {
 
     const store = getAssessmentStore()
     try {
-      const assessments = await store.getCustomerAssessments(customerId)
+      const assessmentContext = store.getCustomerAssessmentContext
+        ? await store.getCustomerAssessmentContext(customerId)
+        : { bindings: await store.getCustomerAssessments(customerId), customerConsent: null }
+      const assessments = assessmentContext.bindings
       // V1.3: Enrich stored previews from snapshots when displayPayload is missing.
       // This backfills V1.3 visualizations for reports imported before the upgrade.
       // snapshot is stripped before sending to frontend (not exposed to client).
@@ -533,12 +536,34 @@ async function handle(request, response, requestId) {
         const { snapshot: _omit, ...rest } = a
         return { ...rest, preview: enrichedPreview }
       }))
-      const body = { customerId, assessments: enriched }
+      const actor = await repository.staff(actorId)
+      const consent = assessmentContext.customerConsent
+        ? { ...assessmentContext.customerConsent, ...(actor?.permissionRole === 'ADMIN' ? {} : { consentRecord: undefined, grantedBy: undefined, revokedBy: undefined, revokeReason: undefined }) }
+        : null
+      const body = { customerId, assessments: enriched, customerConsent: consent }
       return send(request, response, 200, body, requestId)
     } catch (error) {
-      if (error.code === 'ASSESSMENT_STORE_UNCONFIGURED') return send(request, response, 200, { customerId, assessments: [] }, requestId)
+      if (error.code === 'ASSESSMENT_STORE_UNCONFIGURED') return send(request, response, 200, { customerId, assessments: [], customerConsent: null }, requestId)
       if (error.status) return send(request, response, error.status, { error: error.message, code: error.code }, requestId)
-      return send(request, response, 200, { customerId, assessments: [] }, requestId)
+      return send(request, response, 200, { customerId, assessments: [], customerConsent: null }, requestId)
+    }
+  }
+  const customerAssessmentConsent = url.pathname.match(/^\/api\/customers\/([^/]+)\/assessments\/consent$/)
+  if (request.method === 'POST' && customerAssessmentConsent) {
+    const actorId = await guard(request)
+    const customerId = decodeURIComponent(customerAssessmentConsent[1])
+    const customer = await repository.customer(actorId, customerId)
+    if (!customer) fail('客户不存在或无权访问', 'CUSTOMER_NOT_FOUND', 404)
+    const body = await readBody(request)
+    const store = getAssessmentStore()
+    try {
+      const result = body.action === 'revoke'
+        ? await store.revokeCustomerConsent(customerId, actorId, body.reason || '')
+        : await store.grantCustomerConsent(customerId, actorId, body.consentRecord || '')
+      return send(request, response, 200, result, requestId)
+    } catch (error) {
+      if (error.status) return send(request, response, error.status, { error: error.message, code: error.code }, requestId)
+      throw error
     }
   }
   // Get assessment history (includes all statuses)

@@ -184,7 +184,16 @@ async function ensureCandidate(candidateDir) {
 async function rollback({ envId, backupDir, runner }) {
   const plan = apiOnlyCommandPlan({ envId, backupDir, candidateDir: path.join(backupDir, 'code') })
   await updateCode(plan, runner, 'CloudBase rollback')
-  return readDetail(plan, runner)
+  const detail = await readDetail(plan, runner)
+  // CloudBase may assign a new CodeSha256 to an identical re-uploaded ZIP.
+  // Verify the durable rollback artifact by downloading and fingerprinting the
+  // actual $LATEST bundle instead of treating that transport hash as content
+  // identity.
+  const verificationDir = path.join(backupDir, 'rollback-verification')
+  await mkdir(verificationDir, { recursive: true })
+  const verificationPlan = apiOnlyCommandPlan({ envId, backupDir: verificationDir })
+  const rollbackBundle = await downloadRollbackBundle(verificationPlan, runner)
+  return { ...detail, rollbackBundle }
 }
 
 export async function deploy({ args = process.argv.slice(3), runner = runTcb, fetchImpl = fetch } = {}) {
@@ -207,7 +216,7 @@ export async function deploy({ args = process.argv.slice(3), runner = runTcb, fe
     if (!updateStarted) throw error
     try {
       const afterRollback = await rollback({ envId, backupDir, runner })
-      if (afterRollback.remoteCodeSha256 !== baseline.api.remoteCodeSha256) throw new Error('rollback code hash does not match the verified baseline')
+      assertSameBundle(baseline.rollbackBundle, afterRollback.rollbackBundle, 'Rollback')
       const health = await checkHealth(fetchImpl)
       throw new Error(`API deployment failed and rollback completed (rollback hash: ${afterRollback.remoteCodeSha256}, health: ${health.ok}): ${error.message}`)
     } catch (rollbackError) {

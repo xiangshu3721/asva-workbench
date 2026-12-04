@@ -884,6 +884,13 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 
 /* Assessment panel — 心理测评 */
 .assessment-panel { }
+.assessment-consent-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 12px; padding: 10px 12px; border: 1px solid #dfe7df; border-radius: 8px; background: #f7faf6; color: #53635a; }
+.assessment-consent-bar div { display: grid; gap: 3px; }
+.assessment-consent-bar strong { color: #315b3b; font-size: 12px; }
+.assessment-consent-bar small { color: #718076; line-height: 1.45; }
+.understanding-source-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 12px; color: #718076; font-size: 12px; }
+.understanding-source-summary details { display: inline-grid; gap: 4px; }
+.understanding-source-summary details > div { display: grid; gap: 3px; padding: 6px 8px; border: 1px solid #e6ebe7; border-radius: 6px; background: #fafcfb; }
 .assessment-import-form { margin-top: 14px; padding: 16px; border: 1px solid #e5ebf5; border-radius: 12px; background: #f7faff; }
 .assessment-import-hint { margin: 0 0 8px; font-size: 13px; color: #5a6b80; }
 .assessment-import-target { margin: 0 0 12px; font-size: 13px; color: #3e5068; }

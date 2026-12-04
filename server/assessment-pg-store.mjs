@@ -90,7 +90,7 @@ export class CloudBaseAssessmentStore {
     envId = process.env.TCB_ENV || process.env.SCF_NAMESPACE || process.env.TCB_ENV_ID || '',
     apiKey = process.env.CLOUDBASE_APIKEY || '',
     rpcBaseUrl = process.env.ASSESSMENT_RPC_BASE_URL || process.env.ON_DEMAND_AI_BUDGET_RPC_BASE_URL || '',
-    rpcFunction = process.env.ASSESSMENT_RPC_FUNCTION || 'asva_assessment_guard',
+    rpcFunction = process.env.ASSESSMENT_RPC_FUNCTION || 'asva_assessment_guard_v15',
     fetchImpl = globalThis.fetch,
     clock = () => new Date(),
   } = {}) {
@@ -288,14 +288,49 @@ export class CloudBaseAssessmentStore {
     }
   }
 
-  async getCustomerAssessments(customerId) {
-    if (!customerId) return []
+  async grantCustomerConsent(customerId, actorId, consentRecord = '') {
+    if (!customerId) throw new AssessmentStoreError('客户 ID 无效', 'CUSTOMER_NOT_FOUND', 404)
+    if (!String(consentRecord || '').trim()) throw new AssessmentStoreError('必须记录客户明确授权的依据', 'CUSTOMER_CONSENT_RECORD_REQUIRED', 400)
+    try {
+      await this.rpc('grant_customer_consent', {
+        customerId,
+        actorId: actorId || '',
+        purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+        consentRecord: String(consentRecord).trim().slice(0, 500),
+        now: this.clock().toISOString(),
+      })
+      return { customerId, consentGranted: true, purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION' }
+    } catch (error) { throw unavailable(error) }
+  }
+
+  async revokeCustomerConsent(customerId, actorId, reason = '') {
+    if (!customerId) throw new AssessmentStoreError('客户 ID 无效', 'CUSTOMER_NOT_FOUND', 404)
+    if (!String(reason || '').trim()) throw new AssessmentStoreError('撤销原因不能为空', 'CUSTOMER_CONSENT_REVOKE_REASON_REQUIRED', 400)
+    try {
+      await this.rpc('revoke_customer_consent', {
+        customerId,
+        actorId: actorId || '',
+        purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION',
+        reason: String(reason).trim().slice(0, 500),
+        now: this.clock().toISOString(),
+      })
+      return { customerId, consentRevoked: true, purpose: 'CUSTOMER_UNDERSTANDING_CONSULTATION' }
+    } catch (error) { throw unavailable(error) }
+  }
+
+  async getCustomerAssessmentContext(customerId) {
+    if (!customerId) return { bindings: [], customerConsent: null }
     try {
       const result = await this.rpc('get', { customerId })
-      return (result.bindings || []).map(normalizeBinding)
-    } catch (error) {
-      throw unavailable(error)
-    }
+      return {
+        bindings: (result.bindings || []).map(normalizeBinding),
+        customerConsent: result.customerAiConsent || null,
+      }
+    } catch (error) { throw unavailable(error) }
+  }
+
+  async getCustomerAssessments(customerId) {
+    return (await this.getCustomerAssessmentContext(customerId)).bindings
   }
 
   /** Persist a lazily recomputed safe preview if the immutable snapshot is unchanged. */
@@ -465,6 +500,8 @@ function normalizeBinding(raw) {
     archiveConfirmedAt: raw.archiveConfirmedAt || raw.archive_confirmed_at,
     customerConsent: raw.customerConsent || raw.customer_consent || false,
     customerConsentAt: raw.customerConsentAt || raw.customer_consent_at,
+    reportConsentRevoked: raw.reportConsentRevoked || raw.report_consent_revoked || false,
+    customerAiConsent: raw.customerAiConsent || raw.customer_ai_consent || null,
     hasEncryptedShareUrl: raw.hasEncryptedShareUrl ?? (raw.encryptedShareUrl != null && raw.encryptedShareUrl !== ''),
     sourceRevoked: raw.sourceRevoked || raw.source_revoked || false,
     localRevoked: raw.localRevoked || raw.local_revoked || false,

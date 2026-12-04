@@ -73,6 +73,11 @@ export interface CustomerUnderstandingMeta {
   evidenceCount?: number
   quality?: { ungroundedClaimRate: number; unsupportedDiagnosis: boolean; unknownHandling: boolean; contradictionHandling: boolean }
   errorCode?: string
+  assessmentCount?: number
+  assessmentTotalCount?: number
+  assessmentFingerprint?: string
+  assessmentAuthorization?: { purpose?: string; status?: string; granted_at?: string; source?: string } | null
+  assessmentUnavailable?: boolean
   diagnostic?: {
     schema_version: 'understanding-diagnostic-v1'
     trace_id: string
@@ -86,7 +91,6 @@ export interface CustomerUnderstandingMeta {
     persistence_result: 'NOT_STARTED' | 'CONFIRMED'
     timings_ms: { queue_wait: number | null; source_read: number | null; processing_write: number | null; model: number | null; terminal_write: number | null; total: number | null }
   }
-  assessmentUnavailable?: boolean
 }
 
 export type SalesStrategy = 'STABILIZE_BEFORE_SALE' | 'DISCOVER_BEFORE_SALE' | 'EXPERIENCE_NURTURE' | 'COGNITIVE_GROWTH_READY' | 'LONG_TERM_SERVICE_EXPLORABLE'

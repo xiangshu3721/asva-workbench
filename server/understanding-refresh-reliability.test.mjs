@@ -467,4 +467,18 @@ describe('consultation understanding refresh reliability', () => {
     expect(updateRecordMock).not.toHaveBeenCalled()
   })
 
+  it('puts sales understanding behind the shared budget guard before any metadata write', async () => {
+    const budget = createBudgetGuard()
+    budget.reserve.mockRejectedValue(Object.assign(new Error('quota paused'), { code: 'AI_BUDGET_PAUSED' }))
+    const repository = createRepository({ aiBudgetGuard: budget })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(repository.refreshCustomerSalesUnderstanding('STAFF-1', 'CUS-1', { force: true })).rejects.toMatchObject({ code: 'AI_BUDGET_PAUSED' })
+    expect(budget.reserve).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'customer:CUS-1:sales' }))
+    expect(budget.markAttempted).not.toHaveBeenCalled()
+    expect(updateRecordMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
 })
