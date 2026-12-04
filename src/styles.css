@@ -1155,3 +1155,7 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
   .assessment-collapse-button { font-size: 11px; }
   .assessment-panel-actions .secondary-button { padding-inline: 9px; }
 }
+
+.understanding-refresh-progress { margin: 8px 0 0; color: #526ca8; font-size: 12px; line-height: 1.6; }
+.understanding-verification-success { display: block; margin-top: 6px; color: #317d69; font-size: 11px; line-height: 1.6; }
+.understanding-verification-note { display: block; margin-top: 6px; color: #9a6b27; font-size: 11px; line-height: 1.6; }
