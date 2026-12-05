@@ -1447,7 +1447,7 @@ function understandingDurationLabel(milliseconds: number | null | undefined) {
   if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds) || milliseconds < 0) return '暂不可用'
   return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} 秒` : `${Math.round(milliseconds)} 毫秒`
 }
-function UnderstandingRefreshProgress({ refreshing }: { refreshing: boolean }) {
+function UnderstandingRefreshProgress({ refreshing, view = 'consultation' }: { refreshing: boolean; view?: 'consultation' | 'sales' }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   useEffect(() => {
     if (!refreshing) { setElapsedSeconds(0); return }
@@ -1456,11 +1456,11 @@ function UnderstandingRefreshProgress({ refreshing }: { refreshing: boolean }) {
     updateElapsed()
     const timer = window.setInterval(updateElapsed, 1000)
     return () => window.clearInterval(timer)
-  }, [refreshing])
+  }, [refreshing, view])
   if (!refreshing) return null
-  const message = elapsedSeconds >= 30
-    ? 'AI 正在处理较长资料，仍在等待模型返回和质量检查。'
-    : '正在读取客户资料与测评，并进行 AI 综合分析。'
+  const message = view === 'sales'
+    ? elapsedSeconds >= 30 ? 'AI 正在整理客户服务与交易信息，仍在等待模型返回和质量检查。' : '正在读取客户资料、服务记录与报名信息，进行销售分析。'
+    : elapsedSeconds >= 30 ? 'AI 正在处理较长资料，仍在等待模型返回和质量检查。' : '正在读取客户资料与测评，并进行咨询综合分析。'
   return <p className="understanding-refresh-progress" role="status" aria-live="polite">{message} 已等待 {elapsedSeconds} 秒，请勿重复点击。</p>
 }
 function CustomerUnderstandingOverview({ localSummary, refs, loading, processing, error, refreshing, onRefresh }: { localSummary: ReturnType<typeof selectOneLineUnderstanding>; refs: CustomerUnderstandingResponse['evidence_refs']; loading: boolean; processing: boolean; error: boolean; refreshing: boolean; onRefresh: () => void }) {
@@ -1634,7 +1634,7 @@ function CustomerUnderstandingPanel({ response, fallback, fallbackTopics, status
       <ConsultationModule title="服务注意事项" hint="可直接转成行动" items={(understanding?.service_cautions || []).slice(0, 4)} refs={refs} tone="caution" />
       <ConsultationModule title="当前资源" items={strong(understanding?.resources_and_strengths || []).slice(0, 3)} refs={refs} tone="resource" />
     </div></>
-  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div><UnderstandingRefreshProgress refreshing={view === 'consultation' && refreshing} />{understandingSources}{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
+  return <section className={`customer-detail-section understanding-panel ${view === 'sales' ? 'sales-view' : 'consultation-view'}`}><div className="customer-view-tabs" role="tablist" aria-label="客户理解视角"><button type="button" className={view === 'consultation' ? 'active' : ''} role="tab" aria-selected={view === 'consultation'} onClick={() => onViewChange('consultation')}>咨询视角</button><button type="button" className={view === 'sales' ? 'active' : ''} role="tab" aria-selected={view === 'sales'} onClick={() => onViewChange('sales')}>销售视角</button></div><div className="understanding-heading-actions"><span className={`understanding-status understanding-status-${(view === 'sales' ? salesStatus : status).toLowerCase()}`}>{view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label}</span><button className="secondary-button small" type="button" disabled={view === 'sales' ? salesRefreshing : refreshing} onClick={view === 'sales' ? onSalesRefresh : onRefresh}>{(view === 'sales' ? salesRefreshing : refreshing) ? '整理中…' : '重新整理'}</button></div><UnderstandingRefreshProgress refreshing={view === 'sales' ? salesRefreshing : refreshing} view={view} />{understandingSources}{view === 'sales' ? <SalesUnderstandingView customerId={customerId} response={safeSalesResponse} fallback={sales} status={salesStatus} error={salesError} loading={salesLoading} refreshing={salesRefreshing} onRefresh={onSalesRefresh} refs={salesRefs} courses={courses} canEditEnrollments={canEditEnrollments} onEditEnrollments={onEditEnrollments} /> : consultationContent}</section>
 }
 
 function DetailMetric({ label, value, note }: { label: string; value: string; note?: string }) { return <div className="detail-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div> }
