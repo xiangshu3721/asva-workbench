@@ -101,7 +101,6 @@ describe('CustomerSalesUnderstandingV1 contract', () => {
     expect(first.recorded_context).toMatchObject({ notes: '希望改善工作沟通', current_need: '最近工作压力很大', current_goal: '找到下一步方向', help_expectation: '先厘清方向' })
     expect(first.customer_profile.recorded_context).toBeUndefined()
     expect(first.input_fingerprint).not.toBe(second.input_fingerprint)
-    expect(first.consultation_input_fingerprint).toBeTruthy()
   })
 
   it('caps sparse commercial insights without filling empty context', () => {

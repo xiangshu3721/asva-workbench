@@ -261,7 +261,6 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
     // independent sales fingerprint.
     recorded_context: understanding.recorded_context,
     customer_profile: understanding.current_snapshot,
-    consultation_input_fingerprint: understanding.consultation_input_snapshot?.input_fingerprint || '',
     current_needs: understanding.current_needs,
     current_goals: understanding.current_goals,
     evidence_refs: understanding.evidence_refs,
