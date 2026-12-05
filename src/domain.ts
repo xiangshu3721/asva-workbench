@@ -53,6 +53,36 @@ export interface CustomerUnderstandingV1 {
   meta: { overall_confidence: UnderstandingConfidence; evidence_count: number }
 }
 
+export interface CustomerOneLineUnderstandingV1 {
+  text: string
+  detail?: string
+  evidence_ids: string[]
+  confidence: UnderstandingConfidence
+  type: UnderstandingInsightType
+  generated_at: string
+}
+
+export interface CustomerOneLineUnderstandingMeta {
+  status: SummaryStatus
+  inputFingerprint?: string
+  currentInputFingerprint?: string
+  profileVersion?: number
+  promptVersion?: string
+  provider?: string
+  source?: 'DEEPSEEK' | 'STRUCTURED_FALLBACK'
+  model?: string
+  generatedAt?: string
+  updatedAt?: string
+  durationMs?: number
+  evidenceCount?: number
+  quality?: Record<string, unknown>
+  errorCode?: string
+  processingExpiresAt?: string | null
+  clientSnapshotFingerprint?: string
+  diagnostic?: Record<string, unknown>
+  payload?: CustomerOneLineUnderstandingV1 | null
+}
+
 export interface CustomerUnderstandingMeta {
   status: SummaryStatus
   inputFingerprint?: string
@@ -267,6 +297,9 @@ export interface Customer {
   understanding?: CustomerUnderstandingV1
   understandingStatus?: SummaryStatus
   understandingMeta?: CustomerUnderstandingMeta
+  oneLineUnderstanding?: CustomerOneLineUnderstandingV1
+  oneLineUnderstandingStatus?: SummaryStatus
+  oneLineUnderstandingMeta?: CustomerOneLineUnderstandingMeta
   salesUnderstanding?: CustomerSalesUnderstandingV1
   salesUnderstandingStatus?: SummaryStatus
   salesUnderstandingMeta?: CustomerSalesUnderstandingMeta
