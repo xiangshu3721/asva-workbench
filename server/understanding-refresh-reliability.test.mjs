@@ -419,8 +419,9 @@ describe('consultation understanding refresh reliability', () => {
       execution_ms: expect.any(Number),
     })
     expect(Object.keys(metrics[0]).sort()).toEqual([
-      'deepseek_ms', 'execution_ms', 'feishu_read_ms', 'processing_write_ms',
-      'queue_wait_ms', 'result', 'terminal_write_ms',
+      'budget_guard_ms', 'context_build_ms', 'deepseek_ms', 'execution_ms',
+      'feishu_read_ms', 'model_request_ms', 'parse_validate_ms', 'persist_ms',
+      'processing_write_ms', 'queue_wait_ms', 'result', 'terminal_write_ms',
     ].sort())
     expect(JSON.stringify(metrics)).not.toMatch(/CUS-1|STAFF-1|合成客户|rec-customer|synthetic-test-key/)
     expect(fetchMock).toHaveBeenCalledTimes(1)

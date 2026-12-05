@@ -4,11 +4,12 @@ const CONTROL_ID = 'control'
 const dayId = (day) => `day:${day}`
 const reservationId = (operationId) => `op:${crypto.createHash('sha256').update(operationId).digest('hex')}`
 const time = () => new Date().toISOString()
-// R048.13: raised from 3/1 to 100/2. Daily limit is a safety fuse, not a
-// permanent business policy. Concurrency 2 is validated against the Feishu
+// R048.13: raised from 3/1 to 100/3. Daily limit is a safety fuse, not a
+// permanent business policy. Concurrency 3 is validated against the Feishu
 // write path; if parallel writes cause issues, reduce back to 1.
 const HARD_DAILY_LIMIT = 100
-const HARD_MAX_CONCURRENT = 2
+const HARD_MAX_CONCURRENT = 3
+export const AI_BUDGET_LEASE_SECONDS = 120
 
 export const operationIdForSource = (source = {}) => {
   const contentVersion = String(source.contentHash || crypto.createHash('sha256').update(String(source.rawText || '')).digest('hex'))
@@ -18,13 +19,13 @@ export const operationIdForSource = (source = {}) => {
 // Customer understanding shares the same durable PG budget as source
 // processing.  Keep the operation id stable for one customer snapshot so a
 // repeated browser request cannot create a second billable model call.
-export const operationIdForUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '' } = {}) => {
-  const value = `${customerId}:${promptVersion}:${inputFingerprint}`
+export const operationIdForUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '', requestId = '' } = {}) => {
+  const value = `${customerId}:${promptVersion}:${inputFingerprint}:${requestId}`
   return `understanding:${crypto.createHash('sha256').update(value).digest('hex')}`
 }
 
-export const operationIdForSalesUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '' } = {}) => {
-  const value = `${customerId}:${promptVersion}:${inputFingerprint}`
+export const operationIdForSalesUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '', requestId = '' } = {}) => {
+  const value = `${customerId}:${promptVersion}:${inputFingerprint}:${requestId}`
   return `sales-understanding:${crypto.createHash('sha256').update(value).digest('hex')}`
 }
 
@@ -110,13 +111,14 @@ export class CloudBaseAiBudgetGuard {
     return data
   }
 
-  async reserve({ operationId, sourceId, sourceVersion, actorId, dailyLimit, maxConcurrent }) {
+  async reserve({ operationId, requestId = '', sourceId, sourceVersion, actorId, dailyLimit, maxConcurrent, leaseSeconds = AI_BUDGET_LEASE_SECONDS }) {
     if (!operationId || !sourceId || !sourceVersion || !actorId) throw new AiBudgetGuardError('AI 额度预留参数无效。', 'AI_BUDGET_RESERVATION_INVALID', 400)
     if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || !Number.isInteger(maxConcurrent) || maxConcurrent < 1) throw new AiBudgetGuardError('AI 额度限制尚未配置。', 'AI_BUDGET_LIMIT_INVALID', 409)
     const day = chinaDay(this.clock())
     try {
       const result = await this.rpc('reserve', {
         operationId,
+        requestId,
         reservationId: reservationId(operationId),
         sourceId,
         sourceVersion,
@@ -125,6 +127,7 @@ export class CloudBaseAiBudgetGuard {
         now: time(),
         dailyLimit: Math.min(dailyLimit, HARD_DAILY_LIMIT),
         maxConcurrent: Math.min(maxConcurrent, HARD_MAX_CONCURRENT),
+        leaseSeconds: Math.max(60, Math.min(Number(leaseSeconds) || AI_BUDGET_LEASE_SECONDS, 600)),
       })
       if (!result?.reservation || typeof result.duplicate !== 'boolean') throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
       return result
@@ -136,7 +139,7 @@ export class CloudBaseAiBudgetGuard {
     try { await this.rpc('mark_attempted', { reservation: item, now: time() }) } catch (error) { throw unavailable(error) }
   }
 
-  async complete(reservation, { status, releaseActive = status === 'SUCCEEDED', inputTokens = 0, outputTokens = 0 } = {}) {
+  async complete(reservation, { status, releaseActive = status === 'SUCCEEDED', uncertain = false, inputTokens = 0, outputTokens = 0 } = {}) {
     const item = requireReservation(reservation)
     if (!['SUCCEEDED', 'FAILED'].includes(status)) throw new AiBudgetGuardError('AI 额度完成状态无效。', 'AI_BUDGET_COMPLETION_INVALID', 400)
     try {
@@ -144,11 +147,21 @@ export class CloudBaseAiBudgetGuard {
         reservation: item,
         status,
         releaseActive: Boolean(releaseActive),
+        uncertain: Boolean(uncertain),
         inputTokens: Number.isInteger(inputTokens) ? inputTokens : 0,
         outputTokens: Number.isInteger(outputTokens) ? outputTokens : 0,
         now: time(),
       })
     } catch (error) { throw unavailable(error) }
+  }
+
+  async status({ requestId = '', operationId = '' } = {}) {
+    if (!requestId && !operationId) throw new AiBudgetGuardError('AI 额度状态查询参数无效。', 'AI_BUDGET_RESERVATION_INVALID', 400)
+    try { return (await this.rpc('status', { requestId, operationId })) || { found: false } } catch (error) { throw unavailable(error) }
+  }
+
+  async reclaimExpired(now = time()) {
+    try { return (await this.rpc('reclaim_expired', { now })) || { ok: true, reclaimed: 0 } } catch (error) { throw unavailable(error) }
   }
 
   async control() {

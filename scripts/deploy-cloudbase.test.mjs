@@ -65,11 +65,13 @@ describe('CloudBase production deployment preflight', () => {
     expect(() => validateProductionEnv(values)).toThrow(/ON_DEMAND_AI_MAX_CONCURRENT/)
     values.ON_DEMAND_AI_MAX_CONCURRENT = '1'
     expect(validateProductionEnv(values)).toMatchObject({ onDemandAiDailyLimit: 1, onDemandAiBudgetStoreConfigured: true, onDemandAiMaxConcurrent: 1 })
-    // V2 PG migration allows concurrent=2
+    // P0 request lease migration allows concurrent=3
     values.ON_DEMAND_AI_MAX_CONCURRENT = '2'
     expect(validateProductionEnv(values)).toMatchObject({ onDemandAiMaxConcurrent: 2 })
-    // concurrent=3 should be rejected
+    // concurrent=3 is the hard ceiling
     values.ON_DEMAND_AI_MAX_CONCURRENT = '3'
+    expect(validateProductionEnv(values)).toMatchObject({ onDemandAiMaxConcurrent: 3 })
+    values.ON_DEMAND_AI_MAX_CONCURRENT = '4'
     expect(() => validateProductionEnv(values)).toThrow(/ON_DEMAND_AI_MAX_CONCURRENT/)
   })
 

@@ -1,0 +1,76 @@
+name: ASVA Assessment HTTP and PostgreSQL Tests
+
+on:
+  pull_request:
+    paths:
+      - 'server/assessment-*.mjs'
+      - 'server/http-*.test.mjs'
+      - 'server/operations-overview-http.test.mjs'
+      - 'server/p0-core-http.test.mjs'
+      - 'server/repository.mjs'
+      - 'cloudbase/migrations/20261124180000_asva_assessment_bindings.sql'
+      - 'cloudbase/migrations/20261125200000_asva_assessment_ux_optimization.sql'
+      - 'cloudbase/migrations/20261126120000_fix_encryption_key_reading.sql'
+      - 'cloudbase/migrations/20261128100000_v13_fix_list_snapshot_and_share_url.sql'
+      - 'cloudbase/migrations/20261130190000_v14_lazy_assessment_preview_repair.sql'
+      - '.github/workflows/assessment-http-pg-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      USER: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Create synthetic assessment databases
+        run: |
+          for database in asva_assessment_test asva_assessment_http_e2e asva_assessment_v101; do
+            createdb "$database"
+            psql --dbname "$database" --command "CREATE TABLE public.asva_config (key text PRIMARY KEY, value text NOT NULL, created_at timestamptz DEFAULT CURRENT_TIMESTAMP, updated_at timestamptz DEFAULT CURRENT_TIMESTAMP); INSERT INTO public.asva_config (key, value) VALUES ('encryption_key', 'ci_synthetic_assessment_key_1234567890')"
+            for migration in \
+              cloudbase/migrations/20261124180000_asva_assessment_bindings.sql \
+              cloudbase/migrations/20261125200000_asva_assessment_ux_optimization.sql \
+              cloudbase/migrations/20261126120000_fix_encryption_key_reading.sql \
+              cloudbase/migrations/20261128100000_v13_fix_list_snapshot_and_share_url.sql \
+              cloudbase/migrations/20261130190000_v14_lazy_assessment_preview_repair.sql; do
+              psql --dbname "$database" --file "$migration"
+            done
+          done
+      - name: Run previously blocked HTTP and PostgreSQL suites
+        run: >-
+          npm test --
+          server/assessment-http-e2e.test.mjs
+          server/assessment-v101-regression.test.mjs
+          server/assessment-pg-real.test.mjs
+          server/http-customer-save.test.mjs
+          server/http-profile-structure.test.mjs
+          server/http-profile-visibility.test.mjs
+          server/operations-overview-http.test.mjs
+          server/p0-core-http.test.mjs

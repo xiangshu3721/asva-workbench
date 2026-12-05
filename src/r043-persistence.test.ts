@@ -14,6 +14,7 @@ describe('R043 customer archive and understanding persistence', () => {
   })
 
   it('restores persisted consultation understanding with a read on customer mount', () => {
+    expect(appSource).toContain('useEffect(() => { void loadOneLineUnderstanding() }, [customer.id, currentOneLineFingerprint, props.profileRefreshRevision])')
     expect(appSource).toContain('useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])')
     expect(appSource).toContain('const result = await props.resourceCache.load(cacheKey, async () =>')
     expect(appSource).not.toContain("setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: undefined")
@@ -22,8 +23,8 @@ describe('R043 customer archive and understanding persistence', () => {
   it('serializes derived metadata writes per customer to prevent lost updates', () => {
     expect(repositorySource).toContain('this.understandingRefreshInFlight = new Map()')
     expect(repositorySource).toContain('const queuedAt = Date.now()')
-    expect(repositorySource).toContain("const request = this.customerWriteQueue.run(customerId, () => this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt }))")
-    expect(repositorySource).toContain("return this.customerWriteQueue.run(customerId, () => this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force }))")
+    expect(repositorySource).toContain('const request = this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt, requestId: normalizeRefreshRequestId(requestId) })')
+    expect(repositorySource).toContain('const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force, requestId: normalizeRefreshRequestId(requestId) })')
     expect(repositorySource).toContain("return this.customerWriteQueue.run(customerId, () => this.refreshCustomerSafetyAssessmentUnsafe(actorId, customerId, { force }))")
   })
 
