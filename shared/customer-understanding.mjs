@@ -544,7 +544,9 @@ export function qualityCheckCustomerOneLineUnderstanding(value, { evidenceIds = 
   if (/\\b1\\d{10}\\b/.test(text)) errors.push('DIRECT_IDENTIFIER')
   for (const id of value?.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
   if (value?.confidence !== 'LOW' && !(value?.evidence_ids || []).length) errors.push('UNGROUNDED_CONFIDENCE')
-  return { ok: errors.length === 0, errors: [...new Set(errors)], evidenceGrounded: Boolean(value?.evidence_ids?.length) }
+  const unsupportedDiagnosis = errors.includes('UNSUPPORTED_DIAGNOSIS')
+  const ungroundedClaimRate = value?.confidence !== 'LOW' && !(value?.evidence_ids || []).length ? 1 : 0
+  return { ok: errors.length === 0, errors: [...new Set(errors)], ungroundedClaimRate, unsupportedDiagnosis, unknownHandling: Boolean(text), contradictionHandling: !errors.includes('UNKNOWN_EVIDENCE_REF'), evidenceGrounded: Boolean(value?.evidence_ids?.length) }
 }
 
 export function createLocalCustomerUnderstanding(context) {
