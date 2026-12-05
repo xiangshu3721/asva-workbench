@@ -297,6 +297,9 @@ async function handle(request, response, requestId) {
   }
   const customerEnrollments = url.pathname.match(/^\/api\/customers\/([^/]+)\/enrollments$/)
   if (request.method === 'PUT' && customerEnrollments) { const body = await readBody(request); return send(request, response, 200, await repository.updateCustomerEnrollments(await guard(request), decodeURIComponent(customerEnrollments[1]), body.enrollments, body.operationId), requestId) }
+  const oneLineUnderstandingCustomer = url.pathname.match(/^\/api\/customers\/([^/]+)\/one-line-understanding(?:\/refresh)?$/)
+  if (oneLineUnderstandingCustomer && request.method === 'GET' && url.pathname.endsWith('/one-line-understanding')) return send(request, response, 200, await repository.getCustomerOneLineUnderstanding(await guard(request), decodeURIComponent(oneLineUnderstandingCustomer[1])), requestId)
+  if (oneLineUnderstandingCustomer && request.method === 'POST' && url.pathname.endsWith('/one-line-understanding/refresh')) { const body = await readBody(request); return send(request, response, 200, await repository.refreshCustomerOneLineUnderstanding(await guard(request), decodeURIComponent(oneLineUnderstandingCustomer[1]), { force: body.force === true }), requestId) }
   const understandingCustomer = url.pathname.match(/^\/api\/customers\/([^/]+)\/understanding(?:\/refresh)?$/)
   if (understandingCustomer && request.method === 'GET' && url.pathname.endsWith('/understanding')) return send(request, response, 200, await repository.getCustomerUnderstanding(await guard(request), decodeURIComponent(understandingCustomer[1])), requestId)
   if (understandingCustomer && request.method === 'POST' && url.pathname.endsWith('/understanding/refresh')) { const body = await readBody(request); return send(request, response, 200, await repository.refreshCustomerUnderstanding(await guard(request), decodeURIComponent(understandingCustomer[1]), { force: body.force === true }), requestId) }
