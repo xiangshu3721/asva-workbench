@@ -1,0 +1,36 @@
+name: ASVA Independent AI Refresh Tests
+
+on:
+  pull_request:
+    paths:
+      - 'server/repository.mjs'
+      - 'server/deepseek.mjs'
+      - 'server/index.mjs'
+      - 'server/understanding-refresh-reliability.test.mjs'
+      - 'server/deepseek-diagnostics.test.mjs'
+      - 'shared/customer-understanding.mjs'
+      - 'shared/customer-understanding.test.mjs'
+      - 'src/App.tsx'
+      - 'src/clientApi.ts'
+      - 'src/domain.ts'
+      - 'src/one-line-understanding.ts'
+      - 'src/understanding-refresh-reliability.test.ts'
+      - '.github/workflows/independent-ai-refresh-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test -- server/deepseek-diagnostics.test.mjs server/understanding-refresh-reliability.test.mjs shared/customer-understanding.test.mjs src/understanding-refresh-reliability.test.ts
+      - run: npm run typecheck
+      - run: npm run build
