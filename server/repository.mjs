@@ -1,6 +1,6 @@
 import { config } from './config.mjs'
 import { createRecord, deleteRecord, getRecord, listRecords, searchRecords, updateRecord, FeishuUnavailableError } from './feishu.mjs'
-import { classifyDialogue, createCustomerIntelligence, createCustomerUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, createProfileDraft, createSafetySignalCandidates } from './deepseek.mjs'
+import { classifyDialogue, createCustomerIntelligence, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, createProfileDraft, createSafetySignalCandidates } from './deepseek.mjs'
 import { queryAssistant } from './assistant.mjs'
 import { field as mapField, fields as mapFields, read as readField } from './field-mapping.mjs'
 import { parseDateFromFeishu, serializeDateForFeishu } from './date-contract.mjs'
@@ -12,7 +12,7 @@ import { AuthCredentialStoreNotConfiguredError, FeishuAuthCredentialRepository, 
 import { documentFileRef, extractDocument, parseDocumentFileRef } from './document-extractor.mjs'
 import { CHANGE_TYPES, CONFLICT_RESOLUTIONS, CONFLICT_STATUSES, CONFLICT_TYPES, EVIDENCE_REVIEW_STATUSES, EVIDENCE_TYPES, PROPOSAL_ACTIONS, SEMANTIC_KINDS, SOURCE_STATUSES, SOURCE_TYPES, classifyEvidenceChange, conflictId, contentHash, dedupeEvidence, evidenceEquivalent, evidenceLogicalKey, normalizeEvidenceCandidate, normalizeText, proposalId, stableId, chunkText, sourcePerspectiveFromRole } from '../shared/evidence-contract.mjs'
 import { isSnapshotEvidence, materializeCustomerProfile, shouldAutoConfirmEvidence, summaryInputFingerprint } from '../shared/profile-materialization.mjs'
-import { buildCustomerUnderstandingContext, createLocalCustomerUnderstanding, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_UNDERSTANDING_VERSION, qualityCheckCustomerUnderstanding, understandingInputFingerprint, understandingBaseFingerprint } from '../shared/customer-understanding.mjs'
+import { buildCustomerUnderstandingContext, createLocalCustomerUnderstanding, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_UNDERSTANDING_VERSION, CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION, CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION, qualityCheckCustomerUnderstanding, qualityCheckCustomerOneLineUnderstanding, understandingInputFingerprint, understandingBaseFingerprint } from '../shared/customer-understanding.mjs'
 import { extractAllAssessmentSummaries, assessmentResultFingerprint, CUSTOMER_ASSESSMENT_CONSENT_PURPOSE } from '../shared/assessment-understanding.mjs'
 import { ASSESSMENT_DISPLAY_PAYLOAD_VERSION } from '../shared/assessment-registry.mjs'
 import { repairAssessmentPreview } from './assessment-snapshot-repair.mjs'
@@ -396,6 +396,7 @@ function customer(row) {
   let profileVersion = 0
   let aiSummaryMeta = null
   let understandingMeta = null
+  let oneLineUnderstandingMeta = null
   let salesUnderstandingMeta = null
   let safetyMeta = null
   let supplementaryItems = []
@@ -407,6 +408,7 @@ function customer(row) {
     profileFieldMeta = storedMeta._fields || Object.fromEntries(Object.entries(storedMeta).filter(([key]) => !key.startsWith('_')))
     aiSummaryMeta = storedMeta._ai_summary && typeof storedMeta._ai_summary === 'object' ? storedMeta._ai_summary : null
     understandingMeta = storedMeta._understanding && typeof storedMeta._understanding === 'object' ? storedMeta._understanding : null
+    oneLineUnderstandingMeta = storedMeta._one_line_understanding && typeof storedMeta._one_line_understanding === 'object' ? storedMeta._one_line_understanding : null
     salesUnderstandingMeta = storedMeta._sales_understanding && typeof storedMeta._sales_understanding === 'object' ? storedMeta._sales_understanding : null
     safetyMeta = storedMeta._safety && typeof storedMeta._safety === 'object' ? storedMeta._safety : null
     supplementaryItems = mergeSupplementaryItems(parseSupplementaryField(get('customers', f, 'supplementary_info')), storedMeta._supplementary_items)
@@ -415,6 +417,7 @@ function customer(row) {
   } catch { profileFieldMeta = {} }
   const aiSummary = parsedJson(get('customers', f, 'ai_customer_summary'), aiSummaryMeta?.summary || null)
   const understanding = understandingMeta?.payload && typeof understandingMeta.payload === 'object' ? understandingMeta.payload : null
+  const oneLineUnderstanding = oneLineUnderstandingMeta?.payload && typeof oneLineUnderstandingMeta.payload === 'object' ? oneLineUnderstandingMeta.payload : null
   const salesUnderstanding = salesUnderstandingMeta?.payload && typeof salesUnderstandingMeta.payload === 'object' ? salesUnderstandingMeta.payload : null
   const profileFields = {}
   for (const key of PROFILE_FIELD_KEYS) {
@@ -447,7 +450,7 @@ function customer(row) {
     if (Number.isFinite(legacyAge) && legacyAge > 0) profileFields.age = legacyAge
   }
   const referrerName = text(get('customers', f, 'referrer_name'))
-  return { id: text(get('customers', f, 'customer_id')) || row.record_id, createdAt: date(get('customers', f, 'created_at')) || date(get('customers', f, 'submitted_at')), createdByStaffId: text(get('customers', f, 'created_by_staff_id')) || undefined, createdByName: text(get('customers', f, 'created_by_name')) || undefined, name, initials: name.slice(0, 1), phone: normalizePhone(get('customers', f, 'phone')), wechat: text(get('customers', f, 'wechat')), source: text(get('customers', f, 'source')) || '历史数据导入', status: '活跃', grade: text(get('customers', f, 'sabc')) || 'C', gradeSource: '导师确认', mentorId: text(get('customers', f, 'current_mentor_id')) || null, referrerName, introducer: referrerName, need: text(get('customers', f, 'current_issue')), helpExpectation: text(get('customers', f, 'help_expectation')), goal: text(get('customers', f, 'current_goal')), brief: text(get('customers', f, 'brief')), aiSummary: aiSummary && typeof aiSummary === 'object' ? aiSummary : undefined, aiSummaryStatus: aiSummaryMeta?.status, aiSummaryMeta, understanding: understanding && typeof understanding === 'object' ? understanding : undefined, understandingStatus: understandingMeta?.status, understandingMeta, salesUnderstanding: salesUnderstanding && typeof salesUnderstanding === 'object' ? salesUnderstanding : undefined, salesUnderstandingStatus: salesUnderstandingMeta?.status, salesUnderstandingMeta, safety: safetyMeta?.payload && typeof safetyMeta.payload === 'object' ? safetyMeta.payload : undefined, safetyStatus: safetyMeta?.status, safetyMeta, intendedCourse: text(get('customers', f, 'intended_course')) || null, confirmedFacts: [], aiQuestions: [], paid: boolean(get('customers', f, 'is_paid')), lastActivity: '', nextFollowup: null, lastFollowupAt: null, nextFollowupAt: null, followupStatus: '待跟进', notes: text(get('customers', f, 'notes')), profileFields, profileFieldMeta, supplementaryItems, automaticProfilePending, profileUpdatedAt: date(get('customers', f, 'profile_updated_at')) || null, profileSchemaVersion: text(get('customers', f, 'profile_schema_version')) || CUSTOMER_PROFILE_SCHEMA_VERSION, profileVersion, mutationStates, _recordId: row.record_id }
+  return { id: text(get('customers', f, 'customer_id')) || row.record_id, createdAt: date(get('customers', f, 'created_at')) || date(get('customers', f, 'submitted_at')), createdByStaffId: text(get('customers', f, 'created_by_staff_id')) || undefined, createdByName: text(get('customers', f, 'created_by_name')) || undefined, name, initials: name.slice(0, 1), phone: normalizePhone(get('customers', f, 'phone')), wechat: text(get('customers', f, 'wechat')), source: text(get('customers', f, 'source')) || '历史数据导入', status: '活跃', grade: text(get('customers', f, 'sabc')) || 'C', gradeSource: '导师确认', mentorId: text(get('customers', f, 'current_mentor_id')) || null, referrerName, introducer: referrerName, need: text(get('customers', f, 'current_issue')), helpExpectation: text(get('customers', f, 'help_expectation')), goal: text(get('customers', f, 'current_goal')), brief: text(get('customers', f, 'brief')), aiSummary: aiSummary && typeof aiSummary === 'object' ? aiSummary : undefined, aiSummaryStatus: aiSummaryMeta?.status, aiSummaryMeta, understanding: understanding && typeof understanding === 'object' ? understanding : undefined, understandingStatus: understandingMeta?.status, understandingMeta, oneLineUnderstanding: oneLineUnderstanding && typeof oneLineUnderstanding === 'object' ? oneLineUnderstanding : undefined, oneLineUnderstandingStatus: oneLineUnderstandingMeta?.status, oneLineUnderstandingMeta, salesUnderstanding: salesUnderstanding && typeof salesUnderstanding === 'object' ? salesUnderstanding : undefined, salesUnderstandingStatus: salesUnderstandingMeta?.status, salesUnderstandingMeta, safety: safetyMeta?.payload && typeof safetyMeta.payload === 'object' ? safetyMeta.payload : undefined, safetyStatus: safetyMeta?.status, safetyMeta, intendedCourse: text(get('customers', f, 'intended_course')) || null, confirmedFacts: [], aiQuestions: [], paid: boolean(get('customers', f, 'is_paid')), lastActivity: '', nextFollowup: null, lastFollowupAt: null, nextFollowupAt: null, followupStatus: '待跟进', notes: text(get('customers', f, 'notes')), profileFields, profileFieldMeta, supplementaryItems, automaticProfilePending, profileUpdatedAt: date(get('customers', f, 'profile_updated_at')) || null, profileSchemaVersion: text(get('customers', f, 'profile_schema_version')) || CUSTOMER_PROFILE_SCHEMA_VERSION, profileVersion, mutationStates, _recordId: row.record_id }
   return { id: text(get('customers', f, 'customer_id')) || row.record_id, createdAt: date(get('customers', f, 'created_at')) || date(get('customers', f, 'submitted_at')), createdByStaffId: text(get('customers', f, 'created_by_staff_id')) || undefined, createdByName: text(get('customers', f, 'created_by_name')) || undefined, name, initials: name.slice(0, 1), phone: normalizePhone(get('customers', f, 'phone')), wechat: text(get('customers', f, 'wechat')), source: text(get('customers', f, 'source')) || '历史数据导入', status: '活跃', grade: text(get('customers', f, 'sabc')) || 'C', gradeSource: '导师确认', mentorId: text(get('customers', f, 'current_mentor_id')) || null, referrerName, introducer: referrerName, need: text(get('customers', f, 'current_issue')), helpExpectation: text(get('customers', f, 'help_expectation')), goal: text(get('customers', f, 'current_goal')), brief: text(get('customers', f, 'brief')), aiSummary: aiSummary && typeof aiSummary === 'object' ? aiSummary : undefined, aiSummaryStatus: aiSummaryMeta?.status, aiSummaryMeta, understanding: understanding && typeof understanding === 'object' ? understanding : undefined, understandingStatus: understandingMeta?.status, understandingMeta, salesUnderstanding: salesUnderstanding && typeof salesUnderstanding === 'object' ? salesUnderstanding : undefined, salesUnderstandingStatus: salesUnderstandingMeta?.status, salesUnderstandingMeta, safety: safetyMeta?.payload && typeof safetyMeta.payload === 'object' ? safetyMeta.payload : undefined, safetyStatus: safetyMeta?.status, safetyMeta, intendedCourse: text(get('customers', f, 'intended_course')) || null, confirmedFacts: [], aiQuestions: [], paid: boolean(get('customers', f, 'is_paid')), lastActivity: '', nextFollowup: null, lastFollowupAt: null, nextFollowupAt: null, followupStatus: '待跟进', notes: text(get('customers', f, 'notes')), profileFields, profileFieldMeta, supplementaryItems, automaticProfilePending, profileUpdatedAt: date(get('customers', f, 'profile_updated_at')) || null, profileSchemaVersion: text(get('customers', f, 'profile_schema_version')) || CUSTOMER_PROFILE_SCHEMA_VERSION, profileVersion, mutationStates, _recordId: row.record_id }
 }
 
@@ -686,6 +689,7 @@ export function serializeCustomerDerivedMeta(customerRecord, overrides = {}) {
     _fields: customerRecord.profileFieldMeta || {},
     _ai_summary: Object.prototype.hasOwnProperty.call(overrides, 'aiSummary') ? overrides.aiSummary : customerRecord.aiSummaryMeta || null,
     _understanding: Object.prototype.hasOwnProperty.call(overrides, 'understanding') ? overrides.understanding : customerRecord.understandingMeta || null,
+    _one_line_understanding: Object.prototype.hasOwnProperty.call(overrides, 'oneLineUnderstanding') ? overrides.oneLineUnderstanding : customerRecord.oneLineUnderstandingMeta || null,
     _sales_understanding: Object.prototype.hasOwnProperty.call(overrides, 'salesUnderstanding') ? overrides.salesUnderstanding : customerRecord.salesUnderstandingMeta || null,
     _safety: Object.prototype.hasOwnProperty.call(overrides, 'safety') ? overrides.safety : customerRecord.safetyMeta || null,
     _supplementary_items: (customerRecord.supplementaryItems || []).map(({ text: _text, ...item }) => item),
@@ -1161,8 +1165,37 @@ function customerUnderstandingResponse({ customerId, customerRecord, context, st
   }
 }
 
+function customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta = {} } = {}) {
+  const fingerprint = context.input_fingerprint
+  const matchesCurrentData = storedMeta.inputFingerprint === fingerprint && storedMeta.promptVersion === CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION
+  const fresh = storedMeta.status === 'FRESH' && matchesCurrentData
+  const status = fresh ? 'FRESH'
+    : activeUnderstandingProcessing(storedMeta) ? 'PROCESSING'
+      : storedMeta.status === 'FAILED' && matchesCurrentData ? 'FAILED'
+        : 'STALE'
+  const oneLineUnderstanding = storedMeta.payload || customerRecord.oneLineUnderstanding || null
+  return {
+    customerId,
+    status,
+    oneLineUnderstanding,
+    meta: {
+      ...storedMeta,
+      oneLineUnderstandingId: storedMeta.oneLineUnderstandingId || `ONE-LINE-${customerId}`,
+      customerId,
+      oneLineUnderstandingVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION,
+      status,
+      source: storedMeta.provider || (oneLineUnderstanding ? 'DEEPSEEK' : 'STRUCTURED_FALLBACK'),
+      inputFingerprint: storedMeta.inputFingerprint || fingerprint,
+      currentInputFingerprint: fingerprint,
+      profileVersion: customerRecord.profileVersion || 0,
+      promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION,
+    },
+    evidence_refs: context.evidence_refs,
+  }
+}
+
 export class FeishuRepository {
-  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
+  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
   audit(operation, targetId, operatorId, result = 'SUCCESS', error = '') {
     const entry = { operation, target_id: targetId || '', operator_id: operatorId || '', result, error_code: error ? 'OPERATION_FAILED' : undefined, timestamp: now() }
     this.auditLogs.unshift(entry)
@@ -2002,6 +2035,198 @@ export class FeishuRepository {
     }
   }
 
+  async getCustomerOneLineUnderstanding(actorId, customerId) {
+    const database = await this.load()
+    const visible = scope(database, actorId)
+    const customerRecord = visible.customers.find((item) => item.id === customerId)
+    if (!customerRecord) throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
+    const evidenceItems = visible.evidenceItems.filter((item) => item.customerId === customerId)
+    const conflicts = visible.evidenceConflicts.filter((item) => item.customerId === customerId)
+    const sessions = visible.sessions.filter((item) => item.customerId === customerId)
+    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions, conflicts })
+    return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: customerRecord.oneLineUnderstandingMeta || {} })
+  }
+
+  async refreshCustomerOneLineUnderstanding(actorId, customerId, { force = false } = {}) {
+    if (this.oneLineUnderstandingRefreshInFlight.has(customerId)) return this.getCustomerOneLineUnderstanding(actorId, customerId)
+    const request = this.refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force })
+    this.oneLineUnderstandingRefreshInFlight.set(customerId, request)
+    try { return await request } finally {
+      if (this.oneLineUnderstandingRefreshInFlight.get(customerId) === request) this.oneLineUnderstandingRefreshInFlight.delete(customerId)
+    }
+  }
+
+  async refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
+    const startedAt = Date.now()
+    const deadline = startedAt + 25_000
+    const generationDeadline = deadline - 5_000
+    const diagnostic = createUnderstandingDiagnostic()
+    this.invalidateDatabaseCache()
+    const readStartedAt = Date.now()
+    const database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
+    diagnostic.timings_ms.source_read = Date.now() - readStartedAt
+    const visible = scope(database, actorId)
+    const customerRecord = visible.customers.find((item) => item.id === customerId)
+    const row = database._rows.customers.find((item) => text(get('customers', item.fields, 'customer_id')) === customerId)
+    if (!customerRecord || !row) throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
+    const evidenceItems = visible.evidenceItems.filter((item) => item.customerId === customerId)
+    const conflicts = visible.evidenceConflicts.filter((item) => item.customerId === customerId)
+    const sessions = visible.sessions.filter((item) => item.customerId === customerId)
+    const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions, conflicts })
+    const inputFingerprint = context.input_fingerprint
+    const currentMeta = customerRecord.oneLineUnderstandingMeta || {}
+    if (activeUnderstandingProcessing(currentMeta)) return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
+    if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION) {
+      return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
+    }
+    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
+    const reservationResult = await this.aiBudgetGuard.reserve({
+      operationId,
+      sourceId: `customer:${customerId}:one-line`,
+      sourceVersion: inputFingerprint,
+      actorId,
+      dailyLimit: config.features.onDemandAiDailyLimit,
+      maxConcurrent: config.features.onDemandAiMaxConcurrent,
+    })
+    if (reservationResult?.duplicate) return this.getCustomerOneLineUnderstanding(actorId, customerId)
+    const reservation = reservationResult?.reservation
+    if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
+    try {
+      await this.aiBudgetGuard.markAttempted(reservation)
+    } catch (error) {
+      await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
+      throw error
+    }
+    const processingMeta = {
+      ...currentMeta,
+      oneLineUnderstandingId: currentMeta.oneLineUnderstandingId || `ONE-LINE-${customerId}`,
+      customerId,
+      oneLineUnderstandingVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION,
+      status: 'PROCESSING',
+      inputFingerprint,
+      profileVersion: customerRecord.profileVersion || 0,
+      promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION,
+      provider: 'DEEPSEEK',
+      model: config.deepseek.model,
+      updatedAt: now(),
+      processingExpiresAt: new Date(generationDeadline).toISOString(),
+      diagnostic,
+      payload: customerRecord.oneLineUnderstanding || null,
+    }
+    const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(
+      row.record_id,
+      customerId,
+      (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { oneLineUnderstanding: meta }) }),
+      (latestCustomer) => latestCustomer.oneLineUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.oneLineUnderstandingMeta?.status === meta.status,
+    ))
+    const processingWriteStartedAt = Date.now()
+    try {
+      await withinUnderstandingRefreshBudget(() => writeMeta(processingMeta), generationDeadline, 'UNDERSTANDING_METADATA_WRITE_TIMEOUT')
+    } catch (error) {
+      await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
+      throw error
+    }
+    diagnostic.timings_ms.processing_write = Date.now() - processingWriteStartedAt
+    let callId = null
+    let modelUsage = { inputTokens: 0, outputTokens: 0 }
+    let refreshError = null
+    let result = null
+    let terminalMeta
+    const modelStartedAt = Date.now()
+    try {
+      if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
+      callId = getCurrentCallId()
+      diagnostic.stage = 'MODEL_REQUEST'
+      const compactContext = {
+        current_snapshot: context.current_snapshot,
+        recorded_context: context.recorded_context,
+        current_issue_candidates: {
+          evidence: (context.current_issue_candidates?.evidence || []).slice(0, 6),
+          provisional: (context.current_issue_candidates?.provisional || []).slice(0, 4),
+        },
+        top_life_events: (context.top_life_events || []).slice(0, 3),
+        context_density: context.context_density,
+        evidence_refs: (context.evidence_refs || []).slice(0, 12),
+      }
+      result = await withinUnderstandingRefreshBudget(() => createCustomerOneLineUnderstanding({
+        context: compactContext,
+        redactValues: [customerRecord.name, customerRecord.phone, customerRecord.wechat],
+        callId,
+        onDiagnostic: (event) => {
+          diagnostic.model_call_status = event.model_call_status || diagnostic.model_call_status
+          diagnostic.model_http_status = Number.isInteger(event.http_status) ? event.http_status : diagnostic.model_http_status
+          if (event.error_code) diagnostic.error_code = understandingDiagnosticErrorCode(event.error_code)
+          if (event.response_shape && typeof event.response_shape === 'object') diagnostic.model_response_shape = event.response_shape
+        },
+      }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
+      diagnostic.timings_ms.model = Date.now() - modelStartedAt
+      diagnostic.stage = 'QUALITY_GATE'
+      const quality = qualityCheckCustomerOneLineUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id) })
+      diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
+      diagnostic.quality_rejection_reasons = quality.ok ? [] : quality.errors
+      if (!quality.ok) throw Object.assign(new Error('一句话理解质量门禁未通过'), { code: 'UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
+      diagnostic.model_call_status = 'SUCCEEDED'
+      diagnostic.persistence_result = 'CONFIRMED'
+      terminalMeta = {
+        ...processingMeta,
+        status: 'FRESH',
+        processingExpiresAt: null,
+        generatedAt: result.generated_at || now(),
+        updatedAt: now(),
+        durationMs: Date.now() - startedAt,
+        evidenceCount: result.evidence_ids?.length || 0,
+        quality,
+        diagnostic,
+        payload: result,
+      }
+    } catch (error) {
+      refreshError = error
+      diagnostic.stage = error?.code === 'UNDERSTANDING_QUALITY_FAILED' ? 'QUALITY_GATE' : 'MODEL_OR_RESPONSE'
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
+      diagnostic.persistence_result = 'CONFIRMED'
+      terminalMeta = {
+        ...processingMeta,
+        status: 'FAILED',
+        processingExpiresAt: null,
+        updatedAt: now(),
+        durationMs: Date.now() - startedAt,
+        errorCode: diagnostic.error_code,
+        diagnostic,
+        payload: customerRecord.oneLineUnderstanding || null,
+      }
+    } finally {
+      modelUsage = callId ? consumeCallUsage(callId) : { inputTokens: 0, outputTokens: 0 }
+      diagnostic.timings_ms.total = Date.now() - startedAt
+    }
+    const terminalWriteStartedAt = Date.now()
+    try {
+      await withinUnderstandingRefreshBudget(() => writeMeta(terminalMeta), deadline, 'UNDERSTANDING_METADATA_WRITE_TIMEOUT')
+    } catch (error) {
+      this.audit('REFRESH_CUSTOMER_ONE_LINE_UNDERSTANDING', customerId, actorId, 'FAIL', 'UNDERSTANDING_STATUS_WRITE_UNKNOWN')
+      throw unknownUnderstandingStatusWrite(error)
+    } finally {
+      diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.total = Date.now() - startedAt
+    }
+    await this.aiBudgetGuard.complete(reservation, {
+      status: refreshError ? 'FAILED' : 'SUCCEEDED',
+      releaseActive: true,
+      inputTokens: modelUsage.inputTokens,
+      outputTokens: modelUsage.outputTokens,
+    })
+    if (refreshError) this.audit('REFRESH_CUSTOMER_ONE_LINE_UNDERSTANDING', customerId, actorId, 'FAIL', terminalMeta.errorCode)
+    else this.audit('REFRESH_CUSTOMER_ONE_LINE_UNDERSTANDING', customerId, actorId)
+    console.info('[ASVA_ONE_LINE_UNDERSTANDING_STAGE_MS]', JSON.stringify({
+      result: refreshError ? 'FAILED' : 'FRESH',
+      source_read_ms: diagnostic.timings_ms.source_read,
+      processing_write_ms: diagnostic.timings_ms.processing_write,
+      model_ms: diagnostic.timings_ms.model,
+      terminal_write_ms: diagnostic.timings_ms.terminal_write,
+      execution_ms: diagnostic.timings_ms.total,
+    }))
+    return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: terminalMeta })
+  }
+
   async getCustomerUnderstanding(actorId, customerId) {
     // V1.2 final: Start assessment load in parallel with Feishu load.
     // Assessment store is a separate PG database — no dependency on Feishu data.
@@ -2036,7 +2261,7 @@ export class FeishuRepository {
     // without sharing another actor's response.
     if (this.understandingRefreshInFlight.has(customerId)) return this.getCustomerUnderstanding(actorId, customerId)
     const queuedAt = Date.now()
-    const request = this.customerWriteQueue.run(customerId, () => this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt }))
+    const request = this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt })
     this.understandingRefreshInFlight.set(customerId, request)
     try { return await request } finally {
       if (this.understandingRefreshInFlight.get(customerId) === request) this.understandingRefreshInFlight.delete(customerId)
@@ -2143,7 +2368,7 @@ export class FeishuRepository {
       return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
     }
     const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
-    const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status)
+    const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status))
     const processingWriteStartedAt = Date.now()
     try {
       await withinUnderstandingRefreshBudget(() => writeMeta(processingMeta), generationDeadline, 'UNDERSTANDING_METADATA_WRITE_TIMEOUT')
@@ -2248,7 +2473,9 @@ export class FeishuRepository {
     const context = buildCustomerSalesContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, conflicts, enrollments, products, sessions, safetyAssessment: customerRecord.safety })
     const storedMeta = customerRecord.salesUnderstandingMeta || {}
     const fresh = storedMeta.status === 'FRESH' && storedMeta.inputFingerprint === context.input_fingerprint && storedMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION
-    const status = fresh ? 'FRESH' : storedMeta.status === 'PROCESSING' ? 'PROCESSING' : storedMeta.status === 'FAILED' ? 'FAILED' : 'STALE'
+    const processingExpiry = storedMeta.processingExpiresAt ? new Date(storedMeta.processingExpiresAt).getTime() : storedMeta.updatedAt ? new Date(storedMeta.updatedAt).getTime() + 45_000 : 0
+    const processingActive = storedMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry
+    const status = fresh ? 'FRESH' : processingActive ? 'PROCESSING' : storedMeta.status === 'FAILED' && storedMeta.inputFingerprint === context.input_fingerprint ? 'FAILED' : 'STALE'
     const salesUnderstanding = customerRecord.salesUnderstanding
       ? applyAbilityEvidenceGate(applyWillingnessEvidenceGate(customerRecord.salesUnderstanding, { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       : createLocalCustomerSalesUnderstanding(context)
@@ -2257,7 +2484,12 @@ export class FeishuRepository {
   }
 
   async refreshCustomerSalesUnderstanding(actorId, customerId, { force = false } = {}) {
-    return this.customerWriteQueue.run(customerId, () => this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force }))
+    if (this.salesUnderstandingRefreshInFlight.has(customerId)) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force })
+    this.salesUnderstandingRefreshInFlight.set(customerId, request)
+    try { return await request } finally {
+      if (this.salesUnderstandingRefreshInFlight.get(customerId) === request) this.salesUnderstandingRefreshInFlight.delete(customerId)
+    }
   }
 
   async refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
@@ -2275,8 +2507,8 @@ export class FeishuRepository {
     const context = buildCustomerSalesContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, conflicts, enrollments, products: database.products, sessions, safetyAssessment: customerRecord.safety })
     const inputFingerprint = context.input_fingerprint
     const currentMeta = customerRecord.salesUnderstandingMeta || {}
-    const processingAge = currentMeta.updatedAt ? Date.now() - new Date(currentMeta.updatedAt).getTime() : Number.POSITIVE_INFINITY
-    if (!force && currentMeta.status === 'PROCESSING' && processingAge >= 0 && processingAge < 5 * 60 * 1000) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const processingExpiry = currentMeta.processingExpiresAt ? new Date(currentMeta.processingExpiresAt).getTime() : currentMeta.updatedAt ? new Date(currentMeta.updatedAt).getTime() + 45_000 : 0
+    if (!force && currentMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
     const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
     const reservationResult = await this.aiBudgetGuard.reserve({
@@ -2291,8 +2523,8 @@ export class FeishuRepository {
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     await this.aiBudgetGuard.markAttempted(reservation)
-    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), payload: customerRecord.salesUnderstanding || null }
-    const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status)
+    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(Date.now() + 45_000).toISOString(), payload: customerRecord.salesUnderstanding || null }
+    const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status))
     await writeMeta(processingMeta).catch(async (error) => {
       await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
       throw error
@@ -2300,24 +2532,25 @@ export class FeishuRepository {
     const startedAt = Date.now()
     let refreshError = null
     let modelUsage = { inputTokens: 0, outputTokens: 0 }
+    let callId = null
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
-      const callId = getCurrentCallId()
+      callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
-      const freshMeta = { ...processingMeta, status: 'FRESH', generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
+      const freshMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
       await writeMeta(freshMeta)
       this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING', customerId, actorId)
       return this.getCustomerSalesUnderstanding(actorId, customerId)
     } catch (error) {
       refreshError = error
-      const failedMeta = { ...processingMeta, status: 'FAILED', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
+      const failedMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
       await writeMeta(failedMeta).catch(() => {})
       throw error
     } finally {
-      modelUsage = consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }
+      modelUsage = callId ? (consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }) : { inputTokens: 0, outputTokens: 0 }
       await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: true, inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
         this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
         if (!refreshError) throw completionError
