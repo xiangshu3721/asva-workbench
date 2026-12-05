@@ -2261,7 +2261,7 @@ export class FeishuRepository {
     // without sharing another actor's response.
     if (this.understandingRefreshInFlight.has(customerId)) return this.getCustomerUnderstanding(actorId, customerId)
     const queuedAt = Date.now()
-    const request = this.customerWriteQueue.run(customerId, () => this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt }))
+    const request = this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt })
     this.understandingRefreshInFlight.set(customerId, request)
     try { return await request } finally {
       if (this.understandingRefreshInFlight.get(customerId) === request) this.understandingRefreshInFlight.delete(customerId)
@@ -2368,7 +2368,7 @@ export class FeishuRepository {
       return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
     }
     const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
-    const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status)
+    const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status))
     const processingWriteStartedAt = Date.now()
     try {
       await withinUnderstandingRefreshBudget(() => writeMeta(processingMeta), generationDeadline, 'UNDERSTANDING_METADATA_WRITE_TIMEOUT')
@@ -2482,7 +2482,12 @@ export class FeishuRepository {
   }
 
   async refreshCustomerSalesUnderstanding(actorId, customerId, { force = false } = {}) {
-    return this.customerWriteQueue.run(customerId, () => this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force }))
+    if (this.salesUnderstandingRefreshInFlight.has(customerId)) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force })
+    this.salesUnderstandingRefreshInFlight.set(customerId, request)
+    try { return await request } finally {
+      if (this.salesUnderstandingRefreshInFlight.get(customerId) === request) this.salesUnderstandingRefreshInFlight.delete(customerId)
+    }
   }
 
   async refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
@@ -2517,7 +2522,7 @@ export class FeishuRepository {
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     await this.aiBudgetGuard.markAttempted(reservation)
     const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), payload: customerRecord.salesUnderstanding || null }
-    const writeMeta = (meta) => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status)
+    const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status))
     await writeMeta(processingMeta).catch(async (error) => {
       await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
       throw error
@@ -2525,9 +2530,10 @@ export class FeishuRepository {
     const startedAt = Date.now()
     let refreshError = null
     let modelUsage = { inputTokens: 0, outputTokens: 0 }
+    let callId = null
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
-      const callId = getCurrentCallId()
+      callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
@@ -2542,7 +2548,7 @@ export class FeishuRepository {
       await writeMeta(failedMeta).catch(() => {})
       throw error
     } finally {
-      modelUsage = consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }
+      modelUsage = callId ? (consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }) : { inputTokens: 0, outputTokens: 0 }
       await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: true, inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
         this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
         if (!refreshError) throw completionError
