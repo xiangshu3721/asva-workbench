@@ -1148,7 +1148,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const requestSequence = ++oneLineSequenceRef.current
     const clientSnapshotFingerprint = currentOneLineFingerprint
     const previous = current?.value || cached || null
-    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    const isPolling = forceRead && (current?.value?.status === 'PROCESSING' || customer.oneLineUnderstandingStatus === 'PROCESSING')
     if (!isPolling) setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, async () => {
@@ -1269,7 +1269,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const clientSnapshotFingerprint = currentOneLineFingerprint
     const startedAt = performance.now()
     const previous = current?.value || cached || null
-    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    const isPolling = forceRead && (current?.value?.status === 'PROCESSING' || customer.understandingStatus === 'PROCESSING')
     if (!isPolling) setUnderstandingByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, async () => {
@@ -1348,7 +1348,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     }
     const requestSequence = ++salesSequenceRef.current
     const previous = current?.value || cached || null
-    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    const isPolling = forceRead && (current?.value?.status === 'PROCESSING' || customer.salesUnderstandingStatus === 'PROCESSING')
     if (!isPolling) setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS, force: forceRead })
@@ -1414,7 +1414,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   useEffect(() => { void loadOneLineUnderstanding() }, [customer.id, currentOneLineFingerprint, props.profileRefreshRevision])
   useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])
   useEffect(() => {
-    if (oneLineResponse?.status !== 'PROCESSING' || oneLineRefreshing) return
+    if ((oneLineResponse?.status !== 'PROCESSING' && !( !oneLineResponse && customer.oneLineUnderstandingStatus === 'PROCESSING')) || oneLineRefreshing) return
     let active = true
     let timer: number | undefined
     const poll = async () => {
@@ -1425,7 +1425,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer) }
   }, [oneLineResponse?.status, oneLineRefreshing, customer.id])
   useEffect(() => {
-    if (understandingView !== 'consultation' || understandingResponse?.status !== 'PROCESSING' || understandingRefreshing) return
+    if (understandingView !== 'consultation' || (understandingResponse?.status !== 'PROCESSING' && !( !understandingResponse && customer.understandingStatus === 'PROCESSING')) || understandingRefreshing) return
     let active = true
     let timer: number | undefined
     const poll = async () => {
@@ -1436,7 +1436,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer) }
   }, [understandingView, understandingResponse?.status, understandingRefreshing, customer.id])
   useEffect(() => {
-    if (understandingView !== 'sales' || salesResponse?.status !== 'PROCESSING' || salesRefreshing) return
+    if (understandingView !== 'sales' || (salesResponse?.status !== 'PROCESSING' && !( !salesResponse && customer.salesUnderstandingStatus === 'PROCESSING')) || salesRefreshing) return
     let active = true
     let timer: number | undefined
     const poll = async () => {
