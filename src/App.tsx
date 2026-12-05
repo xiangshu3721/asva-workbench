@@ -1134,26 +1134,27 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const oneLineRefreshing = oneLineRefreshingCustomerId === customer.id
   const understandingRefreshing = understandingRefreshingCustomerId === customer.id
   const salesRefreshing = salesRefreshingCustomerId === customer.id
-  const loadOneLineUnderstanding = async () => {
+  const loadOneLineUnderstanding = async (forceRead = false) => {
     const requestCustomerId = customer.id
     const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}:${props.profileRefreshRevision}`
     const current = oneLineByCustomerId[requestCustomerId]
     const cached = props.resourceCache.get<CustomerOneLineUnderstandingResponse>(cacheKey)
     const cachedEntry = props.resourceCache.getEntry<CustomerOneLineUnderstandingResponse>(cacheKey)
     const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS)
-    if (cached && cachedFresh) {
+    if (cached && cachedFresh && !forceRead) {
       setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
       return
     }
     const requestSequence = ++oneLineSequenceRef.current
     const clientSnapshotFingerprint = currentOneLineFingerprint
     const previous = current?.value || cached || null
-    setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
+    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    if (!isPolling) setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, async () => {
         const response = await props.onGetOneLineUnderstanding(requestCustomerId)
         return { ...response, meta: { ...response.meta, clientSnapshotFingerprint } }
-      }, { ttlMs: DATABASE_TTL_MS })
+      }, { ttlMs: DATABASE_TTL_MS, force: forceRead })
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return
       setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: { ...(state[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
     } catch (error) {
@@ -1241,7 +1242,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       if (activeCustomerIdRef.current === requestCustomerId && understandingSequenceRef.current === requestSequence) setUnderstandingRefreshingCustomerId(null)
     })
   }
-  const loadUnderstanding = async () => {
+  const loadUnderstanding = async (forceRead = false) => {
     const requestCustomerId = customer.id
     const cacheKey = customerUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentConsultationFingerprint)
     const current = understandingByCustomerId[requestCustomerId]
@@ -1257,7 +1258,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       ttlMs: DATABASE_TTL_MS,
     })
     const cachedFresh = cacheDecision.reuse
-    if (cached && cachedFresh) {
+    if (cached && cachedFresh && !forceRead) {
       const requestSequence = ++understandingSequenceRef.current
       setUnderstandingByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
       autoRefreshStaleUnderstanding(cached, requestCustomerId, requestSequence)
@@ -1268,12 +1269,13 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const clientSnapshotFingerprint = currentOneLineFingerprint
     const startedAt = performance.now()
     const previous = current?.value || cached || null
-    setUnderstandingByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
+    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    if (!isPolling) setUnderstandingByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, async () => {
         const response = await props.onGetUnderstanding(requestCustomerId)
         return { ...response, meta: { ...response.meta, clientSnapshotFingerprint, consultationClientFingerprint: currentConsultationFingerprint } }
-      }, { ttlMs: DATABASE_TTL_MS, force: cacheDecision.forceRead })
+      }, { ttlMs: DATABASE_TTL_MS, force: forceRead || cacheDecision.forceRead })
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: understandingSequenceRef.current, responseCustomerId: result.customerId })) return
       setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
       autoRefreshStaleUnderstanding(result, requestCustomerId, requestSequence)
@@ -1332,23 +1334,24 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     return result
   }
   const setWorkspaceCache = (customerId: string, workspace: SourceWorkspace) => { props.resourceCache.set(sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customerId), workspace) }
-  const loadSalesUnderstanding = async () => {
+  const loadSalesUnderstanding = async (forceRead = false) => {
     const requestCustomerId = customer.id
     const cacheKey = customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId)
     const current = salesByCustomerId[requestCustomerId]
     const cached = props.resourceCache.get<CustomerSalesUnderstandingResponse>(cacheKey)
     const cachedEntry = props.resourceCache.getEntry<CustomerSalesUnderstandingResponse>(cacheKey)
     const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS)
-    if (cached && cachedFresh) {
+    if (cached && cachedFresh && !forceRead) {
       setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
       logAppPerformance('CUSTOMER_SALES_UNDERSTANDING_CACHE_HIT', { hit: true })
       return
     }
     const requestSequence = ++salesSequenceRef.current
     const previous = current?.value || cached || null
-    setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
+    const isPolling = forceRead && current?.value?.status === 'PROCESSING'
+    if (!isPolling) setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
-      const result = await props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS })
+      const result = await props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS, force: forceRead })
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
       setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
     } catch (error) {
@@ -1392,6 +1395,9 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       props.resourceCache.set(cacheKey, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
       setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+    } catch (error) {
+      if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+      throw error
     } finally {
       if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesRefreshingCustomerId(null)
     }
@@ -1402,8 +1408,8 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   }, [])
   const changeUnderstandingView = (next: 'consultation' | 'sales') => {
     setUnderstandingView(next)
-    if (next === 'consultation') void loadUnderstanding()
-    else void loadSalesUnderstanding()
+    if (next === 'consultation') void loadUnderstanding(true)
+    else void loadSalesUnderstanding(true)
   }
   useEffect(() => { void loadOneLineUnderstanding() }, [customer.id, currentOneLineFingerprint, props.profileRefreshRevision])
   useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])
