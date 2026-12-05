@@ -53,6 +53,7 @@ jobs:
         run: |
           for database in asva_assessment_test asva_assessment_http_e2e asva_assessment_v101; do
             createdb "$database"
+            psql --dbname "$database" --command "CREATE TABLE public.asva_config (key text PRIMARY KEY, value text NOT NULL, created_at timestamptz DEFAULT CURRENT_TIMESTAMP, updated_at timestamptz DEFAULT CURRENT_TIMESTAMP); INSERT INTO public.asva_config (key, value) VALUES ('encryption_key', 'ci_synthetic_assessment_key_1234567890')"
             for migration in \
               cloudbase/migrations/20261124180000_asva_assessment_bindings.sql \
               cloudbase/migrations/20261125200000_asva_assessment_ux_optimization.sql \
