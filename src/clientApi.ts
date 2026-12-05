@@ -338,6 +338,7 @@ export const CLIENT_ON_DEMAND_PROCESS_TIMEOUT_MS = 100_000
 // failure state instead of an endless wait.
 export const CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS = 50_000
 export const CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS = 28_000
+export const CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS = 50_000
 const CUSTOMER_SAVE_STATUS_DELAYS_MS = [0, 500, 1000, 2000, 4000]
 
 export function emptyOperationsOverview(range: OperationsRange): OperationsOverview {
@@ -514,7 +515,9 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
         ? CLIENT_ON_DEMAND_PROCESS_TIMEOUT_MS
         : /\/one-line-understanding\/refresh$/.test(path) && method === 'POST'
         ? CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS
-        : /\/understanding\/refresh$/.test(path) && method === 'POST'
+        : /\/sales-understanding\/refresh$/.test(path) && method === 'POST'
+          ? CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS
+          : /\/understanding\/refresh$/.test(path) && method === 'POST'
           ? CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS
       : path === '/api/customers' && method === 'POST'
         ? CLIENT_CUSTOMER_SAVE_TIMEOUT_MS
