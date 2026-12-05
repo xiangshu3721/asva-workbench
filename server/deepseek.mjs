@@ -497,7 +497,7 @@ export async function createCustomerOneLineUnderstanding(input) {
   const replaceEvidenceIds = (value) => {
     if (Array.isArray(value)) return value.map(replaceEvidenceIds)
     if (!value || typeof value !== 'object') return value
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'evidence_ids' ? item.map((id) => idToAlias.get(id)).filter(Boolean) : replaceEvidenceIds(item)]))
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'evidence_ids' ? (Array.isArray(item) ? item.map((id) => idToAlias.get(id)).filter(Boolean) : []) : replaceEvidenceIds(item)]))
   }
   const redactValues = [...new Set((input?.redactValues || []).filter((value) => value !== null && value !== undefined && String(value) !== '').map(String))]
   const redact = (value) => {
