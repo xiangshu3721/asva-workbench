@@ -63,7 +63,7 @@ describe('consultation refresh client reliability', () => {
     expect(source).toContain('const currentConsultationFingerprint = localConsultationTopics.source_fingerprint || currentOneLineFingerprint')
     expect(source).toContain('client-${clientFingerprint}')
     expect(source).toContain("useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])")
-    expect(source).toContain('force: cacheDecision.forceRead')
+    expect(source).toContain('force: forceRead || cacheDecision.forceRead')
     expect(source).toContain('consultationClientFingerprint: currentConsultationFingerprint')
     expect(source).toContain('clientSnapshotFingerprint: currentOneLineFingerprint')
     expect(source).toContain('currentConsultationTopics(scopedResponse, fallbackTopics)')
