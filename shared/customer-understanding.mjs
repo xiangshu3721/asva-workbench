@@ -2,8 +2,8 @@ import { materializeCustomerProfile, summaryInputFingerprint } from './profile-m
 import { buildConsultationInputSnapshot } from './consultation-input-snapshot.mjs'
 import { buildConsultationTopics } from './consultation-topics.mjs'
 
-export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.6'
-export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.6-consultation-only'
+export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.5'
+export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.5-multisource-assessment'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION = 'customer-one-line-understanding-v1'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION = 'one-line-understanding-v1.0'
 export const CONTEXT_DENSITY_POLICY_VERSION = 'DENSITY_V1'
@@ -501,7 +501,7 @@ export function qualityCheckCustomerUnderstanding(value, { evidenceIds = [], ope
   const errors = []
   const allowed = new Set(evidenceIds)
   const groundingCandidates = []
-  for (const key of ['top_issues', 'current_life_phase', 'current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions']) {
+  for (const key of ['one_line_understanding', 'top_issues', 'current_life_phase', 'current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions']) {
     const list = key === 'one_line_understanding' || key === 'current_life_phase' ? [value?.[key]].filter(Boolean) : (value?.[key] || [])
     groundingCandidates.push(...list)
   }
