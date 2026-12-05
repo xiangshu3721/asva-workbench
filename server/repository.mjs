@@ -1196,14 +1196,14 @@ function customerOneLineUnderstandingResponse({ customerId, customerRecord, cont
 }
 
 export class FeishuRepository {
-  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.customerAiSourceCache = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
+  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.customerAiSourceCache = new Map(); this.customerAiSourceInFlight = new Map(); this.customerAiSourceGeneration = 0; this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
   audit(operation, targetId, operatorId, result = 'SUCCESS', error = '') {
     const entry = { operation, target_id: targetId || '', operator_id: operatorId || '', result, error_code: error ? 'OPERATION_FAILED' : undefined, timestamp: now() }
     this.auditLogs.unshift(entry)
     if (this.auditLogs.length > 200) this.auditLogs.length = 200
     console.info('[ASVA_AUDIT]', JSON.stringify(entry))
   }
-  invalidateDatabaseCache() { this.databaseCache.data = null; this.databaseCache.savedAt = 0; this.databaseCache.promise = null; this.databaseCache.generation += 1; this.directoryCache.data = null; this.directoryCache.savedAt = 0; this.directoryCache.promise = null; this.directoryCache.generation += 1; this.staffCache.data = null; this.staffCache.savedAt = 0; this.staffCache.promise = null; this.staffCache.generation += 1; this.customerAiSourceCache.clear() }
+  invalidateDatabaseCache() { this.databaseCache.data = null; this.databaseCache.savedAt = 0; this.databaseCache.promise = null; this.databaseCache.generation += 1; this.directoryCache.data = null; this.directoryCache.savedAt = 0; this.directoryCache.promise = null; this.directoryCache.generation += 1; this.staffCache.data = null; this.staffCache.savedAt = 0; this.staffCache.promise = null; this.staffCache.generation += 1; this.customerAiSourceCache.clear(); this.customerAiSourceInFlight.clear(); this.customerAiSourceGeneration += 1 }
 
   startAutomaticProcessingRecovery() {
     // Recovery is intentionally not timer-driven. The HTTP module must not
@@ -1649,76 +1649,111 @@ export class FeishuRepository {
     }
   }
 
-  async loadCustomerAiWorkspace(customerId, { sales = false, force = false, actorId = '' } = {}) {
+  async loadCustomerAiWorkspace(customerId, { sales = false, refreshSource = false, actorId = '' } = {}) {
     // Tests and injected repositories keep their supplied in-memory source. In
-    // production, AI refreshes use a customer-scoped projection instead of the
-    // 11-table dashboard read. The projection is shared by the three views for
-    // a short TTL, while their generated-result caches remain independent.
-    if (this.load !== FeishuRepository.prototype.load) return this.load({ force })
+    // production, AI refreshes use customer-scoped projections instead of the
+    // 11-table dashboard read. refreshSource is intentionally separate from
+    // the model-refresh force flag: manual regeneration must not force a raw
+    // Feishu read when the customer snapshot is still valid.
+    if (this.load !== FeishuRepository.prototype.load) return this.load()
+    const generation = this.customerAiSourceGeneration
+    const baseWorkspace = await this.loadCustomerAiBase(customerId, { refreshSource, actorId })
+    if (generation !== this.customerAiSourceGeneration) return this.loadCustomerAiWorkspace(customerId, { sales, refreshSource: true, actorId })
+    if (!sales) return cloneDatabase(baseWorkspace)
+    const salesWorkspace = await this.loadCustomerAiSales(customerId, baseWorkspace, { refreshSource })
+    if (generation !== this.customerAiSourceGeneration) return this.loadCustomerAiWorkspace(customerId, { sales, refreshSource: true, actorId })
+    return cloneDatabase(salesWorkspace)
+  }
+
+  async loadCustomerAiBase(customerId, { refreshSource = false, actorId = '' } = {}) {
+    const cacheKey = `${customerId}:base`
+    const cached = this.customerAiSourceCache.get(cacheKey)
+    if (!refreshSource && cached && Date.now() - cached.savedAt < 15_000) return cloneDatabase(cached.data)
+    if (!refreshSource && this.customerAiSourceInFlight.has(cacheKey)) return cloneDatabase(await this.customerAiSourceInFlight.get(cacheKey))
+    const generation = this.customerAiSourceGeneration
+    const scoped = (table, field, pageSize = 200) => table
+      ? this.archiveSearch(table, feishuEqualsFilter(mapField(field, 'customer_id'), customerId), { pageSize })
+      : Promise.resolve([])
+    const request = (async () => {
+      const [customerRows, staffRows, sourceRows, evidenceRows, conflictRows, serviceRows] = await Promise.all([
+        scoped(config.feishu.tables.customers, 'customers', 1),
+        config.feishu.tables.staff ? this.loadStaffRecords() : Promise.resolve([]),
+        scoped(stage2Table('sourceRecords'), 'sourceRecords'),
+        scoped(stage2Table('evidenceItems'), 'evidenceItems'),
+        scoped(stage2Table('evidenceConflicts'), 'evidenceConflicts'),
+        scoped(config.feishu.tables.serviceRecords, 'serviceRecords'),
+      ])
+      const customers = customerRows.map(customer)
+      const sourceRecords = sourceRows.map(sourceRecord)
+      const allEvidenceItems = evidenceRows.map(evidenceItem)
+      const evidenceItems = allEvidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' || item.reviewStatus !== 'PENDING_REVIEW' || sourceRecords.find((source) => source.id === item.sourceId)?.lastBatchId === item.extractionBatchId)
+      const conflicts = conflictRows.map(conflictRecord).filter((item) => evidenceItems.some((evidence) => evidence.id === item.newEvidenceId || evidence.id === item.currentEvidenceId))
+      const staff = Array.isArray(staffRows) && staffRows.length && staffRows[0]?.fields ? staffRows.map(staff) : staffRows
+      const actor = staff.find((item) => item.id === actorId) || staff[0]
+      for (const item of customers) {
+        const customerEvidence = evidenceItems.filter((evidence) => evidence.customerId === item.id)
+        item.profileMaterialization = materializeCustomerProfile({ customer: item, evidenceItems: profileMaterializationEvidence({ evidenceItems: customerEvidence, sourceRecords, customer: item, actor }) })
+      }
+      return {
+        staff,
+        customers,
+        appointments: [],
+        sessions: serviceRows.map(service),
+        followups: [],
+        products: [],
+        enrollments: [],
+        profileChanges: [],
+        sourceRecords,
+        evidenceItems,
+        profileUpdateProposals: [],
+        evidenceConflicts: conflicts,
+        _rows: { appointments: [], customers: customerRows, services: serviceRows, staff: Array.isArray(staffRows) && staffRows[0]?.fields ? staffRows : [], products: [], enrollments: [], profileChanges: [], sourceRecords, evidenceItems, profileUpdateProposals: [], evidenceConflicts: conflictRows },
+      }
+    })()
+    this.customerAiSourceInFlight.set(cacheKey, request)
+    try {
+      const workspace = await request
+      if (generation === this.customerAiSourceGeneration) this.customerAiSourceCache.set(cacheKey, { savedAt: Date.now(), data: cloneDatabase(workspace) })
+      return cloneDatabase(workspace)
+    } finally {
+      if (this.customerAiSourceInFlight.get(cacheKey) === request) this.customerAiSourceInFlight.delete(cacheKey)
+    }
+  }
+
+  async loadCustomerAiSales(customerId, baseWorkspace, { refreshSource = false } = {}) {
+    const cacheKey = `${customerId}:sales`
+    const cached = this.customerAiSourceCache.get(cacheKey)
+    if (!refreshSource && cached && Date.now() - cached.savedAt < 15_000) return cloneDatabase(cached.data)
+    if (!refreshSource && this.customerAiSourceInFlight.has(cacheKey)) return cloneDatabase(await this.customerAiSourceInFlight.get(cacheKey))
+    const generation = this.customerAiSourceGeneration
     const scoped = (table, field, pageSize = 200) => table
       ? this.archiveSearch(table, feishuEqualsFilter(mapField(field, 'customer_id'), customerId), { pageSize })
       : Promise.resolve([])
     const allRows = (table, pageSize = 200) => table
       ? this.archiveSearch(table, { conjunction: 'and', conditions: [] }, { pageSize })
       : Promise.resolve([])
-    const baseKey = `${customerId}:base`
-    const cachedBase = this.customerAiSourceCache.get(baseKey)
-    let baseWorkspace = !force && cachedBase && Date.now() - cachedBase.savedAt < 15_000 ? cloneDatabase(cachedBase.data) : null
-    if (!baseWorkspace) {
-    const [customerRows, staffRows, sourceRows, evidenceRows, conflictRows, serviceRows] = await Promise.all([
-      scoped(config.feishu.tables.customers, 'customers', 1),
-      config.feishu.tables.staff ? this.loadStaffRecords() : Promise.resolve([]),
-      scoped(stage2Table('sourceRecords'), 'sourceRecords'),
-      scoped(stage2Table('evidenceItems'), 'evidenceItems'),
-      scoped(stage2Table('evidenceConflicts'), 'evidenceConflicts'),
-      scoped(config.feishu.tables.serviceRecords, 'serviceRecords'),
-    ])
-    const customers = customerRows.map(customer)
-    const sourceRecords = sourceRows.map(sourceRecord)
-    const allEvidenceItems = evidenceRows.map(evidenceItem)
-    const evidenceItems = allEvidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' || item.reviewStatus !== 'PENDING_REVIEW' || sourceRecords.find((source) => source.id === item.sourceId)?.lastBatchId === item.extractionBatchId)
-    const conflicts = conflictRows.map(conflictRecord).filter((item) => evidenceItems.some((evidence) => evidence.id === item.newEvidenceId || evidence.id === item.currentEvidenceId))
-    const staff = Array.isArray(staffRows) && staffRows.length && staffRows[0]?.fields ? staffRows.map(staff) : staffRows
-    const actor = staff.find((item) => item.id === actorId) || staff[0]
-    for (const item of customers) {
-      const customerEvidence = evidenceItems.filter((evidence) => evidence.customerId === item.id)
-      item.profileMaterialization = materializeCustomerProfile({ customer: item, evidenceItems: profileMaterializationEvidence({ evidenceItems: customerEvidence, sourceRecords, customer: item, actor }) })
+    const request = (async () => {
+      const [appointmentRows, enrollmentRows, productRows] = await Promise.all([
+        scoped(config.feishu.tables.appointments, 'appointments'),
+        scoped(config.feishu.tables.enrollments, 'enrollments'),
+        allRows(config.feishu.tables.products),
+      ])
+      return {
+        ...baseWorkspace,
+        appointments: appointmentRows.map(appointment),
+        products: productRows.map(product),
+        enrollments: enrollmentRows.map(enrollment),
+        _rows: { ...baseWorkspace._rows, appointments: appointmentRows, products: productRows, enrollments: enrollmentRows },
+      }
+    })()
+    this.customerAiSourceInFlight.set(cacheKey, request)
+    try {
+      const workspace = await request
+      if (generation === this.customerAiSourceGeneration) this.customerAiSourceCache.set(cacheKey, { savedAt: Date.now(), data: cloneDatabase(workspace) })
+      return cloneDatabase(workspace)
+    } finally {
+      if (this.customerAiSourceInFlight.get(cacheKey) === request) this.customerAiSourceInFlight.delete(cacheKey)
     }
-    baseWorkspace = {
-      staff,
-      customers,
-      appointments: [],
-      sessions: serviceRows.map(service),
-      followups: [],
-      products: [],
-      enrollments: [],
-      profileChanges: [],
-      sourceRecords,
-      evidenceItems,
-      profileUpdateProposals: [],
-      evidenceConflicts: conflicts,
-      _rows: { appointments: [], customers: customerRows, services: serviceRows, staff: Array.isArray(staffRows) && staffRows[0]?.fields ? staffRows : [], products: [], enrollments: [], profileChanges: [], sourceRecords, evidenceItems, profileUpdateProposals: [], evidenceConflicts: conflictRows },
-    }
-    this.customerAiSourceCache.set(baseKey, { savedAt: Date.now(), data: cloneDatabase(baseWorkspace) })
-    }
-    if (!sales) return cloneDatabase(baseWorkspace)
-    const salesKey = `${customerId}:sales`
-    const cachedSales = this.customerAiSourceCache.get(salesKey)
-    if (!force && cachedSales && Date.now() - cachedSales.savedAt < 15_000) return cloneDatabase(cachedSales.data)
-    const [appointmentRows, enrollmentRows, productRows] = await Promise.all([
-      scoped(config.feishu.tables.appointments, 'appointments'),
-      scoped(config.feishu.tables.enrollments, 'enrollments'),
-      allRows(config.feishu.tables.products),
-    ])
-    const workspace = {
-      ...baseWorkspace,
-      appointments: appointmentRows.map(appointment),
-      products: productRows.map(product),
-      enrollments: enrollmentRows.map(enrollment),
-      _rows: { ...baseWorkspace._rows, appointments: appointmentRows, products: productRows, enrollments: enrollmentRows },
-    }
-    this.customerAiSourceCache.set(salesKey, { savedAt: Date.now(), data: cloneDatabase(workspace) })
-    return cloneDatabase(workspace)
   }
 
   async loadAutomaticArchiveWorkspace(customerId, actorId) {
@@ -2121,7 +2156,7 @@ export class FeishuRepository {
   }
 
   async getCustomerRefreshStatus(actorId, customerId, requestId) {
-    const database = await this.load()
+    const database = await this.loadCustomerAiWorkspace(customerId, { actorId })
     if (!scope(database, actorId).customers.some((item) => item.id === customerId)) throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
     const normalizedRequestId = String(requestId || '').trim()
     if (!normalizedRequestId) throw Object.assign(new Error('刷新请求编号无效'), { code: 'REFRESH_REQUEST_ID_INVALID', status: 400 })

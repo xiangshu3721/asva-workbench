@@ -14,7 +14,8 @@ describe('R043 customer archive and understanding persistence', () => {
   })
 
   it('restores persisted consultation understanding with a read on customer mount', () => {
-    expect(appSource).toContain('useEffect(() => { void loadOneLineUnderstanding(); void loadUnderstanding() }, [customer.id, currentOneLineFingerprint, currentConsultationFingerprint, props.profileRefreshRevision])')
+    expect(appSource).toContain('useEffect(() => { void loadOneLineUnderstanding() }, [customer.id, currentOneLineFingerprint, props.profileRefreshRevision])')
+    expect(appSource).toContain('useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])')
     expect(appSource).toContain('const result = await props.resourceCache.load(cacheKey, async () =>')
     expect(appSource).not.toContain("setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: undefined")
   })
