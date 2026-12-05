@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS, createHttpApi } from './clientApi'
+import { CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS, CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS, createHttpApi } from './clientApi'
 import { readFileSync } from 'node:fs'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
@@ -16,6 +16,30 @@ describe('consultation refresh client reliability', () => {
     const pending = expect(createHttpApi('http://127.0.0.1:8788').refreshCustomerUnderstanding('STAFF-1', 'CUS-1', true)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
     await vi.advanceTimersByTimeAsync(CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS)
     await pending
+  })
+
+  it('uses a shorter bounded timeout for the independent one-line refresh endpoint', async () => {
+    expect(CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS).toBe(28_000)
+    expect(CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS).toBeLessThan(CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS)
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = expect(createHttpApi('http://127.0.0.1:8788').refreshCustomerOneLineUnderstanding('STAFF-1', 'CUS-1', true)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
+    await vi.advanceTimersByTimeAsync(CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS)
+    await pending
+  })
+
+  it('keeps one-line, consultation, and sales refresh state and handlers independent', () => {
+    const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+    expect(source).toContain('const [oneLineByCustomerId, setOneLineByCustomerId]')
+    expect(source).toContain('const [oneLineRefreshingCustomerId, setOneLineRefreshingCustomerId]')
+    expect(source).toContain('const oneLineRefreshing = oneLineRefreshingCustomerId === customer.id')
+    expect(source).toContain('onRefresh={() => { void refreshOneLineUnderstanding(true).catch(')
+    expect(source).toContain('onRefresh={() => { void refreshUnderstanding(true).catch(')
+    expect(source).toContain('onSalesRefresh={() => refreshSalesUnderstanding(true)}')
+    expect(source).toContain('refs={oneLineResponse?.evidence_refs || []}')
+    expect(source).not.toContain('refs={understandingResponse?.evidence_refs || []} loading={understandingLoading} processing={understandingProcessing}')
   })
 
   it('keeps the floating assistant removed and automatically refreshes stale understanding only when base data changes, not prompt version or assessments', () => {
@@ -69,8 +93,10 @@ describe('consultation refresh client reliability', () => {
 
   it('handles refresh errors from both buttons without unhandled rejections', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-    const handled = source.match(/onRefresh=\{\(\) => \{ void refreshUnderstanding\(true\)\.catch\(\(\) => \{/g)
-    expect(handled).toHaveLength(2)
+    const oneLineHandled = source.match(/onRefresh=\{\(\) => \{ void refreshOneLineUnderstanding\(true\)\.catch\(\(\) => \{/g)
+    const consultationHandled = source.match(/onRefresh=\{\(\) => \{ void refreshUnderstanding\(true\)\.catch\(\(\) => \{/g)
+    expect(oneLineHandled).toHaveLength(1)
+    expect(consultationHandled).toHaveLength(1)
   })
 
   it('shows elapsed refresh progress and exposes a verified successful result', () => {
