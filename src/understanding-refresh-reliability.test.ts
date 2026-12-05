@@ -33,12 +33,13 @@ describe('consultation refresh client reliability', () => {
 
   it('keys consultation cache by current source fingerprint, refreshes on client changes, and protects previous AI fingerprint', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-    expect(source).toContain('const currentConsultationFingerprint = localConsultationTopics.source_fingerprint || currentOneLineFingerprint')
+    expect(source).toContain('const currentConsultationFingerprint = localConsultationTopics.source_fingerprint || `consultation:${customer.id}:${customer.profileVersion || 0}`')
     expect(source).toContain('client-${clientFingerprint}')
     expect(source).toContain('useEffect(() => { void loadOneLineUnderstanding(); void loadUnderstanding() }, [customer.id, currentOneLineFingerprint, currentConsultationFingerprint, props.profileRefreshRevision])')
     expect(source).toContain('force: cacheDecision.forceRead')
     expect(source).toContain('consultationClientFingerprint: currentConsultationFingerprint')
-    expect(source).toContain('clientSnapshotFingerprint: currentOneLineFingerprint')
+    expect(source).not.toContain('clientSnapshotFingerprint: currentOneLineFingerprint')
+    expect(source).toContain(': localOneLine')
     expect(source).toContain('currentConsultationTopics(scopedResponse, fallbackTopics)')
   })
 

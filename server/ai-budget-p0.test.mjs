@@ -63,7 +63,7 @@ function guard(shared) {
 }
 
 function request(operationId, requestId, sourceId = 'customer:CUS-1') {
-  return { operationId, requestId, sourceId, sourceVersion: 'fingerprint-1', actorId: 'STAFF-1', dailyLimit: 10, maxConcurrent: 2, leaseSeconds: 60 }
+  return { operationId, requestId, sourceId, sourceVersion: 'fingerprint-1', actorId: 'STAFF-1', dailyLimit: 10, maxConcurrent: 3, leaseSeconds: 60 }
 }
 
 describe('ASVA P0 request-scoped AI budget guard', () => {
@@ -102,13 +102,30 @@ describe('ASVA P0 request-scoped AI budget guard', () => {
     expect(shared.docs.get('control')).toMatchObject({ used: 1, active: 0 })
   })
 
-  it('supports two different customers within the shared concurrency limit', async () => {
+  it('supports three independent customer/view tasks within the shared concurrency limit', async () => {
     const shared = memoryRpc(); const budget = guard(shared)
     const first = await budget.reserve(request('op-c1', 'REQ-C1', 'customer:CUS-1'))
     const second = await budget.reserve(request('op-c2', 'REQ-C2', 'customer:CUS-2'))
+    const third = await budget.reserve({ ...request('op-c3', 'REQ-C3', 'customer:CUS-3'), sourceId: 'customer:CUS-3:sales' })
     expect(first.duplicate).toBe(false)
     expect(second.duplicate).toBe(false)
-    expect(shared.docs.get('control').active).toBe(2)
+    expect(third.duplicate).toBe(false)
+    expect(shared.docs.get('control').active).toBe(3)
+    await expect(budget.reserve(request('op-c4', 'REQ-C4', 'customer:CUS-4'))).rejects.toMatchObject({ code: 'ON_DEMAND_AI_CONCURRENCY_REACHED' })
+  })
+
+  it('allocates separate request-scoped reservations for all three customer views', async () => {
+    const shared = memoryRpc(); const budget = guard(shared)
+    const oneLine = operationIdForUnderstanding({ customerId: 'CUS-1', inputFingerprint: 'one-line-fp', promptVersion: 'one-line-v1', requestId: 'REQ-ONE-LINE' })
+    const consultation = operationIdForUnderstanding({ customerId: 'CUS-1', inputFingerprint: 'consultation-fp', promptVersion: 'consultation-v1', requestId: 'REQ-CONSULTATION' })
+    const sales = operationIdForSalesUnderstanding({ customerId: 'CUS-1', inputFingerprint: 'sales-fp', promptVersion: 'sales-v1', requestId: 'REQ-SALES' })
+    const reservations = await Promise.all([
+      budget.reserve(request(oneLine, 'REQ-ONE-LINE', 'customer:CUS-1:one-line')),
+      budget.reserve(request(consultation, 'REQ-CONSULTATION', 'customer:CUS-1:consultation')),
+      budget.reserve(request(sales, 'REQ-SALES', 'customer:CUS-1:sales')),
+    ])
+    expect(new Set(reservations.map((item) => item.reservation.requestId))).toEqual(new Set(['REQ-ONE-LINE', 'REQ-CONSULTATION', 'REQ-SALES']))
+    expect(new Set(reservations.map((item) => item.reservation.operationId)).size).toBe(3)
   })
 
   it('keeps SQL status distinctions and lease recovery rules explicit', () => {
@@ -119,6 +136,8 @@ describe('ASVA P0 request-scoped AI budget guard', () => {
     expect(sql).toContain("reservation_row.status = 'FAILED' AND NOT reservation_row.uncertain_result")
     expect(sql).toContain('reclaimed_at')
     expect(sql).toContain("used = used_today + 1")
+    expect(sql).toContain('active >= 0 AND active <= 3')
+    expect(sql).toContain("LEAST(COALESCE((request->>'maxConcurrent')::integer, 0), 3)")
     expect(sql).not.toContain('used = 0')
   })
 

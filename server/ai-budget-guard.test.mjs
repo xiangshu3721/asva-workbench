@@ -96,13 +96,14 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
 
   it('keeps empty-day race below hard quota with ten instances', async () => {
     const shared = memoryRpc(); const guards = Array.from({ length: 10 }, () => guard(shared)); await guards[0].setControl({ mode: 'ENABLED', actorId: 'ADMIN-1' })
-    // R048.13: hard max concurrent raised to 2; maxConcurrent: 99 → capped to 2 by the guard.
+    // R048.13: hard max concurrent raised to 3; maxConcurrent: 99 → capped to 3 by the guard.
     const wave = await Promise.allSettled(guards.map((item, index) => item.reserve({ operationId: `concurrent-${index}`, sourceId: `SRC-${index}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 99, maxConcurrent: 99 })))
-    const allocated = wave.filter((item) => item.status === 'fulfilled'); expect(allocated).toHaveLength(2)
-    // Complete first two, then fill up to the daily limit of 5.
+    const allocated = wave.filter((item) => item.status === 'fulfilled'); expect(allocated).toHaveLength(3)
+    // Complete the first three, then fill up to the daily limit of 5.
     const first = allocated[0].value.reservation; await guards[0].markAttempted(first); await guards[0].complete(first, { status: 'SUCCEEDED' })
     const secondAlloc = allocated[1].value.reservation; await guards[1].markAttempted(secondAlloc); await guards[1].complete(secondAlloc, { status: 'SUCCEEDED' })
-    for (const [index, operationId] of ['third', 'fourth', 'fifth'].entries()) { const item = await guards[index + 2].reserve({ operationId, sourceId: `SRC-${operationId}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 }); await guards[index + 2].markAttempted(item.reservation); await guards[index + 2].complete(item.reservation, { status: 'SUCCEEDED' }) }
+    const thirdAlloc = allocated[2].value.reservation; await guards[2].markAttempted(thirdAlloc); await guards[2].complete(thirdAlloc, { status: 'SUCCEEDED' })
+    for (const [index, operationId] of ['fourth', 'fifth'].entries()) { const item = await guards[index + 3].reserve({ operationId, sourceId: `SRC-${operationId}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 }); await guards[index + 3].markAttempted(item.reservation); await guards[index + 3].complete(item.reservation, { status: 'SUCCEEDED' }) }
     // After 5 successes with dailyLimit: 5, the 6th must be rejected.
     await expect(guards[0].reserve({ operationId: 'sixth', sourceId: 'SRC-sixth', sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 })).rejects.toMatchObject({ code: 'ON_DEMAND_AI_DAILY_LIMIT_REACHED', status: 429 })
     expect(shared.docs.get('control')).toMatchObject({ used: 5, active: 0 })

@@ -5,6 +5,12 @@
 BEGIN;
 
 ALTER TABLE public.asva_ai_budget_v1
+  DROP CONSTRAINT IF EXISTS asva_ai_budget_v1_active_check;
+
+ALTER TABLE public.asva_ai_budget_v1
+  ADD CONSTRAINT asva_ai_budget_v1_active_check CHECK (active >= 0 AND active <= 3);
+
+ALTER TABLE public.asva_ai_budget_v1
   ADD COLUMN IF NOT EXISTS request_id text,
   ADD COLUMN IF NOT EXISTS expires_at timestamptz,
   ADD COLUMN IF NOT EXISTS reclaimed_at timestamptz,
@@ -175,7 +181,7 @@ BEGIN
     IF control_row.mode <> 'ENABLED' THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', CASE WHEN control_row.mode = 'PAUSED' THEN 'AI_BUDGET_EMERGENCY_PAUSED' ELSE 'AI_BUDGET_CONTROL_DISABLED' END, 'message', CASE WHEN control_row.mode = 'PAUSED' THEN 'AI 整理已被管理员紧急暂停。' ELSE 'AI 整理尚未由管理员启用。' END, 'status', 409));
     END IF;
-    max_concurrent := LEAST(COALESCE((request->>'maxConcurrent')::integer, 0), 2);
+    max_concurrent := LEAST(COALESCE((request->>'maxConcurrent')::integer, 0), 3);
     IF max_concurrent < 1 THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_LIMIT_INVALID', 'message', 'AI 额度限制尚未配置。', 'status', 409));
     END IF;

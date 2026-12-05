@@ -255,6 +255,13 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
       current_goal: text(customer.goal || customer.profileFields?.current_goal),
       context_density: understanding.context_density,
     },
+    // Sales analysis may use explicit service context, but never assessment
+    // scores or psychological hypotheses. Keep the recorded customer context
+    // visible so notes/needs/goals participate in both the prompt and the
+    // independent sales fingerprint.
+    recorded_context: understanding.recorded_context,
+    customer_profile: understanding.current_snapshot,
+    consultation_input_fingerprint: understanding.consultation_input_snapshot?.input_fingerprint || '',
     current_needs: understanding.current_needs,
     current_goals: understanding.current_goals,
     evidence_refs: understanding.evidence_refs,
@@ -270,7 +277,17 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
     service_history: history.serviceHistory,
     safety: safetyAssessment ? { service_gate: safetyAssessment.service_gate, commercial_block: safetyAssessment.commercial_block, risk_level: safetyAssessment.risk_level, next_action: safetyAssessment.next_action } : null,
   }
-  context.input_fingerprint = hash({ customerId: customer.id, profileVersion: customer.profileVersion || 0, evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue })), enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount })), sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic })), safety: context.safety })
+  context.input_fingerprint = hash({
+    customerId: customer.id,
+    profileVersion: customer.profileVersion || 0,
+    customer_notes: text(customer.notes, 1200),
+    recorded_context: understanding.recorded_context,
+    customer_profile: understanding.current_snapshot,
+    evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue, source: item.sourceId })),
+    enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount, enrolledAt: item.enrolledAt, paidAt: item.paidAt })),
+    sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic, type: item.type, note: item.note, result: item.result, nextStep: item.nextStep })),
+    safety: context.safety,
+  })
   return context
 }
 

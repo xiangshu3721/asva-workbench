@@ -94,6 +94,16 @@ describe('CustomerSalesUnderstandingV1 contract', () => {
     expect(value.ability_to_pay.level).toBe('UNKNOWN')
   })
 
+  it('includes explicit recorded context and changes its independent fingerprint when notes change', () => {
+    const base = { id: 'CUS-1', profileVersion: 1, notes: '希望改善工作沟通', need: '最近工作压力很大', goal: '找到下一步方向', helpExpectation: '先厘清方向', profileFields: {} }
+    const first = buildCustomerSalesContext({ customer: base, evidenceItems: [], sourceRecords: [], conflicts: [] })
+    const second = buildCustomerSalesContext({ customer: { ...base, notes: '希望改善亲密关系' }, evidenceItems: [], sourceRecords: [], conflicts: [] })
+    expect(first.recorded_context).toMatchObject({ notes: '希望改善工作沟通', current_need: '最近工作压力很大', current_goal: '找到下一步方向', help_expectation: '先厘清方向' })
+    expect(first.customer_profile.recorded_context).toBeUndefined()
+    expect(first.input_fingerprint).not.toBe(second.input_fingerprint)
+    expect(first.consultation_input_fingerprint).toBeTruthy()
+  })
+
   it('caps sparse commercial insights without filling empty context', () => {
     const value = normalizeCustomerSalesUnderstanding({
       pain_points: [{ title: '一' }, { title: '二' }, { title: '三' }],

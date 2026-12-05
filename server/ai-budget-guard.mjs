@@ -4,11 +4,11 @@ const CONTROL_ID = 'control'
 const dayId = (day) => `day:${day}`
 const reservationId = (operationId) => `op:${crypto.createHash('sha256').update(operationId).digest('hex')}`
 const time = () => new Date().toISOString()
-// R048.13: raised from 3/1 to 100/2. Daily limit is a safety fuse, not a
-// permanent business policy. Concurrency 2 is validated against the Feishu
+// R048.13: raised from 3/1 to 100/3. Daily limit is a safety fuse, not a
+// permanent business policy. Concurrency 3 is validated against the Feishu
 // write path; if parallel writes cause issues, reduce back to 1.
 const HARD_DAILY_LIMIT = 100
-const HARD_MAX_CONCURRENT = 2
+const HARD_MAX_CONCURRENT = 3
 export const AI_BUDGET_LEASE_SECONDS = 120
 
 export const operationIdForSource = (source = {}) => {

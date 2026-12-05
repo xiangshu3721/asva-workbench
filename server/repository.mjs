@@ -110,7 +110,7 @@ const createUnderstandingDiagnostic = () => ({
   quality_gate: 'NOT_RUN',
   quality_rejection_reasons: [],
   persistence_result: 'NOT_STARTED',
-  timings_ms: { queue_wait: null, source_read: null, assessment_read: null, budget_guard: null, processing_write: null, model: null, terminal_write: null, total: null },
+  timings_ms: { queue_wait: null, source_read: null, context_build: null, assessment_read: null, budget_guard: null, model_request: null, parse_validate: null, persist: null, processing_write: null, model: null, terminal_write: null, total: null },
 })
 const canonicalMutationValue = (value) => {
   if (Array.isArray(value)) return value.map(canonicalMutationValue)
@@ -1196,14 +1196,14 @@ function customerOneLineUnderstandingResponse({ customerId, customerRecord, cont
 }
 
 export class FeishuRepository {
-  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
+  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.customerAiSourceCache = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
   audit(operation, targetId, operatorId, result = 'SUCCESS', error = '') {
     const entry = { operation, target_id: targetId || '', operator_id: operatorId || '', result, error_code: error ? 'OPERATION_FAILED' : undefined, timestamp: now() }
     this.auditLogs.unshift(entry)
     if (this.auditLogs.length > 200) this.auditLogs.length = 200
     console.info('[ASVA_AUDIT]', JSON.stringify(entry))
   }
-  invalidateDatabaseCache() { this.databaseCache.data = null; this.databaseCache.savedAt = 0; this.databaseCache.promise = null; this.databaseCache.generation += 1; this.directoryCache.data = null; this.directoryCache.savedAt = 0; this.directoryCache.promise = null; this.directoryCache.generation += 1; this.staffCache.data = null; this.staffCache.savedAt = 0; this.staffCache.promise = null; this.staffCache.generation += 1 }
+  invalidateDatabaseCache() { this.databaseCache.data = null; this.databaseCache.savedAt = 0; this.databaseCache.promise = null; this.databaseCache.generation += 1; this.directoryCache.data = null; this.directoryCache.savedAt = 0; this.directoryCache.promise = null; this.directoryCache.generation += 1; this.staffCache.data = null; this.staffCache.savedAt = 0; this.staffCache.promise = null; this.staffCache.generation += 1; this.customerAiSourceCache.clear() }
 
   startAutomaticProcessingRecovery() {
     // Recovery is intentionally not timer-driven. The HTTP module must not
@@ -1649,6 +1649,78 @@ export class FeishuRepository {
     }
   }
 
+  async loadCustomerAiWorkspace(customerId, { sales = false, force = false, actorId = '' } = {}) {
+    // Tests and injected repositories keep their supplied in-memory source. In
+    // production, AI refreshes use a customer-scoped projection instead of the
+    // 11-table dashboard read. The projection is shared by the three views for
+    // a short TTL, while their generated-result caches remain independent.
+    if (this.load !== FeishuRepository.prototype.load) return this.load({ force })
+    const scoped = (table, field, pageSize = 200) => table
+      ? this.archiveSearch(table, feishuEqualsFilter(mapField(field, 'customer_id'), customerId), { pageSize })
+      : Promise.resolve([])
+    const allRows = (table, pageSize = 200) => table
+      ? this.archiveSearch(table, { conjunction: 'and', conditions: [] }, { pageSize })
+      : Promise.resolve([])
+    const baseKey = `${customerId}:base`
+    const cachedBase = this.customerAiSourceCache.get(baseKey)
+    let baseWorkspace = !force && cachedBase && Date.now() - cachedBase.savedAt < 15_000 ? cloneDatabase(cachedBase.data) : null
+    if (!baseWorkspace) {
+    const [customerRows, staffRows, sourceRows, evidenceRows, conflictRows, serviceRows] = await Promise.all([
+      scoped(config.feishu.tables.customers, 'customers', 1),
+      config.feishu.tables.staff ? this.loadStaffRecords() : Promise.resolve([]),
+      scoped(stage2Table('sourceRecords'), 'sourceRecords'),
+      scoped(stage2Table('evidenceItems'), 'evidenceItems'),
+      scoped(stage2Table('evidenceConflicts'), 'evidenceConflicts'),
+      scoped(config.feishu.tables.serviceRecords, 'serviceRecords'),
+    ])
+    const customers = customerRows.map(customer)
+    const sourceRecords = sourceRows.map(sourceRecord)
+    const allEvidenceItems = evidenceRows.map(evidenceItem)
+    const evidenceItems = allEvidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' || item.reviewStatus !== 'PENDING_REVIEW' || sourceRecords.find((source) => source.id === item.sourceId)?.lastBatchId === item.extractionBatchId)
+    const conflicts = conflictRows.map(conflictRecord).filter((item) => evidenceItems.some((evidence) => evidence.id === item.newEvidenceId || evidence.id === item.currentEvidenceId))
+    const staff = Array.isArray(staffRows) && staffRows.length && staffRows[0]?.fields ? staffRows.map(staff) : staffRows
+    const actor = staff.find((item) => item.id === actorId) || staff[0]
+    for (const item of customers) {
+      const customerEvidence = evidenceItems.filter((evidence) => evidence.customerId === item.id)
+      item.profileMaterialization = materializeCustomerProfile({ customer: item, evidenceItems: profileMaterializationEvidence({ evidenceItems: customerEvidence, sourceRecords, customer: item, actor }) })
+    }
+    baseWorkspace = {
+      staff,
+      customers,
+      appointments: [],
+      sessions: serviceRows.map(service),
+      followups: [],
+      products: [],
+      enrollments: [],
+      profileChanges: [],
+      sourceRecords,
+      evidenceItems,
+      profileUpdateProposals: [],
+      evidenceConflicts: conflicts,
+      _rows: { appointments: [], customers: customerRows, services: serviceRows, staff: Array.isArray(staffRows) && staffRows[0]?.fields ? staffRows : [], products: [], enrollments: [], profileChanges: [], sourceRecords, evidenceItems, profileUpdateProposals: [], evidenceConflicts: conflictRows },
+    }
+    this.customerAiSourceCache.set(baseKey, { savedAt: Date.now(), data: cloneDatabase(baseWorkspace) })
+    }
+    if (!sales) return cloneDatabase(baseWorkspace)
+    const salesKey = `${customerId}:sales`
+    const cachedSales = this.customerAiSourceCache.get(salesKey)
+    if (!force && cachedSales && Date.now() - cachedSales.savedAt < 15_000) return cloneDatabase(cachedSales.data)
+    const [appointmentRows, enrollmentRows, productRows] = await Promise.all([
+      scoped(config.feishu.tables.appointments, 'appointments'),
+      scoped(config.feishu.tables.enrollments, 'enrollments'),
+      allRows(config.feishu.tables.products),
+    ])
+    const workspace = {
+      ...baseWorkspace,
+      appointments: appointmentRows.map(appointment),
+      products: productRows.map(product),
+      enrollments: enrollmentRows.map(enrollment),
+      _rows: { ...baseWorkspace._rows, appointments: appointmentRows, products: productRows, enrollments: enrollmentRows },
+    }
+    this.customerAiSourceCache.set(salesKey, { savedAt: Date.now(), data: cloneDatabase(workspace) })
+    return cloneDatabase(workspace)
+  }
+
   async loadAutomaticArchiveWorkspace(customerId, actorId) {
     const customerFilter = feishuEqualsFilter(mapField('customers', 'customer_id'), customerId)
     const sourceFilter = feishuEqualsFilter(mapField('sourceRecords', 'customer_id'), customerId)
@@ -2077,9 +2149,8 @@ export class FeishuRepository {
     const deadline = startedAt + 25_000
     const generationDeadline = deadline - 5_000
     const diagnostic = createUnderstandingDiagnostic()
-    this.invalidateDatabaseCache()
     const readStartedAt = Date.now()
-    const database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
+    const database = await withinUnderstandingRefreshBudget(() => this.loadCustomerAiWorkspace(customerId, { actorId }), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
     diagnostic.timings_ms.source_read = Date.now() - readStartedAt
     const visible = scope(database, actorId)
     const customerRecord = visible.customers.find((item) => item.id === customerId)
@@ -2088,7 +2159,9 @@ export class FeishuRepository {
     const evidenceItems = visible.evidenceItems.filter((item) => item.customerId === customerId)
     const conflicts = visible.evidenceConflicts.filter((item) => item.customerId === customerId)
     const sessions = visible.sessions.filter((item) => item.customerId === customerId)
+    const contextStartedAt = Date.now()
     const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions, conflicts })
+    diagnostic.timings_ms.context_build = Date.now() - contextStartedAt
     const inputFingerprint = context.input_fingerprint
     const currentMeta = customerRecord.oneLineUnderstandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
@@ -2184,8 +2257,11 @@ export class FeishuRepository {
         },
       }), generationDeadline, 'UNDERSTANDING_REFRESH_BUDGET_EXCEEDED')
       diagnostic.timings_ms.model = Date.now() - modelStartedAt
+      diagnostic.timings_ms.model_request = diagnostic.timings_ms.model
       diagnostic.stage = 'QUALITY_GATE'
+      const parseStartedAt = Date.now()
       const quality = qualityCheckCustomerOneLineUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id) })
+      diagnostic.timings_ms.parse_validate = Date.now() - parseStartedAt
       diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
       diagnostic.quality_rejection_reasons = quality.ok ? [] : quality.errors
       if (!quality.ok) throw Object.assign(new Error('一句话理解质量门禁未通过'), { code: 'UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
@@ -2230,6 +2306,7 @@ export class FeishuRepository {
       throw unknownUnderstandingStatusWrite(error)
     } finally {
       diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.persist = diagnostic.timings_ms.terminal_write
       diagnostic.timings_ms.total = Date.now() - startedAt
     }
     await this.aiBudgetGuard.complete(reservation, {
@@ -2245,8 +2322,13 @@ export class FeishuRepository {
       result: refreshError ? 'FAILED' : 'FRESH',
       source_read_ms: diagnostic.timings_ms.source_read,
       processing_write_ms: diagnostic.timings_ms.processing_write,
+      context_build_ms: diagnostic.timings_ms.context_build,
+      budget_guard_ms: diagnostic.timings_ms.budget_guard,
       model_ms: diagnostic.timings_ms.model,
+      model_request_ms: diagnostic.timings_ms.model_request,
+      parse_validate_ms: diagnostic.timings_ms.parse_validate,
       terminal_write_ms: diagnostic.timings_ms.terminal_write,
+      persist_ms: diagnostic.timings_ms.persist,
       execution_ms: diagnostic.timings_ms.total,
     }))
     return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: terminalMeta })
@@ -2310,14 +2392,13 @@ export class FeishuRepository {
     try {
     const deadline = startedAt + CUSTOMER_UNDERSTANDING_REFRESH_BUDGET_MS
     const generationDeadline = deadline - CUSTOMER_UNDERSTANDING_FINAL_WRITE_RESERVE_MS
-    this.invalidateDatabaseCache()
     // V1.2 final: Start assessment load in parallel with Feishu load (separate DB).
     const assessmentStartedAt = Date.now()
     const assessmentPromise = this.loadAssessmentSummariesSafe(customerId).finally(() => { diagnostic.timings_ms.assessment_read = Date.now() - assessmentStartedAt })
     const sourceReadStartedAt = Date.now()
     let database
     try {
-      database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
+      database = await withinUnderstandingRefreshBudget(() => this.loadCustomerAiWorkspace(customerId, { actorId }), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
     } finally {
       stages.feishu_read_ms = Date.now() - sourceReadStartedAt
       diagnostic.timings_ms.source_read = stages.feishu_read_ms
@@ -2339,7 +2420,9 @@ export class FeishuRepository {
       const fallbackContext = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts })
       return customerUnderstandingResponse({ customerId, customerRecord, context: fallbackContext, storedMeta, assessmentUnavailable: true })
     }
+    const contextStartedAt = Date.now()
     const context = buildCustomerUnderstandingContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, sessions: visible.sessions, conflicts, assessmentSummaries: assessmentResult.summaries, assessmentAuthorization: assessmentResult.customerConsent, assessmentTotalCount: assessmentResult.bindingCount })
+    diagnostic.timings_ms.context_build = Date.now() - contextStartedAt
     const inputFingerprint = context.input_fingerprint || understandingInputFingerprint({ customer: customerRecord, evidenceItems, conflicts, assessmentSummaries: assessmentResult.summaries, assessmentAuthorization: assessmentResult.customerConsent })
     const baseInputFingerprint = context.base_input_fingerprint || understandingBaseFingerprint({ customer: customerRecord, evidenceItems, conflicts })
     const currentMeta = customerRecord.understandingMeta || {}
@@ -2431,10 +2514,13 @@ export class FeishuRepository {
         modelMs = Date.now() - modelStartedAt
         stages.deepseek_ms = modelMs
         diagnostic.timings_ms.model = modelMs
+        diagnostic.timings_ms.model_request = modelMs
         modelUsage = consumeCallUsage(callId)
       }
       diagnostic.stage = 'QUALITY_GATE'
+      const parseStartedAt = Date.now()
       const quality = qualityCheckCustomerUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), openConflictFields: conflicts.filter((item) => item.status === 'OPEN').map((item) => item.fieldKey) })
+      diagnostic.timings_ms.parse_validate = Date.now() - parseStartedAt
       diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
       diagnostic.quality_rejection_reasons = quality.ok ? [] : (quality.errors || []).map((item) => String(item).slice(0, 80)).slice(0, 12)
       if (!quality.ok) throw Object.assign(new Error('客户理解质量门禁未通过'), { code: 'UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
@@ -2462,6 +2548,7 @@ export class FeishuRepository {
     } finally {
       stages.terminal_write_ms = Date.now() - terminalWriteStartedAt
       diagnostic.timings_ms.terminal_write = stages.terminal_write_ms
+      diagnostic.timings_ms.persist = stages.terminal_write_ms
       diagnostic.timings_ms.total = Date.now() - startedAt
     }
     try {
@@ -2485,7 +2572,7 @@ export class FeishuRepository {
     console.info('[ASVA_UNDERSTANDING_REFRESH]', JSON.stringify({ result: 'FRESH', feishu_read_ms: feishuReadMs, deepseek_ms: modelMs, duration_ms: Date.now() - startedAt, evidence_count: context.evidence_refs.length }))
     return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: terminalMeta, understanding: result })
     } finally {
-      console.info('[ASVA_UNDERSTANDING_STAGE_MS]', JSON.stringify({ ...stages, execution_ms: Date.now() - startedAt }))
+      console.info('[ASVA_UNDERSTANDING_STAGE_MS]', JSON.stringify({ ...stages, context_build_ms: diagnostic.timings_ms.context_build, budget_guard_ms: diagnostic.timings_ms.budget_guard, model_request_ms: diagnostic.timings_ms.model_request, parse_validate_ms: diagnostic.timings_ms.parse_validate, persist_ms: diagnostic.timings_ms.persist, execution_ms: Date.now() - startedAt }))
     }
   }
 
@@ -2527,11 +2614,10 @@ export class FeishuRepository {
     const deadline = startedAt + 45_000
     const generationDeadline = deadline - 5_000
     const diagnostic = createUnderstandingDiagnostic()
-    this.invalidateDatabaseCache()
     const sourceReadStartedAt = Date.now()
     let database
     try {
-      database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
+      database = await withinUnderstandingRefreshBudget(() => this.loadCustomerAiWorkspace(customerId, { sales: true, actorId }), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
     } finally {
       diagnostic.timings_ms.source_read = Date.now() - sourceReadStartedAt
     }
@@ -2544,7 +2630,9 @@ export class FeishuRepository {
     const enrollments = visible.enrollments.filter((item) => item.customerId === customerId)
     const sessions = visible.sessions.filter((item) => item.customerId === customerId)
     const appointments = visible.appointments.filter((item) => item.customerId === customerId)
+    const contextStartedAt = Date.now()
     const context = buildCustomerSalesContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, conflicts, enrollments, products: database.products, sessions, safetyAssessment: customerRecord.safety })
+    diagnostic.timings_ms.context_build = Date.now() - contextStartedAt
     const inputFingerprint = context.input_fingerprint
     const currentMeta = customerRecord.salesUnderstandingMeta || {}
     const processingExpiry = currentMeta.processingExpiresAt ? new Date(currentMeta.processingExpiresAt).getTime() : currentMeta.updatedAt ? new Date(currentMeta.updatedAt).getTime() + 45_000 : 0
@@ -2594,7 +2682,10 @@ export class FeishuRepository {
       const modelStartedAt = Date.now()
       const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await withinUnderstandingRefreshBudget(() => createCustomerSalesUnderstanding({ context, redactValues, callId }), generationDeadline), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       diagnostic.timings_ms.model = Date.now() - modelStartedAt
+      diagnostic.timings_ms.model_request = diagnostic.timings_ms.model
+      const parseStartedAt = Date.now()
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
+      diagnostic.timings_ms.parse_validate = Date.now() - parseStartedAt
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
       diagnostic.stage = 'PERSISTENCE'
       diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
@@ -2604,6 +2695,7 @@ export class FeishuRepository {
       const terminalWriteStartedAt = Date.now()
       await writeMeta(freshMeta)
       diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.persist = diagnostic.timings_ms.terminal_write
       this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING', customerId, actorId)
       return this.getCustomerSalesUnderstanding(actorId, customerId)
     } catch (error) {
@@ -2616,6 +2708,7 @@ export class FeishuRepository {
       const terminalWriteStartedAt = Date.now()
       await writeMeta(failedMeta).catch(() => {})
       diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
+      diagnostic.timings_ms.persist = diagnostic.timings_ms.terminal_write
       throw error
     } finally {
       modelUsage = callId ? (consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }) : { inputTokens: 0, outputTokens: 0 }
@@ -2628,9 +2721,13 @@ export class FeishuRepository {
         result: refreshError ? 'FAILED' : 'FRESH',
         source_read_ms: diagnostic.timings_ms.source_read,
         budget_guard_ms: diagnostic.timings_ms.budget_guard,
+        context_build_ms: diagnostic.timings_ms.context_build,
         processing_write_ms: diagnostic.timings_ms.processing_write,
         model_ms: diagnostic.timings_ms.model,
+        model_request_ms: diagnostic.timings_ms.model_request,
+        parse_validate_ms: diagnostic.timings_ms.parse_validate,
         terminal_write_ms: diagnostic.timings_ms.terminal_write,
+        persist_ms: diagnostic.timings_ms.persist,
         execution_ms: diagnostic.timings_ms.total,
       }))
     }
