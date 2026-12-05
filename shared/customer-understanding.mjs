@@ -2,8 +2,10 @@ import { materializeCustomerProfile, summaryInputFingerprint } from './profile-m
 import { buildConsultationInputSnapshot } from './consultation-input-snapshot.mjs'
 import { buildConsultationTopics } from './consultation-topics.mjs'
 
-export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.5'
-export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.5-multisource-assessment'
+export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.6'
+export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.6-consultation-only'
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION = 'customer-one-line-understanding-v1'
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION = 'one-line-understanding-v1.0'
 export const CONTEXT_DENSITY_POLICY_VERSION = 'DENSITY_V1'
 export const UNDERSTANDING_STATUSES = new Set(['FRESH', 'STALE', 'PROCESSING', 'FAILED'])
 export const UNDERSTANDING_CONFIDENCE = new Set(['LOW', 'MEDIUM', 'HIGH'])
@@ -499,7 +501,7 @@ export function qualityCheckCustomerUnderstanding(value, { evidenceIds = [], ope
   const errors = []
   const allowed = new Set(evidenceIds)
   const groundingCandidates = []
-  for (const key of ['one_line_understanding', 'top_issues', 'current_life_phase', 'current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions']) {
+  for (const key of ['top_issues', 'current_life_phase', 'current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions']) {
     const list = key === 'one_line_understanding' || key === 'current_life_phase' ? [value?.[key]].filter(Boolean) : (value?.[key] || [])
     groundingCandidates.push(...list)
   }
@@ -514,6 +516,35 @@ export function qualityCheckCustomerUnderstanding(value, { evidenceIds = [], ope
   }
   if (!value?.knowledge_gaps?.length) errors.push('MISSING_KNOWLEDGE_GAPS')
   return { ok: errors.length === 0, errors: [...new Set(errors)], ungroundedClaimRate: ungrounded / total, unsupportedDiagnosis: errors.includes('UNSUPPORTED_DIAGNOSIS'), unknownHandling: Boolean(value?.knowledge_gaps?.length), contradictionHandling: !errors.includes('OPEN_CONFLICT_USED_AS_FACT') }
+}
+
+export function normalizeCustomerOneLineUnderstanding(raw, { evidenceIds = [], now = new Date().toISOString() } = {}) {
+  const source = raw?.one_line_understanding && typeof raw.one_line_understanding === 'object' ? raw.one_line_understanding : raw
+  const insight = cleanInsight(source, '当前资料有限，暂不能形成稳定概括。')
+  const allowed = new Set(evidenceIds)
+  const evidenceValues = Array.isArray(source?.evidence_ids || source?.evidence_refs) ? (source.evidence_ids || source.evidence_refs) : []
+  const evidence_ids = unique(evidenceValues.map((entry) => typeof entry === 'object' ? entry.evidence_ref || entry.evidence_id : entry).filter(Boolean).map(String)).filter((id) => allowed.has(id))
+  return {
+    schema_version: CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION,
+    generated_at: typeof raw?.generated_at === 'string' ? raw.generated_at : now,
+    text: safeText(insight.text, 180).replace(/\\s+/g, ' ').trim(),
+    evidence_ids,
+    confidence: UNDERSTANDING_CONFIDENCE.has(source?.confidence) ? source.confidence : 'LOW',
+    type: UNDERSTANDING_TYPES.has(source?.type) ? source.type : 'SYNTHESIS',
+  }
+}
+
+export function qualityCheckCustomerOneLineUnderstanding(value, { evidenceIds = [] } = {}) {
+  const errors = []
+  const allowed = new Set(evidenceIds)
+  const text = String(value?.text || '').trim()
+  if (text.length < 8) errors.push('MISSING_ONE_LINE')
+  if (text.length > 180) errors.push('ONE_LINE_TOO_LONG')
+  if (DIAGNOSIS_PATTERN.test(text)) errors.push('UNSUPPORTED_DIAGNOSIS')
+  if (/\\b1\\d{10}\\b/.test(text)) errors.push('DIRECT_IDENTIFIER')
+  for (const id of value?.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
+  if (value?.confidence !== 'LOW' && !(value?.evidence_ids || []).length) errors.push('UNGROUNDED_CONFIDENCE')
+  return { ok: errors.length === 0, errors: [...new Set(errors)], evidenceGrounded: Boolean(value?.evidence_ids?.length) }
 }
 
 export function createLocalCustomerUnderstanding(context) {
