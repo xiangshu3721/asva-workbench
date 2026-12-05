@@ -2473,7 +2473,9 @@ export class FeishuRepository {
     const context = buildCustomerSalesContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, conflicts, enrollments, products, sessions, safetyAssessment: customerRecord.safety })
     const storedMeta = customerRecord.salesUnderstandingMeta || {}
     const fresh = storedMeta.status === 'FRESH' && storedMeta.inputFingerprint === context.input_fingerprint && storedMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION
-    const status = fresh ? 'FRESH' : storedMeta.status === 'PROCESSING' ? 'PROCESSING' : storedMeta.status === 'FAILED' ? 'FAILED' : 'STALE'
+    const processingExpiry = storedMeta.processingExpiresAt ? new Date(storedMeta.processingExpiresAt).getTime() : storedMeta.updatedAt ? new Date(storedMeta.updatedAt).getTime() + 45_000 : 0
+    const processingActive = storedMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry
+    const status = fresh ? 'FRESH' : processingActive ? 'PROCESSING' : storedMeta.status === 'FAILED' && storedMeta.inputFingerprint === context.input_fingerprint ? 'FAILED' : 'STALE'
     const salesUnderstanding = customerRecord.salesUnderstanding
       ? applyAbilityEvidenceGate(applyWillingnessEvidenceGate(customerRecord.salesUnderstanding, { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       : createLocalCustomerSalesUnderstanding(context)
@@ -2505,8 +2507,8 @@ export class FeishuRepository {
     const context = buildCustomerSalesContext({ customer: customerRecord, evidenceItems, sourceRecords: visible.sourceRecords, conflicts, enrollments, products: database.products, sessions, safetyAssessment: customerRecord.safety })
     const inputFingerprint = context.input_fingerprint
     const currentMeta = customerRecord.salesUnderstandingMeta || {}
-    const processingAge = currentMeta.updatedAt ? Date.now() - new Date(currentMeta.updatedAt).getTime() : Number.POSITIVE_INFINITY
-    if (!force && currentMeta.status === 'PROCESSING' && processingAge >= 0 && processingAge < 5 * 60 * 1000) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    const processingExpiry = currentMeta.processingExpiresAt ? new Date(currentMeta.processingExpiresAt).getTime() : currentMeta.updatedAt ? new Date(currentMeta.updatedAt).getTime() + 45_000 : 0
+    if (!force && currentMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
     const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
     const reservationResult = await this.aiBudgetGuard.reserve({
@@ -2521,7 +2523,7 @@ export class FeishuRepository {
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     await this.aiBudgetGuard.markAttempted(reservation)
-    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), payload: customerRecord.salesUnderstanding || null }
+    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(Date.now() + 45_000).toISOString(), payload: customerRecord.salesUnderstanding || null }
     const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status))
     await writeMeta(processingMeta).catch(async (error) => {
       await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
@@ -2538,13 +2540,13 @@ export class FeishuRepository {
       const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
-      const freshMeta = { ...processingMeta, status: 'FRESH', generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
+      const freshMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
       await writeMeta(freshMeta)
       this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING', customerId, actorId)
       return this.getCustomerSalesUnderstanding(actorId, customerId)
     } catch (error) {
       refreshError = error
-      const failedMeta = { ...processingMeta, status: 'FAILED', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
+      const failedMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
       await writeMeta(failedMeta).catch(() => {})
       throw error
     } finally {
