@@ -66,6 +66,7 @@ function createRepository({ updateDelayMs = () => 0, aiBudgetGuard = createBudge
   repository.load = vi.fn(async () => database)
   repository.invalidateDatabaseCache = vi.fn()
   repository._testDatabase = database
+  repository._getPersistedRow = () => persistedRow
   return repository
 }
 
@@ -479,6 +480,59 @@ describe('consultation understanding refresh reliability', () => {
     expect(budget.markAttempted).not.toHaveBeenCalled()
     expect(updateRecordMock).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('generates one-line understanding independently and persists only its own task metadata', async () => {
+    const repository = createRepository()
+    const fetchMock = vi.fn(async () => response({
+      text: '当前资料有限，先确认客户最希望解决的具体问题。',
+      evidence_ids: [],
+      confidence: 'LOW',
+      type: 'SYNTHESIS',
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await repository.refreshCustomerOneLineUnderstanding('STAFF-1', 'CUS-1', { force: true })
+
+    expect(result).toMatchObject({
+      status: 'FRESH',
+      oneLineUnderstanding: { text: '当前资料有限，先确认客户最希望解决的具体问题。', evidence_ids: [], confidence: 'LOW' },
+      meta: { promptVersion: 'one-line-understanding-v1.0', source: 'DEEPSEEK' },
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const stored = JSON.parse(repository._getPersistedRow().fields['档案字段元数据'])
+    expect(stored._one_line_understanding.status).toBe('FRESH')
+    expect(stored._understanding).toBeUndefined()
+    expect(stored._sales_understanding).toBeUndefined()
+    const requestBody = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(requestBody.max_tokens).toBe(512)
+  })
+
+  it('runs consultation and sales model generation independently while serializing only customer metadata writes', async () => {
+    const repository = createRepository()
+    let releaseConsultation
+    const consultationPending = new Promise((resolve) => { releaseConsultation = resolve })
+    const fetchMock = vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      const systemText = body.messages.filter((message) => message.role === 'system').map((message) => message.content).join(' ')
+      if (systemText.includes('CustomerSalesUnderstandingV1')) return response({}, 503)
+      return consultationPending
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const consultation = repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const sales = repository.refreshCustomerSalesUnderstanding('STAFF-1', 'CUS-1', { force: true })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    releaseConsultation(response(validUnderstanding()))
+    await expect(consultation).resolves.toMatchObject({ status: 'FRESH' })
+    await expect(sales).rejects.toMatchObject({ code: 'DEEPSEEK_UNAVAILABLE' })
+
+    const stored = JSON.parse(repository._getPersistedRow().fields['档案字段元数据'])
+    expect(stored._understanding.status).toBe('FRESH')
+    expect(stored._sales_understanding.status).toBe('FAILED')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
 })
