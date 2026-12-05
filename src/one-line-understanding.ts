@@ -9,7 +9,7 @@ import { buildConsultationInputSnapshot } from '../shared/consultation-input-sna
 
 type ProfileMeta = { source?: string; confirmed?: boolean }
 
-export type OneLineCustomerData = Pick<Customer, 'id' | 'name' | 'need' | 'helpExpectation' | 'goal' | 'notes' | 'source' | 'profileFields' | 'profileFieldMeta' | 'profileVersion' | 'understandingMeta'> & Partial<Pick<Customer, 'phone' | 'wechat'>>
+export type OneLineCustomerData = Pick<Customer, 'id' | 'name' | 'need' | 'helpExpectation' | 'goal' | 'notes' | 'source' | 'profileFields' | 'profileFieldMeta' | 'profileVersion' | 'understandingMeta' | 'oneLineUnderstandingMeta'> & Partial<Pick<Customer, 'phone' | 'wechat'>>
 
 export interface OneLineUnderstanding {
   text: string
