@@ -1136,7 +1136,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const salesRefreshing = salesRefreshingCustomerId === customer.id
   const loadOneLineUnderstanding = async () => {
     const requestCustomerId = customer.id
-    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}`
+    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}:${props.profileRefreshRevision}`
     const current = oneLineByCustomerId[requestCustomerId]
     const cached = props.resourceCache.get<CustomerOneLineUnderstandingResponse>(cacheKey)
     const cachedEntry = props.resourceCache.getEntry<CustomerOneLineUnderstandingResponse>(cacheKey)
@@ -1167,7 +1167,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   }
   const refreshOneLineUnderstanding = async (force = false) => {
     const requestCustomerId = customer.id
-    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}`
+    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}:${props.profileRefreshRevision}`
     const requestSequence = ++oneLineSequenceRef.current
     const clientSnapshotFingerprint = currentOneLineFingerprint
     setOneLineRefreshingCustomerId(requestCustomerId)
