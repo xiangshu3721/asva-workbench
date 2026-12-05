@@ -1077,10 +1077,12 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const latestProfileChanges = database.profileChanges.filter((item) => item.customerId === customer.id).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
   const latestProfileChange = latestProfileChanges[0]
   const latestOperator = latestProfileChange?.operatorId ? database.staff.find((item) => item.id === latestProfileChange.operatorId) : undefined
+  const [oneLineByCustomerId, setOneLineByCustomerId] = useState<Record<string, CustomerScopedState<CustomerOneLineUnderstandingResponse>>>({})
   const [understandingByCustomerId, setUnderstandingByCustomerId] = useState<Record<string, CustomerScopedState<CustomerUnderstandingResponse>>>({})
   const [salesByCustomerId, setSalesByCustomerId] = useState<Record<string, CustomerScopedState<CustomerSalesUnderstandingResponse>>>({})
   const [profileByCustomerId, setProfileByCustomerId] = useState<Record<string, CustomerScopedState<CustomerProfileResponse>>>({})
   const [safetyState, setSafetyState] = useState(() => createCustomerScopedState<SafetyAssessmentResponse>(customer.id))
+  const [oneLineRefreshingCustomerId, setOneLineRefreshingCustomerId] = useState<string | null>(null)
   const [understandingRefreshingCustomerId, setUnderstandingRefreshingCustomerId] = useState<string | null>(null)
   const [salesRefreshingCustomerId, setSalesRefreshingCustomerId] = useState<string | null>(null)
   const [understandingView, setUnderstandingView] = useState<'consultation' | 'sales'>('consultation')
@@ -1096,6 +1098,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setComposerRequest((previous) => ({ customerId: customer.id, sequence: (previous?.sequence || 0) + 1 }))
   }
   const activeCustomerIdRef = useRef(customer.id)
+  const oneLineSequenceRef = useRef(0)
   const understandingSequenceRef = useRef(0)
   const autoUnderstandingRefreshAttemptsRef = useRef(new Set<string>())
   const understandingRefreshFlightRef = useRef(createConsultationRefreshFlight<CustomerUnderstandingResponse>())
@@ -1103,28 +1106,94 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const profileSequenceRef = useRef(0)
   if (activeCustomerIdRef.current !== customer.id) {
     activeCustomerIdRef.current = customer.id
+    oneLineSequenceRef.current += 1
     understandingSequenceRef.current += 1
     salesSequenceRef.current += 1
     profileSequenceRef.current += 1
   }
+  const oneLineState = oneLineByCustomerId[customer.id]
   const understandingState = understandingByCustomerId[customer.id]
   const salesState = salesByCustomerId[customer.id]
   const profileState = profileByCustomerId[customer.id]
   const understandingStateIsActive = Boolean(understandingState)
   const salesStateIsActive = Boolean(salesState)
   const safetyStateIsActive = isCustomerScopedStateFor(safetyState, customer.id)
+  const oneLineResponse = oneLineState?.value || null
   const understandingResponse = understandingState?.value || null
   const salesResponse = salesState?.value || null
   const safetyResponse = safetyStateIsActive ? safetyState.value : null
+  const oneLineError = oneLineState?.error || ''
   const understandingError = understandingStateIsActive ? understandingState.error : ''
   const salesError = salesStateIsActive ? salesState.error : ''
+  const oneLineLoading = Boolean(oneLineState?.loading)
   const understandingLoading = Boolean(understandingState?.loading)
   const salesLoading = Boolean(salesState?.loading)
   const profileResponse = profileState?.value || undefined
   const profileError = profileState?.error || ''
   const profileLoading = Boolean(profileState?.loading)
+  const oneLineRefreshing = oneLineRefreshingCustomerId === customer.id
   const understandingRefreshing = understandingRefreshingCustomerId === customer.id
   const salesRefreshing = salesRefreshingCustomerId === customer.id
+  const loadOneLineUnderstanding = async () => {
+    const requestCustomerId = customer.id
+    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}`
+    const current = oneLineByCustomerId[requestCustomerId]
+    const cached = props.resourceCache.get<CustomerOneLineUnderstandingResponse>(cacheKey)
+    const cachedEntry = props.resourceCache.getEntry<CustomerOneLineUnderstandingResponse>(cacheKey)
+    const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS)
+    if (cached && cachedFresh) {
+      setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      return
+    }
+    const requestSequence = ++oneLineSequenceRef.current
+    const clientSnapshotFingerprint = currentOneLineFingerprint
+    const previous = current?.value || cached || null
+    setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
+    try {
+      const result = await props.resourceCache.load(cacheKey, async () => {
+        const response = await props.onGetOneLineUnderstanding(requestCustomerId)
+        return { ...response, meta: { ...response.meta, clientSnapshotFingerprint } }
+      }, { ttlMs: DATABASE_TTL_MS })
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return
+      setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: { ...(state[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+    } catch (error) {
+      if (activeCustomerIdRef.current !== requestCustomerId || oneLineSequenceRef.current !== requestSequence) return
+      setOneLineByCustomerId((state) => state[requestCustomerId] ? { ...state, [requestCustomerId]: { ...state[requestCustomerId], loading: false, error: `读取一句话理解失败：${error instanceof Error ? error.message : '请求未完成'}` } } : state)
+    } finally {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) {
+        setOneLineByCustomerId((state) => state[requestCustomerId] ? { ...state, [requestCustomerId]: { ...state[requestCustomerId], loading: false } } : state)
+      }
+    }
+  }
+  const refreshOneLineUnderstanding = async (force = false) => {
+    const requestCustomerId = customer.id
+    const cacheKey = `customer-one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}`
+    const requestSequence = ++oneLineSequenceRef.current
+    const clientSnapshotFingerprint = currentOneLineFingerprint
+    setOneLineRefreshingCustomerId(requestCustomerId)
+    setOneLineByCustomerId((state) => {
+      const existing = state[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)
+      return { ...state, [requestCustomerId]: { ...existing, error: '' } }
+    })
+    const startedAt = performance.now()
+    try {
+      const refreshed = await props.onRefreshOneLineUnderstanding(requestCustomerId, force)
+      const result = { ...refreshed, meta: { ...refreshed.meta, clientSnapshotFingerprint } }
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return
+      props.resourceCache.set(cacheKey, result)
+      setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: { ...(state[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+      logAppPerformance('CUSTOMER_ONE_LINE_UNDERSTANDING_REFRESH_MS', { duration_ms: Math.round(performance.now() - startedAt), result: result.status, force })
+      return result
+    } catch (error) {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) {
+        setOneLineByCustomerId((state) => state[requestCustomerId] ? { ...state, [requestCustomerId]: { ...state[requestCustomerId], loading: false, error: `重新理解失败：${error instanceof Error ? error.message : '请求未完成'}` } } : state)
+      }
+      logAppPerformance('CUSTOMER_ONE_LINE_UNDERSTANDING_REFRESH_MS', { duration_ms: Math.round(performance.now() - startedAt), result: 'ERROR', force })
+      throw error
+    } finally {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineRefreshingCustomerId(null)
+    }
+  }
   const runConsultationRefresh = (requestCustomerId: string, force: boolean) => {
     const flightKey = `${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentConsultationFingerprint}`
     return understandingRefreshFlightRef.current.run(flightKey, async () => {
