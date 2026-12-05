@@ -69,6 +69,7 @@ export interface CustomerUnderstandingMeta {
   model?: string
   generatedAt?: string
   updatedAt?: string
+  processingExpiresAt?: string | null
   durationMs?: number
   evidenceCount?: number
   quality?: { ungroundedClaimRate: number; unsupportedDiagnosis: boolean; unknownHandling: boolean; contradictionHandling: boolean }
