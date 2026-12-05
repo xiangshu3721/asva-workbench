@@ -37,6 +37,8 @@ export const EVIDENCE_EXTRACT_MAX_ATTEMPTS = 1
 // request budget.  Keep the provider timeout below that generation deadline;
 // 22s was the old value and matched the production AbortError exactly.
 export const CUSTOMER_UNDERSTANDING_TIMEOUT_MS = 30_000
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS = 15_000
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS = 512
 export const CUSTOMER_UNDERSTANDING_MAX_TOKENS = 4096
 export const CUSTOMER_UNDERSTANDING_THINKING = { type: 'disabled' }
 
@@ -483,6 +485,104 @@ export async function createCustomerUnderstanding(input) {
     currentIssueCandidates: context.current_issue_candidates?.provisional || [],
   }), context.context_density)
   return applyUnderstandingGroundingPolicy(currentIssueSafe, { confirmedEvidenceIds })
+}
+
+export async function createCustomerOneLineUnderstanding(input) {
+  const context = input?.context || input || {}
+  const evidenceRefs = Array.isArray(context.evidence_refs) ? context.evidence_refs.slice(0, 24) : []
+  const aliasToId = new Map(evidenceRefs.map((item, index) => [`E${index + 1}`, item.evidence_id]))
+  const idToAlias = new Map([...aliasToId].map(([alias, id]) => [id, alias]))
+  const replaceEvidenceIds = (value) => {
+    if (Array.isArray(value)) return value.map(replaceEvidenceIds)
+    if (!value || typeof value !== 'object') return value
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'evidence_ids' ? (Array.isArray(item) ? item.map((id) => idToAlias.get(id)).filter(Boolean) : []) : replaceEvidenceIds(item)]))
+  }
+  const redactValues = [...new Set((input?.redactValues || []).filter((value) => value !== null && value !== undefined && String(value) !== '').map(String))]
+  const redact = (value) => {
+    if (Array.isArray(value)) return value.map(redact)
+    if (typeof value === 'string') return redactValues.reduce((result, identifier) => result.split(identifier).join('[REDACTED]'), value)
+    if (!value || typeof value !== 'object') return value
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]))
+  }
+  const assessmentSummaries = Array.isArray(context.assessment_summaries?.summaries)
+    ? context.assessment_summaries.summaries.slice(0, 9).map((item) => ({
+      assessment_name: item.assessment_name,
+      headline: item.headline,
+      summary: item.summary,
+      caution: item.caution,
+      key_metrics: Array.isArray(item.key_metrics) ? item.key_metrics.slice(0, 4) : [],
+    }))
+    : []
+  const modelContext = {
+    current_snapshot: context.current_snapshot || {},
+    current_issue_candidates: context.current_issue_candidates || { evidence: [], provisional: [] },
+    current_needs: Array.isArray(context.current_needs) ? context.current_needs.slice(0, 6) : [],
+    current_goals: Array.isArray(context.current_goals) ? context.current_goals.slice(0, 4) : [],
+    recent_self_meanings: Array.isArray(context.recent_self_meanings) ? context.recent_self_meanings.slice(0, 4) : [],
+    important_observations: Array.isArray(context.important_observations) ? context.important_observations.slice(0, 4) : [],
+    resources: Array.isArray(context.resources) ? context.resources.slice(0, 4) : [],
+    top_life_events: Array.isArray(context.top_life_events) ? context.top_life_events.slice(0, 4) : [],
+    coverage_gaps: Array.isArray(context.coverage_gaps) ? context.coverage_gaps.slice(0, 6) : [],
+    context_density: context.context_density || {},
+    assessment_summaries: { available: context.assessment_summaries?.available === true, summaries: assessmentSummaries },
+    evidence_refs: evidenceRefs.map((item, index) => ({
+      evidence_ref: `E${index + 1}`,
+      display_text: item.display_text,
+      excerpt: item.excerpt,
+      evidence_type: item.evidence_type,
+      review_status: item.review_status,
+      source_perspective: item.source_perspective,
+      verification_status: item.verification_status,
+    })),
+  }
+  const llmContext = redact(replaceEvidenceIds(modelContext))
+  const system = '你是 ASVA 的一句话客户理解引擎。只根据给定的当前客户快照、已确认资料摘要和测评自评线索，提炼一条帮助导师快速理解客户当下处境的中文概括。输出应简洁、具体、自然，通常 45 至 100 个汉字，不堆砌字段，不罗列测评名称。必须严格返回 JSON：{"text":"一句话理解","detail":"可选的简短补充","evidence_ids":["E1"],"confidence":"LOW|MEDIUM|HIGH","type":"FACT_BASED|SELF_MEANING_BASED|SYNTHESIS|WORKING_HYPOTHESIS"}。只引用实际提供的 evidence_ref（E1 等），不能编造引用。只有被引用的已确认直接证据才能支持 MEDIUM/HIGH；测评是客户自评线索，不能单独证明现实困扰、心理原因、人格类型或诊断。资料不足、只有未核实转述或只有测评线索时，confidence 必须为 LOW。不得输出心理诊断、疾病判断、人格障碍或未经证实的创伤解释；不得把历史事件说成当前状态；不得把导师观察或第三方转述写成客户亲口事实；不得输出姓名、手机号、微信号、销售判断或付费建议。若当前资料不足，请直接概括已知事实并说明核心情况仍待确认，不要补写。'
+  const raw = await callDeepSeek([
+    { role: 'system', content: system },
+    { role: 'user', content: JSON.stringify(llmContext) },
+  ], 0.15, {
+    operation: 'customer_one_line_understanding',
+    timeoutMs: input?.timeoutMs ?? CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS,
+    maxAttempts: 1,
+    maxTokens: input?.maxTokens ?? CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS,
+    thinking: { type: 'disabled' },
+    responseFormat: { type: 'json_object' },
+    requireJson: true,
+    callId: input?.callId,
+    onDiagnostic: input?.onDiagnostic,
+  })
+  const parsed = parseJson(raw)
+  if (!parsed || typeof parsed !== 'object') throw Object.assign(new Error('一句话理解模型返回内容无法解析'), { code: 'ONE_LINE_INVALID_RESPONSE', status: 502 })
+  const text = String(parsed.text || parsed.one_line_understanding?.text || '').trim().slice(0, 200)
+  const detail = String(parsed.detail || parsed.one_line_understanding?.detail || '').trim().slice(0, 260)
+  if (!text) throw Object.assign(new Error('一句话理解模型没有返回有效内容'), { code: 'ONE_LINE_EMPTY_RESPONSE', status: 502 })
+  const rawRefs = parsed.evidence_ids || parsed.evidence_refs || parsed.one_line_understanding?.evidence_ids || []
+  const aliases = Array.isArray(rawRefs) ? rawRefs.map((value) => String(value || '').trim()).filter(Boolean) : []
+  const invalidRefs = aliases.filter((alias) => !aliasToId.has(alias))
+  if (invalidRefs.length) throw Object.assign(new Error('一句话理解引用了不存在的资料依据'), { code: 'ONE_LINE_UNKNOWN_EVIDENCE_REF', status: 502 })
+  const evidenceIds = [...new Set(aliases.map((alias) => aliasToId.get(alias)).filter(Boolean))]
+  const diagnosisPattern = /(人格障碍|抑郁症|焦虑症|双相|精神病|PTSD|心理诊断|疾病诊断)/i
+  if (diagnosisPattern.test(`${text} ${detail}`)) throw Object.assign(new Error('一句话理解包含不允许的诊断性判断'), { code: 'ONE_LINE_UNSUPPORTED_DIAGNOSIS', status: 502 })
+  const confirmedEvidenceIds = new Set(evidenceRefs
+    .filter((item) => item.review_status === 'CONFIRMED' && !['HYPOTHESIS', 'AI_INFERENCE'].includes(item.evidence_type))
+    .map((item) => item.evidence_id))
+  const grounded = evidenceIds.some((id) => confirmedEvidenceIds.has(id))
+  const allowedConfidence = new Set(['LOW', 'MEDIUM', 'HIGH'])
+  const allowedTypes = new Set(['FACT_BASED', 'SELF_MEANING_BASED', 'SYNTHESIS', 'WORKING_HYPOTHESIS'])
+  let confidence = allowedConfidence.has(parsed.confidence) ? parsed.confidence : 'LOW'
+  let type = allowedTypes.has(parsed.type) ? parsed.type : 'SYNTHESIS'
+  if (!grounded || type === 'WORKING_HYPOTHESIS') {
+    confidence = 'LOW'
+    if (type !== 'WORKING_HYPOTHESIS') type = 'SYNTHESIS'
+  }
+  return {
+    text,
+    detail,
+    evidence_ids: evidenceIds,
+    confidence,
+    type,
+    generated_at: typeof parsed.generated_at === 'string' ? parsed.generated_at : new Date().toISOString(),
+  }
 }
 
 export async function createCustomerSalesUnderstanding(input) {
