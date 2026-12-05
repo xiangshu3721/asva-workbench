@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./config.mjs', () => ({ config: { appEnv: 'test', deepseek: { apiKey: 'synthetic-test-key', model: 'legacy-model', evidenceModel: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' } } }))
 
-const { classifyDeepSeekResponse, createCustomerUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
+const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
 
 describe('DeepSeek processing diagnostics', () => {
   it('keeps Evidence extraction within the CloudBase request budget', () => {
@@ -68,6 +68,37 @@ describe('DeepSeek processing diagnostics', () => {
     expect(body.thinking).toEqual(CUSTOMER_UNDERSTANDING_THINKING)
     expect(body.max_tokens).toBe(CUSTOMER_UNDERSTANDING_MAX_TOKENS)
     expect(body.response_format).toEqual({ type: 'json_object' })
+  })
+
+  it('keeps one-line understanding as a small independent model call with no assessment payload', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ text: '一位在杭州生活的自由职业者，正在探索职业方向，并希望改善伴侣沟通。', evidence_ids: ['E1'], confidence: 'MEDIUM', type: 'FACT_BASED' }) } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await createCustomerOneLineUnderstanding({
+      context: {
+        current_snapshot: { age: 38, city: '杭州', occupation: '自由职业' },
+        recorded_context: { current_need: '探索职业方向' },
+        current_issue_candidates: { evidence: [{ text: '希望改善伴侣沟通', evidence_ids: ['EVD-1'] }], provisional: [] },
+        top_life_events: [],
+        evidence_refs: [{ evidence_id: 'EVD-1', display_text: '客户明确表示希望改善伴侣沟通', excerpt: '希望改善伴侣沟通', evidence_type: 'FACT', review_status: 'CONFIRMED' }],
+        assessment_summaries: [{ private_assessment_payload: 'MUST_NOT_BE_SENT' }],
+        consultation_input_snapshot: { raw_note: 'RAW_CONSULTATION_SNAPSHOT_MUST_NOT_BE_SENT' },
+      },
+      redactValues: ['13800138000'],
+    })
+    expect(result).toMatchObject({ text: expect.stringContaining('自由职业者'), evidence_ids: ['EVD-1'], confidence: 'MEDIUM', type: 'FACT_BASED' })
+    expect(CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS).toBe(12_000)
+    expect(CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS).toBe(512)
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.max_tokens).toBe(512)
+    expect(body.thinking).toEqual({ type: 'disabled' })
+    expect(body.response_format).toEqual({ type: 'json_object' })
+    const promptInput = JSON.parse(body.messages.find((message) => message.role === 'user').content)
+    const serialized = JSON.stringify(promptInput)
+    expect(promptInput.evidence_refs).toEqual([expect.objectContaining({ evidence_ref: 'E1' })])
+    expect(serialized).not.toContain('MUST_NOT_BE_SENT')
+    expect(serialized).not.toContain('RAW_CONSULTATION_SNAPSHOT_MUST_NOT_BE_SENT')
   })
 
   it('fails closed on empty and truncated structured-understanding output', async () => {
