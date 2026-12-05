@@ -544,7 +544,7 @@ export function qualityCheckCustomerOneLineUnderstanding(value, { evidenceIds = 
   if (text.length < 8) errors.push('MISSING_ONE_LINE')
   if (text.length > 180) errors.push('ONE_LINE_TOO_LONG')
   if (DIAGNOSIS_PATTERN.test(text)) errors.push('UNSUPPORTED_DIAGNOSIS')
-  if (/1\\d{10}/.test(text)) errors.push('DIRECT_IDENTIFIER')
+  if (/1\d{10}/.test(text)) errors.push('DIRECT_IDENTIFIER')
   if (value?.invalid_evidence_refs?.length) errors.push('UNKNOWN_EVIDENCE_REF')
   for (const id of value?.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
   if (value?.confidence !== 'LOW' && !(value?.evidence_ids || []).length) errors.push('UNGROUNDED_CONFIDENCE')
