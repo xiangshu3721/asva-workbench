@@ -482,6 +482,20 @@ describe('consultation understanding refresh reliability', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('expires abandoned sales PROCESSING state instead of leaving the panel stuck indefinitely', async () => {
+    const repository = createRepository()
+    repository._testDatabase.customers[0].salesUnderstandingMeta = {
+      status: 'PROCESSING',
+      inputFingerprint: 'old-sales-fingerprint',
+      updatedAt: new Date(Date.now() - 60_000).toISOString(),
+      processingExpiresAt: new Date(Date.now() - 15_000).toISOString(),
+    }
+
+    const result = await repository.getCustomerSalesUnderstanding('STAFF-1', 'CUS-1')
+
+    expect(result.status).toBe('STALE')
+  })
+
   it('generates one-line understanding independently and persists only its own task metadata', async () => {
     const repository = createRepository()
     const fetchMock = vi.fn(async () => response({
