@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS, CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS, createHttpApi } from './clientApi'
+import { CLIENT_DEFAULT_TIMEOUT_MS, CLIENT_ONE_LINE_UNDERSTANDING_REFRESH_TIMEOUT_MS, CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS, CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS, createHttpApi } from './clientApi'
 import { readFileSync } from 'node:fs'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
@@ -15,6 +15,18 @@ describe('consultation refresh client reliability', () => {
 
     const pending = expect(createHttpApi('http://127.0.0.1:8788').refreshCustomerUnderstanding('STAFF-1', 'CUS-1', true)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
     await vi.advanceTimersByTimeAsync(CLIENT_UNDERSTANDING_REFRESH_TIMEOUT_MS)
+    await pending
+  })
+
+  it('uses a bounded timeout for the independent sales refresh endpoint', async () => {
+    expect(CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS).toBe(50_000)
+    expect(CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS).toBeGreaterThan(CLIENT_DEFAULT_TIMEOUT_MS)
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = expect(createHttpApi('http://127.0.0.1:8788').refreshCustomerSalesUnderstanding('STAFF-1', 'CUS-1', true)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
+    await vi.advanceTimersByTimeAsync(CLIENT_SALES_UNDERSTANDING_REFRESH_TIMEOUT_MS)
     await pending
   })
 
