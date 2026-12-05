@@ -2,13 +2,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./config.mjs', () => ({ config: { appEnv: 'test', deepseek: { apiKey: 'synthetic-test-key', model: 'legacy-model', evidenceModel: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' } } }))
 
-const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
+const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
 
 describe('DeepSeek processing diagnostics', () => {
   it('keeps Evidence extraction within the CloudBase request budget', () => {
     expect(EVIDENCE_EXTRACT_TIMEOUT_MS).toBe(25_000)
     expect(EVIDENCE_EXTRACT_MAX_ATTEMPTS).toBe(1)
     expect(EVIDENCE_EXTRACT_TIMEOUT_MS * EVIDENCE_EXTRACT_MAX_ATTEMPTS).toBeLessThan(60_000)
+  })
+
+  it('bounds each sales understanding model attempt to 18 seconds', async () => {
+    expect(CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS).toBe(18_000)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ strategy: 'DISCOVER_BEFORE_SALE', sales_timing: 'NURTURE', summary: '当前以继续了解需求为主。' }) } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      await createCustomerSalesUnderstanding({ context: { evidence_refs: [], customer_snapshot: { context_density: { classification: 'SPARSE' } } } })
+      expect(timerSpy).toHaveBeenCalledWith(expect.any(Function), CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS)
+    } finally {
+      timerSpy.mockRestore()
+    }
   })
 
   it('classifies timeout and provider throttling separately', () => {
