@@ -523,12 +523,15 @@ export function normalizeCustomerOneLineUnderstanding(raw, { evidenceIds = [], n
   const insight = cleanInsight(source, '当前资料有限，暂不能形成稳定概括。')
   const allowed = new Set(evidenceIds)
   const evidenceValues = Array.isArray(source?.evidence_ids || source?.evidence_refs) ? (source.evidence_ids || source.evidence_refs) : []
-  const evidence_ids = unique(evidenceValues.map((entry) => typeof entry === 'object' ? entry.evidence_ref || entry.evidence_id : entry).filter(Boolean).map(String)).filter((id) => allowed.has(id))
+  const allEvidenceIds = unique(evidenceValues.map((entry) => typeof entry === 'object' ? entry.evidence_ref || entry.evidence_id : entry).filter(Boolean).map(String))
+  const evidence_ids = allEvidenceIds.filter((id) => allowed.has(id))
+  const invalid_evidence_refs = allEvidenceIds.filter((id) => !allowed.has(id))
   return {
     schema_version: CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION,
     generated_at: typeof raw?.generated_at === 'string' ? raw.generated_at : now,
     text: safeText(insight.text, 180).replace(/\\s+/g, ' ').trim(),
     evidence_ids,
+    invalid_evidence_refs,
     confidence: UNDERSTANDING_CONFIDENCE.has(source?.confidence) ? source.confidence : 'LOW',
     type: UNDERSTANDING_TYPES.has(source?.type) ? source.type : 'SYNTHESIS',
   }
@@ -542,6 +545,7 @@ export function qualityCheckCustomerOneLineUnderstanding(value, { evidenceIds = 
   if (text.length > 180) errors.push('ONE_LINE_TOO_LONG')
   if (DIAGNOSIS_PATTERN.test(text)) errors.push('UNSUPPORTED_DIAGNOSIS')
   if (/\\b1\\d{10}\\b/.test(text)) errors.push('DIRECT_IDENTIFIER')
+  if (value?.invalid_evidence_refs?.length) errors.push('UNKNOWN_EVIDENCE_REF')
   for (const id of value?.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
   if (value?.confidence !== 'LOW' && !(value?.evidence_ids || []).length) errors.push('UNGROUNDED_CONFIDENCE')
   const unsupportedDiagnosis = errors.includes('UNSUPPORTED_DIAGNOSIS')
