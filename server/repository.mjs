@@ -1,6 +1,6 @@
 import { config } from './config.mjs'
 import { createRecord, deleteRecord, getRecord, listRecords, searchRecords, updateRecord, FeishuUnavailableError } from './feishu.mjs'
-import { classifyDialogue, createCustomerIntelligence, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, createProfileDraft, createSafetySignalCandidates } from './deepseek.mjs'
+import { classifyDialogue, createCustomerIntelligence, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, createProfileDraft, createSafetySignalCandidates, CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS } from './deepseek.mjs'
 import { queryAssistant } from './assistant.mjs'
 import { field as mapField, fields as mapFields, read as readField } from './field-mapping.mjs'
 import { parseDateFromFeishu, serializeDateForFeishu } from './date-contract.mjs'
@@ -2493,6 +2493,8 @@ export class FeishuRepository {
   }
 
   async refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
+    const refreshStartedAt = Date.now()
+    const refreshDeadline = refreshStartedAt + 45_000
     this.invalidateDatabaseCache()
     const database = await this.load()
     const visible = scope(database, actorId)
@@ -2537,7 +2539,7 @@ export class FeishuRepository {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
       callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
-      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
+      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await withinUnderstandingRefreshBudget(() => createCustomerSalesUnderstanding({ context, redactValues, callId, timeoutMs: CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS }), refreshDeadline, 'SALES_UNDERSTANDING_REFRESH_BUDGET_EXCEEDED'), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
       const freshMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
