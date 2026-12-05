@@ -522,32 +522,40 @@ describe('consultation understanding refresh reliability', () => {
     expect(requestBody.max_tokens).toBe(512)
   })
 
-  it('runs consultation and sales model generation independently while serializing only customer metadata writes', async () => {
+  it('runs one-line, consultation, and sales model generation independently while serializing only customer metadata writes', async () => {
     const repository = createRepository()
     let releaseConsultation
+    let releaseOneLine
     const consultationPending = new Promise((resolve) => { releaseConsultation = resolve })
+    const oneLinePending = new Promise((resolve) => { releaseOneLine = resolve })
     const fetchMock = vi.fn(async (_url, init) => {
       const body = JSON.parse(init.body)
       const systemText = body.messages.filter((message) => message.role === 'system').map((message) => message.content).join(' ')
       if (systemText.includes('CustomerSalesUnderstandingV1')) return response({}, 503)
+      if (systemText.includes('一句话理解引擎')) return oneLinePending
       return consultationPending
     })
     vi.stubGlobal('fetch', fetchMock)
 
     const consultation = repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const oneLine = repository.refreshCustomerOneLineUnderstanding('STAFF-1', 'CUS-1', { force: true })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const sales = repository.refreshCustomerSalesUnderstanding('STAFF-1', 'CUS-1', { force: true })
     const salesOutcome = sales.then(() => null, (error) => error)
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
 
     releaseConsultation(response(validUnderstanding()))
+    releaseOneLine(response({ text: '当前资料有限，需进一步确认。', evidence_ids: [], confidence: 'LOW', type: 'SYNTHESIS' }))
     await expect(consultation).resolves.toMatchObject({ status: 'FRESH' })
+    await expect(oneLine).resolves.toMatchObject({ status: 'FRESH' })
     expect(await salesOutcome).toMatchObject({ code: 'DEEPSEEK_UNAVAILABLE' })
 
     const stored = JSON.parse(repository._getPersistedRow().fields['档案字段元数据'])
     expect(stored._understanding.status).toBe('FRESH')
+    expect(stored._one_line_understanding.status).toBe('FRESH')
     expect(stored._sales_understanding.status).toBe('FAILED')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
 })
