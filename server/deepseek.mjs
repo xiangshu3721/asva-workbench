@@ -41,6 +41,7 @@ export const CUSTOMER_UNDERSTANDING_MAX_TOKENS = 4096
 export const CUSTOMER_UNDERSTANDING_THINKING = { type: 'disabled' }
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS = 12_000
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS = 512
+export const CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS = 18_000
 
 // R048.14: Track token usage per-call instead of process-global.
 // Each callDeepSeek invocation returns an object with content and usage.
@@ -566,13 +567,13 @@ export async function createCustomerSalesUnderstanding(input) {
   const densityInstruction = context.customer_snapshot?.context_density?.classification === 'SPARSE' ? '资料密度为 SPARSE：只输出少量、克制的痛点和愿望；商业意愿与支付能力没有直接证据时必须 UNKNOWN，不要为了完整而推断。' : ''
   const system = `你是 ASVA CustomerSalesUnderstandingV1 引擎，prompt_version=${CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION}。销售建议必须建立在已确认 Evidence、真实报名/支付事实和 Stage5 安全边界之上。先处理 safety，再处理客户当前状态、现实痛点、明确渴望、准备度、付费意愿、支付能力和历史服务。痛苦程度不等于购买意愿，报名不等于已付款。没有证据就使用 UNKNOWN 或空数组。禁止诊断、人格标签、制造焦虑、逼单或利用脆弱处境。只返回严格 JSON：{strategy:"STABILIZE_BEFORE_SALE|DISCOVER_BEFORE_SALE|EXPERIENCE_NURTURE|COGNITIVE_GROWTH_READY|LONG_TERM_SERVICE_EXPLORABLE",sales_timing:"PAUSE|NURTURE|READY|HIGH_READINESS",summary,follow_up_focus:[],do_not_do:[],pain_points:[{title,explanation,deeper_need_or_fear,severity,frequency,urgency,confidence,evidence_ids}],aspirations:[{title,explanation,gap,clarity,confidence,evidence_ids}],willingness_to_pay:{level:"HIGH|MEDIUM|LOW|UNKNOWN",explanation,positive_signals,negative_signals,unknowns,evidence_ids},ability_to_pay:{level:"HIGH|MEDIUM|LOW|UNKNOWN",explanation,known_financial_signals,unknowns,evidence_ids},meta:{overall_confidence,evidence_count}}。所有 evidence_ids 只填写 evidence_ref（E1 等）。${densityInstruction}`
   const messages = [{ role: 'system', content: system }, { role: 'system', content: '模块不可互相替代：pain_points 写当前现实损耗，aspirations 写客户想要的未来，willingness_to_pay 写是否愿意投入费用，ability_to_pay 写支付条件；follow_up_focus 必须是下一步可执行探索，不是产品推荐。Stage5 为 SAFETY_FIRST 或 STABILIZE_FIRST 时 strategy 必须先稳后销、sales_timing 必须 PAUSE。' }, { role: 'user', content: JSON.stringify(llmContext) }]
-  let raw = await callDeepSeek(messages, 0.15, { callId: input?.callId })
+  let raw = await callDeepSeek(messages, 0.15, { callId: input?.callId, timeoutMs: input?.timeoutMs ?? CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS })
   let parsed = parseJson(raw)
   const initialJsonValid = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
   let repairUsed = false
   if (!initialJsonValid) {
     repairUsed = true
-    raw = await callDeepSeek([{ role: 'system', content: system }, { role: 'system', content: '上一轮输出未通过 JSON 结构门禁。只返回完整、可解析的 JSON 对象，不要 Markdown、解释或代码围栏。' }, { role: 'user', content: JSON.stringify(llmContext) }], 0, { callId: input?.callId })
+    raw = await callDeepSeek([{ role: 'system', content: system }, { role: 'system', content: '上一轮输出未通过 JSON 结构门禁。只返回完整、可解析的 JSON 对象，不要 Markdown、解释或代码围栏。' }, { role: 'user', content: JSON.stringify(llmContext) }], 0, { callId: input?.callId, timeoutMs: input?.timeoutMs ?? CUSTOMER_SALES_UNDERSTANDING_TIMEOUT_MS })
     parsed = parseJson(raw)
   }
   const finalJsonValid = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
