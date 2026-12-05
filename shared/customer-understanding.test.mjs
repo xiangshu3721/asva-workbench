@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyCurrentIssuePolicy, applyUnderstandingGroundingPolicy, buildCustomerUnderstandingContext, classifyUnderstandingContextDensity, createLocalCustomerUnderstanding, normalizeCustomerUnderstanding, qualityCheckCustomerUnderstanding, understandingInputFingerprint } from './customer-understanding.mjs'
+import { applyCurrentIssuePolicy, applyUnderstandingGroundingPolicy, buildCustomerUnderstandingContext, classifyUnderstandingContextDensity, createLocalCustomerUnderstanding, normalizeCustomerUnderstanding, normalizeCustomerOneLineUnderstanding, qualityCheckCustomerUnderstanding, qualityCheckCustomerOneLineUnderstanding, CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION, understandingInputFingerprint } from './customer-understanding.mjs'
 
 const customer = { id: 'CUS-1', profileVersion: 2, need: '最近工作节奏很乱', helpExpectation: '先找到能执行的一步', profileFields: { city: '杭州', occupation: '自由职业', current_goal: '稳定作息', phone: '15000000000' } }
 const fact = (overrides = {}) => ({ id: 'EVD-1', sourceId: 'SRC-1', customerId: 'CUS-1', evidenceType: 'FACT', semanticKind: 'CURRENT_STATE', fieldKey: 'current_goal', standardValue: '稳定作息', displayText: '目前希望稳定作息', sourceExcerpt: '我希望先稳定作息', confidence: 0.9, reviewStatus: 'CONFIRMED', ...overrides })
@@ -495,5 +495,26 @@ describe('stage 2 consultation topic bridge', () => {
     })
     expect(context.input_fingerprint).toBe(beforeFingerprint)
     expect(context.consultation_input_snapshot.input_fingerprint).toBe(context.consultation_topics.source_fingerprint)
+  })
+})
+describe('独立的一句话理解 V1', () => {
+  it('normalizes only known evidence references and keeps the dedicated prompt version', () => {
+    const result = normalizeCustomerOneLineUnderstanding({
+      text: '一位在杭州生活的自由职业者，正在探索职业方向。',
+      evidence_ids: ['E1', 'UNKNOWN'],
+      confidence: 'MEDIUM',
+      type: 'FACT_BASED',
+    }, { evidenceIds: ['E1'] })
+    expect(CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION).toBe('one-line-understanding-v1.0')
+    expect(result).toMatchObject({ text: expect.stringContaining('自由职业者'), evidence_ids: ['E1'], confidence: 'MEDIUM', type: 'FACT_BASED' })
+  })
+
+  it('rejects diagnosis, direct identifiers, unknown references, and unsupported confidence', () => {
+    const valid = { text: '客户正在探索职业方向，并希望改善沟通。', evidence_ids: ['E1'], confidence: 'MEDIUM', type: 'FACT_BASED' }
+    expect(qualityCheckCustomerOneLineUnderstanding(valid, { evidenceIds: ['E1'] }).ok).toBe(true)
+    expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, text: '客户患有抑郁症。' }, { evidenceIds: ['E1'] }).errors).toContain('UNSUPPORTED_DIAGNOSIS')
+    expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, text: '客户手机号13800138000，正在探索职业方向。' }, { evidenceIds: ['E1'] }).errors).toContain('DIRECT_IDENTIFIER')
+    expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, evidence_ids: ['UNKNOWN'] }, { evidenceIds: ['E1'] }).errors).toContain('UNKNOWN_EVIDENCE_REF')
+    expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, evidence_ids: [], confidence: 'HIGH' }, { evidenceIds: [] }).errors).toContain('UNGROUNDED_CONFIDENCE')
   })
 })
