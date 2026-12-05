@@ -43,6 +43,7 @@ export function readFeishuRichText(value) {
   return ''
 }
 const text = readFeishuRichText
+const normalizeRefreshRequestId = (value) => String(value || '').trim() || crypto.randomUUID()
 const boolean = (value) => value === true || value === 'true' || value === '是'
 const date = (value) => parseDateFromFeishu((Array.isArray(value) || (value && typeof value === 'object' && ('text' in value || Array.isArray(value.children) || Array.isArray(value.content)))) ? readFeishuRichText(value) : value)
 const normalizePhone = foundationNormalizePhone
@@ -109,7 +110,7 @@ const createUnderstandingDiagnostic = () => ({
   quality_gate: 'NOT_RUN',
   quality_rejection_reasons: [],
   persistence_result: 'NOT_STARTED',
-  timings_ms: { queue_wait: null, source_read: null, processing_write: null, model: null, terminal_write: null, total: null },
+  timings_ms: { queue_wait: null, source_read: null, assessment_read: null, budget_guard: null, processing_write: null, model: null, terminal_write: null, total: null },
 })
 const canonicalMutationValue = (value) => {
   if (Array.isArray(value)) return value.map(canonicalMutationValue)
@@ -2047,16 +2048,31 @@ export class FeishuRepository {
     return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: customerRecord.oneLineUnderstandingMeta || {} })
   }
 
-  async refreshCustomerOneLineUnderstanding(actorId, customerId, { force = false } = {}) {
+  async getCustomerRefreshStatus(actorId, customerId, requestId) {
+    const database = await this.load()
+    if (!scope(database, actorId).customers.some((item) => item.id === customerId)) throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
+    const normalizedRequestId = String(requestId || '').trim()
+    if (!normalizedRequestId) throw Object.assign(new Error('刷新请求编号无效'), { code: 'REFRESH_REQUEST_ID_INVALID', status: 400 })
+    const result = await this.aiBudgetGuard.status({ requestId: normalizedRequestId })
+    const rawStatus = result?.status || ''
+    const status = !result?.found ? 'UNKNOWN'
+      : result?.uncertain ? 'PROCESSING_UNKNOWN'
+        : ['RESERVED', 'ATTEMPTED'].includes(rawStatus) ? 'PROCESSING'
+          : rawStatus === 'SUCCEEDED' ? 'SUCCEEDED'
+            : rawStatus === 'FAILED' ? 'FAILED' : 'UNKNOWN'
+    return { customerId, requestId: normalizedRequestId, status, operationId: result?.operationId || null, expiresAt: result?.expiresAt || null, retryable: status === 'FAILED' }
+  }
+
+  async refreshCustomerOneLineUnderstanding(actorId, customerId, { force = false, requestId = '' } = {}) {
     if (this.oneLineUnderstandingRefreshInFlight.has(customerId)) return this.getCustomerOneLineUnderstanding(actorId, customerId)
-    const request = this.refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force })
+    const request = this.refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force, requestId: normalizeRefreshRequestId(requestId) })
     this.oneLineUnderstandingRefreshInFlight.set(customerId, request)
     try { return await request } finally {
       if (this.oneLineUnderstandingRefreshInFlight.get(customerId) === request) this.oneLineUnderstandingRefreshInFlight.delete(customerId)
     }
   }
 
-  async refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
+  async refreshCustomerOneLineUnderstandingUnsafe(actorId, customerId, { force = false, requestId = '' } = {}) {
     const startedAt = Date.now()
     const deadline = startedAt + 25_000
     const generationDeadline = deadline - 5_000
@@ -2079,15 +2095,23 @@ export class FeishuRepository {
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION) {
       return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
     }
-    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
-      operationId,
-      sourceId: `customer:${customerId}:one-line`,
-      sourceVersion: inputFingerprint,
-      actorId,
-      dailyLimit: config.features.onDemandAiDailyLimit,
-      maxConcurrent: config.features.onDemandAiMaxConcurrent,
-    })
+    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION, requestId })
+    const budgetStartedAt = Date.now()
+    let reservationResult
+    try {
+      diagnostic.stage = 'BUDGET_GUARD'
+      reservationResult = await this.aiBudgetGuard.reserve({
+        operationId,
+        requestId,
+        sourceId: `customer:${customerId}:one-line`,
+        sourceVersion: inputFingerprint,
+        actorId,
+        dailyLimit: config.features.onDemandAiDailyLimit,
+        maxConcurrent: config.features.onDemandAiMaxConcurrent,
+      })
+    } finally {
+      diagnostic.timings_ms.budget_guard = Date.now() - budgetStartedAt
+    }
     if (reservationResult?.duplicate) return this.getCustomerOneLineUnderstanding(actorId, customerId)
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
@@ -2210,7 +2234,8 @@ export class FeishuRepository {
     }
     await this.aiBudgetGuard.complete(reservation, {
       status: refreshError ? 'FAILED' : 'SUCCEEDED',
-      releaseActive: true,
+      releaseActive: !refreshError || !understandingUnknownModelResult(refreshError),
+      uncertain: Boolean(refreshError && understandingUnknownModelResult(refreshError)),
       inputTokens: modelUsage.inputTokens,
       outputTokens: modelUsage.outputTokens,
     })
@@ -2255,20 +2280,20 @@ export class FeishuRepository {
   // observes a persisted STALE fingerprint and submits one non-force refresh
   // on the next customer read; completed payloads are reused until inputs change.
 
-  async refreshCustomerUnderstanding(actorId, customerId, { force = false } = {}) {
+  async refreshCustomerUnderstanding(actorId, customerId, { force = false, requestId = '' } = {}) {
     // Do not queue a second model run after a browser timeout or a rapid repeat
     // click. A scoped read gives the caller the current PROCESSING/old result
     // without sharing another actor's response.
     if (this.understandingRefreshInFlight.has(customerId)) return this.getCustomerUnderstanding(actorId, customerId)
     const queuedAt = Date.now()
-    const request = this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt })
+    const request = this.refreshCustomerUnderstandingUnsafe(actorId, customerId, { force, queuedAt, requestId: normalizeRefreshRequestId(requestId) })
     this.understandingRefreshInFlight.set(customerId, request)
     try { return await request } finally {
       if (this.understandingRefreshInFlight.get(customerId) === request) this.understandingRefreshInFlight.delete(customerId)
     }
   }
 
-  async refreshCustomerUnderstandingUnsafe(actorId, customerId, { force = false, queuedAt = null } = {}) {
+  async refreshCustomerUnderstandingUnsafe(actorId, customerId, { force = false, queuedAt = null, requestId = '' } = {}) {
     const startedAt = Date.now()
     // Scalar timings only: no customer ID, actor, evidence, prompt, or model payload.
     // Null means a stage never ran, not that it took zero milliseconds.
@@ -2287,7 +2312,8 @@ export class FeishuRepository {
     const generationDeadline = deadline - CUSTOMER_UNDERSTANDING_FINAL_WRITE_RESERVE_MS
     this.invalidateDatabaseCache()
     // V1.2 final: Start assessment load in parallel with Feishu load (separate DB).
-    const assessmentPromise = this.loadAssessmentSummariesSafe(customerId)
+    const assessmentStartedAt = Date.now()
+    const assessmentPromise = this.loadAssessmentSummariesSafe(customerId).finally(() => { diagnostic.timings_ms.assessment_read = Date.now() - assessmentStartedAt })
     const sourceReadStartedAt = Date.now()
     let database
     try {
@@ -2319,12 +2345,14 @@ export class FeishuRepository {
     const currentMeta = customerRecord.understandingMeta || {}
     if (activeUnderstandingProcessing(currentMeta)) { stages.result = 'REUSED_PROCESSING'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_UNDERSTANDING_PROMPT_VERSION) { stages.result = 'REUSED_FRESH'; return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta }) }
-    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION })
+    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, requestId })
     let reservationResult
+    const budgetStartedAt = Date.now()
     try {
       diagnostic.stage = 'BUDGET_GUARD'
       reservationResult = await this.aiBudgetGuard.reserve({
         operationId,
+        requestId,
         sourceId: `customer:${customerId}`,
         sourceVersion: inputFingerprint,
         actorId,
@@ -2340,6 +2368,8 @@ export class FeishuRepository {
       // Return a scoped read shape with an in-memory diagnostic; do not write a
       // second metadata record merely to report a rejected reservation.
       return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+    } finally {
+      diagnostic.timings_ms.budget_guard = Date.now() - budgetStartedAt
     }
     if (reservationResult?.duplicate) {
       diagnostic.error_code = 'AI_BUDGET_DUPLICATE_OPERATION'
@@ -2436,7 +2466,7 @@ export class FeishuRepository {
     }
     try {
       if (refreshError) {
-        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !understandingUnknownModelResult(refreshError), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !understandingUnknownModelResult(refreshError), uncertain: understandingUnknownModelResult(refreshError), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
       } else {
         await this.aiBudgetGuard.complete(reservation, { status: 'SUCCEEDED', inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
       }
@@ -2483,18 +2513,28 @@ export class FeishuRepository {
     return { customerId, status, salesUnderstanding, meta: { ...storedMeta, salesUnderstandingId: storedMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status, source, inputFingerprint: storedMeta.inputFingerprint || context.input_fingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION }, historical_enrollments: historicalSalesRecords({ enrollments, products, sessions }).enrollmentHistory, service_history: historicalSalesRecords({ enrollments: [], products, sessions }).serviceHistory, evidence_refs: context.evidence_refs, context_summary: { density: context.customer_snapshot.context_density, evidence_count: context.evidence_refs.length } }
   }
 
-  async refreshCustomerSalesUnderstanding(actorId, customerId, { force = false } = {}) {
+  async refreshCustomerSalesUnderstanding(actorId, customerId, { force = false, requestId = '' } = {}) {
     if (this.salesUnderstandingRefreshInFlight.has(customerId)) return this.getCustomerSalesUnderstanding(actorId, customerId)
-    const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force })
+    const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force, requestId: normalizeRefreshRequestId(requestId) })
     this.salesUnderstandingRefreshInFlight.set(customerId, request)
     try { return await request } finally {
       if (this.salesUnderstandingRefreshInFlight.get(customerId) === request) this.salesUnderstandingRefreshInFlight.delete(customerId)
     }
   }
 
-  async refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force = false } = {}) {
+  async refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force = false, requestId = '' } = {}) {
+    const startedAt = Date.now()
+    const deadline = startedAt + 45_000
+    const generationDeadline = deadline - 5_000
+    const diagnostic = createUnderstandingDiagnostic()
     this.invalidateDatabaseCache()
-    const database = await this.load()
+    const sourceReadStartedAt = Date.now()
+    let database
+    try {
+      database = await withinUnderstandingRefreshBudget(() => this.load(), deadline, 'UNDERSTANDING_SOURCE_READ_TIMEOUT')
+    } finally {
+      diagnostic.timings_ms.source_read = Date.now() - sourceReadStartedAt
+    }
     const visible = scope(database, actorId)
     const customerRecord = visible.customers.find((item) => item.id === customerId)
     const row = database._rows.customers.find((item) => text(get('customers', item.fields, 'customer_id')) === customerId)
@@ -2510,26 +2550,40 @@ export class FeishuRepository {
     const processingExpiry = currentMeta.processingExpiresAt ? new Date(currentMeta.processingExpiresAt).getTime() : currentMeta.updatedAt ? new Date(currentMeta.updatedAt).getTime() + 45_000 : 0
     if (!force && currentMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
-    const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
-      operationId,
-      sourceId: `customer:${customerId}:sales`,
-      sourceVersion: inputFingerprint,
-      actorId,
-      dailyLimit: config.features.onDemandAiDailyLimit,
-      maxConcurrent: config.features.onDemandAiMaxConcurrent,
-    })
+    const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, requestId })
+    const budgetStartedAt = Date.now()
+    let reservationResult
+    try {
+      diagnostic.stage = 'BUDGET_GUARD'
+      reservationResult = await this.aiBudgetGuard.reserve({
+        operationId,
+        requestId,
+        sourceId: `customer:${customerId}:sales`,
+        sourceVersion: inputFingerprint,
+        actorId,
+        dailyLimit: config.features.onDemandAiDailyLimit,
+        maxConcurrent: config.features.onDemandAiMaxConcurrent,
+      })
+    } finally {
+      diagnostic.timings_ms.budget_guard = Date.now() - budgetStartedAt
+    }
     if (reservationResult?.duplicate) return this.getCustomerSalesUnderstanding(actorId, customerId)
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
-    await this.aiBudgetGuard.markAttempted(reservation)
-    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(Date.now() + 45_000).toISOString(), payload: customerRecord.salesUnderstanding || null }
+    try {
+      await this.aiBudgetGuard.markAttempted(reservation)
+    } catch (error) {
+      await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
+      throw error
+    }
+    const processingMeta = { ...currentMeta, salesUnderstandingId: currentMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, requestId, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.salesUnderstanding || null }
     const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { salesUnderstanding: meta }) }), (latestCustomer) => latestCustomer.salesUnderstandingMeta?.updatedAt === meta.updatedAt && latestCustomer.salesUnderstandingMeta?.status === meta.status))
+    const processingWriteStartedAt = Date.now()
     await writeMeta(processingMeta).catch(async (error) => {
       await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: true }).catch(() => {})
       throw error
     })
-    const startedAt = Date.now()
+    diagnostic.timings_ms.processing_write = Date.now() - processingWriteStartedAt
     let refreshError = null
     let modelUsage = { inputTokens: 0, outputTokens: 0 }
     let callId = null
@@ -2537,24 +2591,48 @@ export class FeishuRepository {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
       callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
-      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await createCustomerSalesUnderstanding({ context, redactValues, callId }), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
+      const modelStartedAt = Date.now()
+      const result = applyAbilityEvidenceGate(applyWillingnessEvidenceGate(normalizeCustomerSalesUnderstanding(await withinUnderstandingRefreshBudget(() => createCustomerSalesUnderstanding({ context, redactValues, callId }), generationDeadline), { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), safetyAssessment: customerRecord.safety, contextDensity: context.customer_snapshot.context_density.classification }), { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
+      diagnostic.timings_ms.model = Date.now() - modelStartedAt
       const quality = qualityCheckCustomerSalesUnderstanding(result, { evidenceIds: context.evidence_refs.map((item) => item.evidence_id), hasStrongPaymentSignal: context.financial_evidence.length > 0 || context.paid_history_count > 0 })
       if (!quality.ok) throw Object.assign(new Error('销售视角质量门禁未通过'), { code: 'SALES_UNDERSTANDING_QUALITY_FAILED', status: 502, quality })
-      const freshMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, payload: result }
+      diagnostic.stage = 'PERSISTENCE'
+      diagnostic.quality_gate = quality.ok ? 'PASSED' : 'REJECTED'
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      const freshMeta = { ...processingMeta, status: 'FRESH', processingExpiresAt: null, generatedAt: result.generated_at || now(), updatedAt: now(), durationMs: Date.now() - startedAt, evidenceCount: context.evidence_refs.length, quality, diagnostic, payload: result }
+      const terminalWriteStartedAt = Date.now()
       await writeMeta(freshMeta)
+      diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
       this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING', customerId, actorId)
       return this.getCustomerSalesUnderstanding(actorId, customerId)
     } catch (error) {
       refreshError = error
-      const failedMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED', payload: customerRecord.salesUnderstanding || null }
+      diagnostic.stage = 'MODEL_OR_RESPONSE'
+      diagnostic.error_code = understandingDiagnosticErrorCode(error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED')
+      diagnostic.persistence_result = 'CONFIRMED'
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      const failedMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: customerRecord.salesUnderstanding || null }
+      const terminalWriteStartedAt = Date.now()
       await writeMeta(failedMeta).catch(() => {})
+      diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
       throw error
     } finally {
       modelUsage = callId ? (consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }) : { inputTokens: 0, outputTokens: 0 }
-      await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: true, inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
+      diagnostic.timings_ms.total = Date.now() - startedAt
+      await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: !refreshError || !understandingUnknownModelResult(refreshError), uncertain: Boolean(refreshError && understandingUnknownModelResult(refreshError)), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
         this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
         if (!refreshError) throw completionError
       })
+      console.info('[ASVA_SALES_UNDERSTANDING_STAGE_MS]', JSON.stringify({
+        result: refreshError ? 'FAILED' : 'FRESH',
+        source_read_ms: diagnostic.timings_ms.source_read,
+        budget_guard_ms: diagnostic.timings_ms.budget_guard,
+        processing_write_ms: diagnostic.timings_ms.processing_write,
+        model_ms: diagnostic.timings_ms.model,
+        terminal_write_ms: diagnostic.timings_ms.terminal_write,
+        execution_ms: diagnostic.timings_ms.total,
+      }))
     }
   }
 
