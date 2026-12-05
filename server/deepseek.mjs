@@ -1,6 +1,6 @@
 import { config } from './config.mjs'
 import { BUSINESS_GLOSSARY, DIMENSION_REGISTRY, ENTITY_REGISTRY, METRIC_REGISTRY } from '../shared/semantic-engine.mjs'
-import { applyCurrentIssuePolicy, applyUnderstandingDensityPolicy, applyUnderstandingGroundingPolicy, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, normalizeCustomerUnderstanding } from '../shared/customer-understanding.mjs'
+import { applyCurrentIssuePolicy, applyUnderstandingDensityPolicy, applyUnderstandingGroundingPolicy, CUSTOMER_UNDERSTANDING_PROMPT_VERSION, normalizeCustomerUnderstanding, normalizeCustomerOneLineUnderstanding } from '../shared/customer-understanding.mjs'
 import { CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, normalizeCustomerSalesUnderstanding } from '../shared/customer-sales-understanding.mjs'
 import { SAFETY_EXPLICITNESS, SAFETY_POLARITIES, SAFETY_RECENCY, SAFETY_SCOPES, SAFETY_SIGNAL_TYPES, normalizeSafetySignal } from '../shared/safety-contract.mjs'
 import { canonicalProfileFieldCatalog } from '../shared/canonical-profile-facts.mjs'
@@ -39,6 +39,8 @@ export const EVIDENCE_EXTRACT_MAX_ATTEMPTS = 1
 export const CUSTOMER_UNDERSTANDING_TIMEOUT_MS = 30_000
 export const CUSTOMER_UNDERSTANDING_MAX_TOKENS = 4096
 export const CUSTOMER_UNDERSTANDING_THINKING = { type: 'disabled' }
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS = 12_000
+export const CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS = 512
 
 // R048.14: Track token usage per-call instead of process-global.
 // Each callDeepSeek invocation returns an object with content and usage.
@@ -483,6 +485,64 @@ export async function createCustomerUnderstanding(input) {
     currentIssueCandidates: context.current_issue_candidates?.provisional || [],
   }), context.context_density)
   return applyUnderstandingGroundingPolicy(currentIssueSafe, { confirmedEvidenceIds })
+}
+
+export async function createCustomerOneLineUnderstanding(input) {
+  const context = input?.context || input || {}
+  const evidenceRefs = (Array.isArray(context.evidence_refs) ? context.evidence_refs : [])
+    .filter((item) => (!item.review_status || item.review_status === 'CONFIRMED') && !['HYPOTHESIS', 'AI_INFERENCE'].includes(item.evidence_type))
+    .slice(0, 10)
+  const aliasToId = new Map(evidenceRefs.map((item, index) => [`E${index + 1}`, item.evidence_id]))
+  const idToAlias = new Map([...aliasToId].map(([alias, id]) => [id, alias]))
+  const replaceEvidenceIds = (value) => {
+    if (Array.isArray(value)) return value.map(replaceEvidenceIds)
+    if (!value || typeof value !== 'object') return value
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'evidence_ids' ? (Array.isArray(item) ? item.map((id) => idToAlias.get(id)).filter(Boolean) : []) : replaceEvidenceIds(item)]))
+  }
+  const redactValues = [...new Set((input?.redactValues || []).filter((value) => value !== null && value !== undefined && String(value) !== '').map(String))]
+  const redact = (value) => {
+    if (Array.isArray(value)) return value.map(redact)
+    if (typeof value === 'string') return redactValues.reduce((result, identifier) => result.split(identifier).join('[REDACTED]'), value)
+    if (!value || typeof value !== 'object') return value
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]))
+  }
+  const compactContext = {
+    current_snapshot: context.current_snapshot || {},
+    recorded_context: context.recorded_context || {},
+    current_issue_candidates: {
+      evidence: (context.current_issue_candidates?.evidence || []).slice(0, 6),
+      provisional: (context.current_issue_candidates?.provisional || []).slice(0, 4),
+    },
+    top_life_events: (context.top_life_events || []).slice(0, 3),
+    context_density: context.context_density?.classification || 'UNKNOWN',
+    evidence_refs: evidenceRefs.map((item, index) => ({
+      evidence_ref: `E${index + 1}`,
+      display_text: item.display_text,
+      excerpt: item.excerpt,
+      evidence_type: item.evidence_type,
+      source_perspective: item.source_perspective,
+    })),
+  }
+  const llmContext = redact(replaceEvidenceIds(compactContext))
+  const system = '你是 ASVA 的客户一句话理解引擎。只做整体概括，不做咨询分析或销售判断。基于当前身份背景、明确表达的主要处境与目标，生成一句自然、准确、易读的中文概括，建议 45–100 个汉字，最多 180 字。优先采用“身份/生活阶段 + 当前核心处境 + 希望改善或实现的方向”的结构。只写当前资料明确支持的内容；不能把历史经历写成当前状态，不能把第三方转述或未核实推断写成事实，不能添加心理原因、人格标签、疾病诊断、风险结论或购买意愿。测评结果不在本任务输入范围内，不得猜测。若资料不足，直接说明目前了解到什么、还缺少什么，不要补全故事。evidence_ids 只填写输入中明确提供的 evidence_ref（E1 等）；没有证据支撑时 confidence 必须为 LOW。严格返回 JSON：{"text":"一句话概括","evidence_ids":[],"confidence":"LOW|MEDIUM|HIGH","type":"FACT_BASED|SYNTHESIS"}。'
+  const raw = await callDeepSeek([
+    { role: 'system', content: system },
+    { role: 'user', content: JSON.stringify(llmContext) },
+  ], 0.1, {
+    operation: 'customer_one_line_understanding',
+    timeoutMs: input?.timeoutMs ?? CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS,
+    maxAttempts: 1,
+    maxTokens: input?.maxTokens ?? CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS,
+    thinking: { type: 'disabled' },
+    responseFormat: { type: 'json_object' },
+    requireJson: true,
+    callId: input?.callId,
+    onDiagnostic: input?.onDiagnostic,
+  })
+  const parsed = parseJson(raw)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Object.assign(new Error('一句话理解 JSON 结构校验失败'), { code: 'DEEPSEEK_INVALID_RESPONSE', status: 502 })
+  const normalized = normalizeCustomerOneLineUnderstanding(parsed, { evidenceIds: [...aliasToId.keys()], now: new Date().toISOString() })
+  return { ...normalized, evidence_ids: normalized.evidence_ids.map((id) => aliasToId.get(id)).filter(Boolean) }
 }
 
 export async function createCustomerSalesUnderstanding(input) {
