@@ -89,7 +89,8 @@ describe('consultation refresh client reliability', () => {
   it('keeps a previous response visible and labels read versus refresh failures accurately', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain("error: `读取咨询理解失败：${error instanceof Error ? error.message : '请求未完成'}`")
-    expect(source).toContain("error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}`")
+    expect(source).toContain('pendingRefreshMessage(disposition)')
+    expect(source).toContain("重新整理失败：${error instanceof Error ? error.message : '请求未完成'}")
     expect(source).toContain('const scopedResponse = response?.customerId === customerId ? response : null')
     expect(source).toContain('const understanding = scopedResponse?.understanding || (understandingReadFailed ? fallback : undefined)')
     expect(source).toContain("const consultationStatus = consultationAiDisplayStatus(status, error, consultationView.state === 'HAS_SIGNALS')")

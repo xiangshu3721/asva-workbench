@@ -2334,7 +2334,7 @@ export class FeishuRepository {
       diagnostic.stage = error?.code === 'UNDERSTANDING_QUALITY_FAILED' ? 'QUALITY_GATE' : 'MODEL_OR_RESPONSE'
       diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
       diagnostic.persistence_result = 'CONFIRMED'
-      const uncertain = understandingUnknownModelResult(error)
+      const uncertain = Boolean(callId && understandingUnknownModelResult(error))
       terminalMeta = {
         ...processingMeta,
         status: uncertain ? 'PROCESSING' : 'FAILED',
@@ -2362,8 +2362,8 @@ export class FeishuRepository {
     }
     await this.aiBudgetGuard.complete(reservation, {
       status: refreshError ? 'FAILED' : 'SUCCEEDED',
-      releaseActive: !refreshError || !understandingUnknownModelResult(refreshError),
-      uncertain: Boolean(refreshError && understandingUnknownModelResult(refreshError)),
+      releaseActive: !refreshError || !callId || !understandingUnknownModelResult(refreshError),
+      uncertain: Boolean(refreshError && callId && understandingUnknownModelResult(refreshError)),
       inputTokens: modelUsage.inputTokens,
       outputTokens: modelUsage.outputTokens,
     })
@@ -2548,9 +2548,10 @@ export class FeishuRepository {
     let terminalMeta
     let refreshError = null
     let modelUsage = { inputTokens: 0, outputTokens: 0 }
-    const callId = getCurrentCallId()
+    let callId = null
     try {
       if (!config.deepseek.apiKey) throw Object.assign(new Error('DeepSeek 尚未配置'), { code: 'DEEPSEEK_UNAVAILABLE', status: 503 })
+      callId = getCurrentCallId()
       const redactValues = [customerRecord.name, customerRecord.phone, customerRecord.wechat]
       const modelStartedAt = Date.now()
       try {
@@ -2586,7 +2587,7 @@ export class FeishuRepository {
       diagnostic.persistence_result = 'CONFIRMED'
       diagnostic.timings_ms.total = Date.now() - startedAt
       result = customerRecord.understanding || createLocalCustomerUnderstanding(context)
-      const uncertain = understandingUnknownModelResult(error)
+      const uncertain = Boolean(callId && understandingUnknownModelResult(error))
       terminalMeta = { ...processingMeta, status: uncertain ? 'PROCESSING' : 'FAILED', processingExpiresAt: uncertain ? (reservation.expiresAt || new Date(Date.now() + 120_000).toISOString()) : null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: result }
     }
     const terminalWriteStartedAt = Date.now()
@@ -2605,7 +2606,7 @@ export class FeishuRepository {
     }
     try {
       if (refreshError) {
-        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !understandingUnknownModelResult(refreshError), uncertain: understandingUnknownModelResult(refreshError), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
+        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: !callId || !understandingUnknownModelResult(refreshError), uncertain: Boolean(callId && understandingUnknownModelResult(refreshError)), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
       } else {
         await this.aiBudgetGuard.complete(reservation, { status: 'SUCCEEDED', inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens })
       }
@@ -2759,7 +2760,7 @@ export class FeishuRepository {
       diagnostic.error_code = understandingDiagnosticErrorCode(error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED')
       diagnostic.persistence_result = 'CONFIRMED'
       diagnostic.timings_ms.total = Date.now() - startedAt
-      const uncertain = understandingUnknownModelResult(error)
+      const uncertain = Boolean(callId && understandingUnknownModelResult(error))
       const failedMeta = { ...processingMeta, status: uncertain ? 'PROCESSING' : 'FAILED', processingExpiresAt: uncertain ? (reservation.expiresAt || new Date(Date.now() + 120_000).toISOString()) : null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: customerRecord.salesUnderstanding || null }
       const terminalWriteStartedAt = Date.now()
       await writeMeta(failedMeta).catch(() => {})
@@ -2769,7 +2770,7 @@ export class FeishuRepository {
     } finally {
       modelUsage = callId ? (consumeCallUsage(callId) || { inputTokens: 0, outputTokens: 0 }) : { inputTokens: 0, outputTokens: 0 }
       diagnostic.timings_ms.total = Date.now() - startedAt
-      await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: !refreshError || !understandingUnknownModelResult(refreshError), uncertain: Boolean(refreshError && understandingUnknownModelResult(refreshError)), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
+      await this.aiBudgetGuard.complete(reservation, { status: refreshError ? 'FAILED' : 'SUCCEEDED', releaseActive: !refreshError || !callId || !understandingUnknownModelResult(refreshError), uncertain: Boolean(refreshError && callId && understandingUnknownModelResult(refreshError)), inputTokens: modelUsage.inputTokens, outputTokens: modelUsage.outputTokens }).catch((completionError) => {
         this.audit('REFRESH_CUSTOMER_SALES_UNDERSTANDING_FINALIZATION', customerId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
         if (!refreshError) throw completionError
       })

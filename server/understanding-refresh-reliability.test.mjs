@@ -254,7 +254,7 @@ describe('consultation understanding refresh reliability', () => {
 
     const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
 
-    expect(result).toMatchObject({ status: 'FAILED', meta: { source: 'STRUCTURED_FALLBACK', errorCode: 'DEEPSEEK_UNAVAILABLE' } })
+    expect(result).toMatchObject({ status: 'PROCESSING', meta: { source: 'STRUCTURED_FALLBACK', errorCode: 'DEEPSEEK_UNAVAILABLE', processingExpiresAt: expect.any(String) } })
     expect(result.understanding.one_line_understanding.text).toBeTruthy()
     expect(result.meta.diagnostic).toMatchObject({ stage: 'MODEL_OR_RESPONSE', error_code: 'DEEPSEEK_UNAVAILABLE', model_call_status: 'FAILED', quality_gate: 'NOT_RUN', persistence_result: 'CONFIRMED' })
     expect(result.meta.diagnostic.trace_id).toMatch(/^UND-/)
@@ -466,7 +466,7 @@ describe('consultation understanding refresh reliability', () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({}, 503)))
 
     const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
-    expect(result.status).toBe('FAILED')
+    expect(result.status).toBe('PROCESSING')
     expect(stageLogs(log)).toEqual([
       expect.objectContaining({
         result: 'STRUCTURED_FALLBACK',
@@ -578,7 +578,7 @@ describe('consultation understanding refresh reliability', () => {
 
     const stored = JSON.parse(repository._getPersistedRow().fields['档案字段元数据'])
     expect(stored._understanding.status).toBe('FRESH')
-    expect(stored._sales_understanding.status).toBe('FAILED')
+    expect(stored._sales_understanding.status).toBe('PROCESSING')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
