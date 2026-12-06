@@ -157,4 +157,22 @@ describe('R043 progressive read paths', () => {
     expect(searchRecordsMock).toHaveBeenCalledTimes(5)
     expect(listRecordsMock).toHaveBeenCalledTimes(1)
   })
+
+  it('does not disclose another customer operation through a guessed refresh request id', async () => {
+    const repository = new FeishuRepository()
+    repository.aiBudgetGuard = { status: vi.fn(async () => ({
+      found: true,
+      requestId: 'REQ-OTHER',
+      operationId: 'private-operation',
+      sourceId: 'customer:CUS-2:sales',
+      status: 'SUCCEEDED',
+    })) }
+
+    await expect(repository.getCustomerRefreshStatus(mentor.id, 'CUS-1', 'REQ-OTHER')).resolves.toMatchObject({
+      customerId: 'CUS-1',
+      requestId: 'REQ-OTHER',
+      status: 'UNKNOWN',
+      operationId: null,
+    })
+  })
 })

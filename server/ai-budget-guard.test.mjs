@@ -48,6 +48,10 @@ function memoryRpc({ failComplete = false } = {}) {
         const current = docs.get(reservation._id || id)
         if (!current || current.status !== 'ATTEMPTED') return error('unknown', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
         if (failComplete) return error('timeout', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+        if (body.uncertain || !body.releaseActive) {
+          docs.set(current._id || id, { ...current, status: 'ATTEMPTED', uncertain: true })
+          return respond({ ok: true })
+        }
         docs.set(current._id || id, { ...current, status: body.status })
         if (body.releaseActive) {
           if (Number(control.active || 0) < 1) return error('token', 'AI_BUDGET_CONCURRENCY_UNKNOWN', 503)
@@ -143,9 +147,10 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     ])
   })
 
-  it('does not release an unknown attempt and keeps failed calls fail-closed', async () => {
+  it('keeps non-released failures in uncertain ATTEMPTED state so the lease can reclaim them', async () => {
     const shared = memoryRpc(); const first = guard(shared); const second = guard(shared); await first.setControl({ mode: 'ENABLED', actorId: 'ADMIN-1' }); const item = await first.reserve(request('failed')); await first.markAttempted(item.reservation); await first.complete(item.reservation, { status: 'FAILED' })
     await expect(second.reserve(request('later', 'SRC-2'))).rejects.toMatchObject({ code: 'ON_DEMAND_AI_CONCURRENCY_REACHED', status: 429 })
+    expect(shared.docs.get(item.reservation._id)).toMatchObject({ status: 'ATTEMPTED', uncertain: true })
     expect(shared.docs.get('control')).toMatchObject({ active: 1, activeOperationId: item.reservation._id })
   })
 

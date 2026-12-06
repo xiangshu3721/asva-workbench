@@ -2160,7 +2160,13 @@ export class FeishuRepository {
     if (!scope(database, actorId).customers.some((item) => item.id === customerId)) throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
     const normalizedRequestId = String(requestId || '').trim()
     if (!normalizedRequestId) throw Object.assign(new Error('刷新请求编号无效'), { code: 'REFRESH_REQUEST_ID_INVALID', status: 400 })
-    const result = await this.aiBudgetGuard.status({ requestId: normalizedRequestId })
+    const statusResult = await this.aiBudgetGuard.status({ requestId: normalizedRequestId })
+    const customerSourcePrefix = `customer:${customerId}`
+    const sourceMatchesCustomer = statusResult?.sourceId === customerSourcePrefix
+      || String(statusResult?.sourceId || '').startsWith(`${customerSourcePrefix}:`)
+    // Request IDs are opaque. Never disclose a different customer's operation
+    // status even if a caller obtains or guesses another request ID.
+    const result = statusResult?.found && !sourceMatchesCustomer ? { found: false } : statusResult
     const rawStatus = result?.status || ''
     const status = !result?.found ? 'UNKNOWN'
       : result?.uncertain ? 'PROCESSING_UNKNOWN'

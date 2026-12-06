@@ -26,6 +26,65 @@ CREATE INDEX IF NOT EXISTS asva_ai_budget_v1_request_id_idx
   ON public.asva_ai_budget_v1 (request_id)
   WHERE request_id IS NOT NULL;
 
+-- Legacy V2 could mark an unknown model outcome FAILED while deliberately
+-- retaining its active token. Such rows cannot be distinguished safely from
+-- released failures after the fact. Refuse migration rather than silently
+-- losing a live token or releasing the wrong reservation.
+DO $legacy_budget_preflight$
+DECLARE
+  control_active bigint;
+  active_reservations bigint;
+BEGIN
+  SELECT active INTO control_active
+  FROM public.asva_ai_budget_v1
+  WHERE id = 'control' AND kind = 'CONTROL';
+
+  IF control_active IS NULL THEN
+    RAISE EXCEPTION USING ERRCODE = '55000',
+      MESSAGE = 'AI_BUDGET_CONTROL_MISSING: cannot reconcile legacy active reservations';
+  END IF;
+
+  SELECT count(*) INTO active_reservations
+  FROM public.asva_ai_budget_v1
+  WHERE kind = 'RESERVATION' AND status IN ('RESERVED', 'ATTEMPTED');
+
+  IF control_active <> active_reservations THEN
+    RAISE EXCEPTION USING ERRCODE = '55000',
+      MESSAGE = format(
+        'AI_BUDGET_LEGACY_ACTIVE_MISMATCH: control.active=%s but RESERVED/ATTEMPTED reservations=%s; reconcile legacy FAILED reservations before applying this migration',
+        control_active, active_reservations
+      );
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.asva_ai_budget_v1 AS day_row
+    WHERE day_row.kind = 'DAY'
+      AND day_row.active <> (
+        SELECT count(*)
+        FROM public.asva_ai_budget_v1 AS reservation
+        WHERE reservation.kind = 'RESERVATION'
+          AND reservation.status IN ('RESERVED', 'ATTEMPTED')
+          AND reservation.day = day_row.day
+      )
+  ) OR EXISTS (
+    SELECT 1
+    FROM public.asva_ai_budget_v1 AS reservation
+    WHERE reservation.kind = 'RESERVATION'
+      AND reservation.status IN ('RESERVED', 'ATTEMPTED')
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.asva_ai_budget_v1 AS day_row
+        WHERE day_row.kind = 'DAY'
+          AND day_row.day = reservation.day
+      )
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '55000',
+      MESSAGE = 'AI_BUDGET_LEGACY_DAY_ACTIVE_MISMATCH: reconcile legacy daily active counters before applying this migration';
+  END IF;
+END
+$legacy_budget_preflight$;
+
 -- Legacy active records receive a bounded lease based on their last durable
 -- update. This is not a quota reset and does not change used or active counts.
 UPDATE public.asva_ai_budget_v1
@@ -126,6 +185,7 @@ BEGIN
     IF NOT FOUND THEN RETURN jsonb_build_object('found', false); END IF;
     RETURN jsonb_build_object(
       'found', true, 'requestId', reservation_row.request_id, 'operationId', reservation_row.operation_id,
+      'sourceId', reservation_row.source_id, 'actorId', reservation_row.actor_id,
       'status', reservation_row.status, 'uncertain', reservation_row.uncertain_result,
       'expiresAt', reservation_row.expires_at, 'updatedAt', reservation_row.updated_at,
       'reclaimedAt', reservation_row.reclaimed_at);
@@ -143,21 +203,33 @@ BEGIN
       FOR UPDATE
     LOOP
       UPDATE public.asva_ai_budget_v1
+      SET active = GREATEST(0, active - 1),
+          active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id),
+          active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id))[1], ''),
+          updated_at = requested_now
+      WHERE id = 'control' AND active_reservation_ids @> ARRAY[expired_row.id]
+      RETURNING * INTO control_row;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+          MESSAGE = 'AI_BUDGET_CONCURRENCY_UNKNOWN: expired reservation is missing from the global active list';
+      END IF;
+
+      UPDATE public.asva_ai_budget_v1
+      SET active = GREATEST(0, active - 1), updated_at = requested_now
+      WHERE id = concat('day:', expired_row.day::text) AND kind = 'DAY'
+      RETURNING * INTO day_row;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+          MESSAGE = 'AI_BUDGET_DAY_COUNTER_UNKNOWN: expired reservation has no daily counter';
+      END IF;
+
+      UPDATE public.asva_ai_budget_v1
       SET status = 'FAILED', reclaimed_at = requested_now, completed_at = requested_now,
           updated_at = requested_now, uncertain_result = false
       WHERE id = expired_row.id AND status IN ('RESERVED', 'ATTEMPTED');
-      IF FOUND THEN
-        UPDATE public.asva_ai_budget_v1
-        SET active = GREATEST(0, active - 1),
-            active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id),
-            active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id))[1], ''),
-            updated_at = requested_now
-        WHERE id = 'control' AND active_reservation_ids @> ARRAY[expired_row.id];
-        UPDATE public.asva_ai_budget_v1
-        SET active = GREATEST(0, active - 1), updated_at = requested_now
-        WHERE id = concat('day:', expired_row.day::text) AND kind = 'DAY';
-        control_row.active := GREATEST(0, control_row.active - 1);
-        control_row.active_reservation_ids := array_remove(COALESCE(control_row.active_reservation_ids, '{}'::text[]), expired_row.id);
+      IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+          MESSAGE = 'AI_BUDGET_RESERVATION_UNKNOWN: expired reservation changed during reclaim';
       END IF;
     END LOOP;
     IF action_name = 'reclaim_expired' THEN
@@ -233,7 +305,9 @@ BEGIN
     IF NOT FOUND OR reservation_row.status <> 'ATTEMPTED' THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_RESERVATION_UNKNOWN', 'message', 'AI 额度完成状态无法确认。', 'status', 503));
     END IF;
-    IF uncertain_result THEN
+    IF uncertain_result OR NOT release_active THEN
+      -- A caller that cannot release the token must remain safely reclaimable,
+      -- including older API versions that do not yet send uncertain=true.
       UPDATE public.asva_ai_budget_v1
       SET uncertain_result = true,
           input_tokens = input_tokens_val,
@@ -243,6 +317,29 @@ BEGIN
       WHERE id = reservation_id;
       RETURN jsonb_build_object('ok', true, 'status', 'ATTEMPTED', 'active', true);
     END IF;
+
+    -- Release counters first. If either invariant is broken, the reservation
+    -- remains ATTEMPTED and the transaction can be safely retried/reconciled.
+    UPDATE public.asva_ai_budget_v1
+    SET active = GREATEST(0, active - 1),
+        active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id),
+        active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id))[1], ''),
+        updated_at = requested_now
+    WHERE id = 'control' AND active_reservation_ids @> ARRAY[reservation_id]
+    RETURNING * INTO control_row;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_CONCURRENCY_UNKNOWN', 'message', 'AI 全局并发令牌无法确认。', 'status', 503));
+    END IF;
+
+    UPDATE public.asva_ai_budget_v1
+    SET active = GREATEST(0, active - 1), updated_at = requested_now
+    WHERE id = concat('day:', reservation_row.day::text) AND kind = 'DAY'
+    RETURNING * INTO day_row;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'AI_BUDGET_DAY_COUNTER_UNKNOWN: reservation has no daily counter';
+    END IF;
+
     UPDATE public.asva_ai_budget_v1
     SET status = requested_status,
         uncertain_result = false,
@@ -251,17 +348,11 @@ BEGIN
         estimated_cost_usd = (input_tokens_val * 0.00000014 + output_tokens_val * 0.00000028),
         completed_at = requested_now,
         updated_at = requested_now
-    WHERE id = reservation_id;
-    IF NOT release_active THEN RETURN jsonb_build_object('ok', true); END IF;
-    UPDATE public.asva_ai_budget_v1
-    SET active = GREATEST(0, active - 1),
-        active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id),
-        active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id))[1], ''),
-        updated_at = requested_now
-    WHERE id = 'control' AND active_reservation_ids @> ARRAY[reservation_id]
-    RETURNING * INTO control_row;
-    IF NOT FOUND THEN RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_CONCURRENCY_UNKNOWN', 'message', 'AI 全局并发令牌无法确认。', 'status', 503)); END IF;
-    UPDATE public.asva_ai_budget_v1 SET active = GREATEST(0, active - 1), updated_at = requested_now WHERE id = concat('day:', reservation_row.day::text) AND kind = 'DAY';
+    WHERE id = reservation_id AND status = 'ATTEMPTED';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'AI_BUDGET_RESERVATION_UNKNOWN: reservation changed during completion';
+    END IF;
     RETURN jsonb_build_object('ok', true);
   ELSIF action_name = 'daily_stats' THEN
     requested_day := NULLIF(request->>'day', '')::date;

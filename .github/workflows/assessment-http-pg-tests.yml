@@ -139,6 +139,49 @@ jobs:
             );
           SQL
 
+          # Legacy V2 could leave a FAILED row active after an unknown model outcome.
+          # The migration must stop rather than silently lose or misassign that token.
+          createdb asva_ai_budget_legacy_mismatch_test
+          for migration in \
+            cloudbase/migrations/20261121150000_asva_ai_budget_rpc.sql \
+            cloudbase/migrations/20261122160000_asva_ai_budget_v2_limits_and_monitoring.sql; do
+            psql --dbname asva_ai_budget_legacy_mismatch_test --set ON_ERROR_STOP=1 --file "$migration"
+          done
+          psql --dbname asva_ai_budget_legacy_mismatch_test --set ON_ERROR_STOP=1 <<'SQL'
+          UPDATE public.asva_ai_budget_v1
+          SET mode = 'ENABLED', quota_day = DATE '2026-12-06', used = 1, active = 1
+          WHERE id = 'control';
+          INSERT INTO public.asva_ai_budget_v1 (
+            id, kind, day, used, active, created_at, updated_at
+          ) VALUES (
+            'day:2026-12-06', 'DAY', DATE '2026-12-06', 1, 1,
+            TIMESTAMPTZ '2026-12-06 00:00:00+00',
+            TIMESTAMPTZ '2026-12-06 00:00:00+00'
+          );
+          INSERT INTO public.asva_ai_budget_v1 (
+            id, kind, operation_id, source_id, source_version, actor_id,
+            day, status, created_at, updated_at
+          ) VALUES (
+            'legacy-failed-active', 'RESERVATION', 'legacy-failed-active',
+            'SRC-LEGACY', 'legacy-v1', 'ci-test',
+            DATE '2026-12-06', 'FAILED',
+            TIMESTAMPTZ '2026-12-06 00:00:00+00',
+            TIMESTAMPTZ '2026-12-06 00:00:01+00'
+          );
+          SQL
+          if psql --dbname asva_ai_budget_legacy_mismatch_test --set ON_ERROR_STOP=1 \
+            --file cloudbase/migrations/20261205120000_asva_ai_budget_p0_request_leases.sql \
+            > "$RUNNER_TEMP/ai-budget-legacy-mismatch.log" 2>&1; then
+            echo "Expected migration to reject unreconciled legacy FAILED-active reservation."
+            exit 1
+          fi
+          if ! grep -q "AI_BUDGET_LEGACY_ACTIVE_MISMATCH" "$RUNNER_TEMP/ai-budget-legacy-mismatch.log"; then
+            cat "$RUNNER_TEMP/ai-budget-legacy-mismatch.log"
+            echo "Migration failed for an unexpected reason."
+            exit 1
+          fi
+          echo "Unreconciled legacy FAILED-active reservation: migration correctly blocked."
+
           psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 \
             --file cloudbase/migrations/20261205120000_asva_ai_budget_p0_request_leases.sql
 

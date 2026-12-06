@@ -129,7 +129,8 @@ BEGIN
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status', 'requestId', 'req-success'
   ));
-  IF v_status->>'found' IS DISTINCT FROM 'true' OR v_status->>'status' IS DISTINCT FROM 'RESERVED' THEN
+  IF v_status->>'found' IS DISTINCT FROM 'true' OR v_status->>'status' IS DISTINCT FROM 'RESERVED'
+     OR v_status->>'sourceId' IS DISTINCT FROM 'customer:ci:success' THEN
     RAISE EXCEPTION 'request status lookup failed: %', v_status;
   END IF;
 
@@ -178,7 +179,7 @@ BEGIN
   ));
   PERFORM public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'complete', 'reservation', jsonb_build_object('_id', 'res-uncertain'),
-    'status', 'FAILED', 'releaseActive', false, 'uncertain', true,
+    'status', 'FAILED', 'releaseActive', false,
     'inputTokens', 11, 'outputTokens', 22,
     'now', v_now + INTERVAL '1 minute 2 seconds'
   ));
