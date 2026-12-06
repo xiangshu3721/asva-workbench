@@ -39,7 +39,6 @@ SET active_reservation_ids = COALESCE((
   FROM public.asva_ai_budget_v1 AS reservation
   WHERE reservation.kind = 'RESERVATION'
     AND reservation.status IN ('RESERVED', 'ATTEMPTED')
-    AND reservation.day = control.quota_day
 ), '{}'::text[])
 WHERE control.id = 'control' AND control.kind = 'CONTROL';
 
@@ -66,6 +65,8 @@ DECLARE
   requested_status text;
   release_active boolean;
   uncertain_result boolean;
+  input_tokens_val integer;
+  output_tokens_val integer;
   used_today integer;
   lease_seconds integer := GREATEST(60, LEAST(COALESCE((request->>'leaseSeconds')::integer, 120), 600));
   max_concurrent integer;
@@ -223,6 +224,8 @@ BEGIN
     requested_status := request->>'status';
     release_active := COALESCE((request->>'releaseActive')::boolean, false);
     uncertain_result := COALESCE((request->>'uncertain')::boolean, false);
+    input_tokens_val := GREATEST(0, COALESCE((request->>'inputTokens')::integer, 0));
+    output_tokens_val := GREATEST(0, COALESCE((request->>'outputTokens')::integer, 0));
     IF requested_status NOT IN ('SUCCEEDED', 'FAILED') THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_COMPLETION_INVALID', 'message', 'AI 额度完成状态无效。', 'status', 400));
     END IF;
@@ -231,11 +234,23 @@ BEGIN
       RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_RESERVATION_UNKNOWN', 'message', 'AI 额度完成状态无法确认。', 'status', 503));
     END IF;
     IF uncertain_result THEN
-      UPDATE public.asva_ai_budget_v1 SET uncertain_result = true, updated_at = requested_now WHERE id = reservation_id;
+      UPDATE public.asva_ai_budget_v1
+      SET uncertain_result = true,
+          input_tokens = input_tokens_val,
+          output_tokens = output_tokens_val,
+          estimated_cost_usd = (input_tokens_val * 0.00000014 + output_tokens_val * 0.00000028),
+          updated_at = requested_now
+      WHERE id = reservation_id;
       RETURN jsonb_build_object('ok', true, 'status', 'ATTEMPTED', 'active', true);
     END IF;
     UPDATE public.asva_ai_budget_v1
-    SET status = requested_status, uncertain_result = false, completed_at = requested_now, updated_at = requested_now
+    SET status = requested_status,
+        uncertain_result = false,
+        input_tokens = input_tokens_val,
+        output_tokens = output_tokens_val,
+        estimated_cost_usd = (input_tokens_val * 0.00000014 + output_tokens_val * 0.00000028),
+        completed_at = requested_now,
+        updated_at = requested_now
     WHERE id = reservation_id;
     IF NOT release_active THEN RETURN jsonb_build_object('ok', true); END IF;
     UPDATE public.asva_ai_budget_v1

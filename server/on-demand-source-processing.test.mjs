@@ -183,6 +183,23 @@ describe('on-demand source processing', () => {
     expect(repository.processSource).toHaveBeenCalledTimes(1)
   })
 
+  it('marks non-definite source-processing failures uncertain so the lease can reclaim them', async () => {
+    const source = { id: 'SRC-1', customerId: 'CUS-1', rawText: '客户明确说最近睡眠不佳。', processingStatus: 'UPLOADED' }
+    const guard = budgetGuard()
+    const repository = new FeishuRepository({ authRepository: {}, aiBudgetGuard: guard })
+    repository.load = vi.fn(async () => databaseFor(source))
+    const timeout = Object.assign(new Error('model timeout'), { code: 'DEEPSEEK_TIMEOUT' })
+    repository.processSource = vi.fn(async () => { throw timeout })
+
+    await expect(repository.processSourceOnDemand('ADMIN-1', 'SRC-1')).rejects.toBe(timeout)
+
+    expect(guard.complete).toHaveBeenCalledWith(expect.any(Object), {
+      status: 'FAILED',
+      releaseActive: false,
+      uncertain: true,
+    })
+  })
+
   it('closes the request if durable finalization cannot be confirmed', async () => {
     const source = { id: 'SRC-1', customerId: 'CUS-1', rawText: '客户明确说最近睡眠不佳。', processingStatus: 'UPLOADED' }
     const guard = budgetGuard()

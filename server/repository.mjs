@@ -3594,7 +3594,7 @@ export class FeishuRepository {
       try {
         // Definite failure: release concurrency, keep daily quota consumed.
         // Unknown result: keep active locked to prevent double-charge; admin must manually unlock via setControl.
-        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: isDefiniteFailure })
+        await this.aiBudgetGuard.complete(reservation, { status: 'FAILED', releaseActive: isDefiniteFailure, uncertain: !isDefiniteFailure })
       } catch (completionError) {
         this.audit('PROCESS_SOURCE_ON_DEMAND_FINALIZATION', sourceId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
         throw completionError

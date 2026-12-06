@@ -98,30 +98,45 @@ jobs:
           SET mode = 'ENABLED',
               quota_day = DATE '2026-12-06',
               used = 2,
-              active = 1,
+              active = 2,
               active_operation_id = 'legacy-reservation-1',
               updated_at = TIMESTAMPTZ '2026-12-06 00:00:00+00'
           WHERE id = 'control';
 
           INSERT INTO public.asva_ai_budget_v1 (
             id, kind, day, used, active, created_at, updated_at
-          ) VALUES (
-            'day:2026-12-06', 'DAY', DATE '2026-12-06', 2, 1,
-            TIMESTAMPTZ '2026-12-06 00:00:00+00',
-            TIMESTAMPTZ '2026-12-06 00:00:00+00'
-          );
+          ) VALUES
+            (
+              'day:2026-12-06', 'DAY', DATE '2026-12-06', 2, 1,
+              TIMESTAMPTZ '2026-12-06 00:00:00+00',
+              TIMESTAMPTZ '2026-12-06 00:00:00+00'
+            ),
+            (
+              'day:2026-12-05', 'DAY', DATE '2026-12-05', 1, 1,
+              TIMESTAMPTZ '2026-12-05 23:59:00+00',
+              TIMESTAMPTZ '2026-12-05 23:59:00+00'
+            );
 
           INSERT INTO public.asva_ai_budget_v1 (
             id, kind, operation_id, source_id, source_version, actor_id,
             day, status, attempted_at, created_at, updated_at
-          ) VALUES (
-            'legacy-reservation-1', 'RESERVATION', 'legacy-operation-1',
-            'customer:ci:legacy', 'legacy-v1', 'ci-test',
-            DATE '2026-12-06', 'ATTEMPTED',
-            TIMESTAMPTZ '2026-12-06 00:00:01+00',
-            TIMESTAMPTZ '2026-12-06 00:00:00+00',
-            TIMESTAMPTZ '2026-12-06 00:00:00+00'
-          );
+          ) VALUES
+            (
+              'legacy-reservation-1', 'RESERVATION', 'legacy-operation-1',
+              'customer:ci:legacy', 'legacy-v1', 'ci-test',
+              DATE '2026-12-06', 'ATTEMPTED',
+              TIMESTAMPTZ '2026-12-06 00:00:01+00',
+              TIMESTAMPTZ '2026-12-06 00:00:00+00',
+              TIMESTAMPTZ '2026-12-06 00:00:00+00'
+            ),
+            (
+              'legacy-reservation-prev-day', 'RESERVATION', 'legacy-operation-prev-day',
+              'customer:ci:legacy-prev-day', 'legacy-v1', 'ci-test',
+              DATE '2026-12-05', 'ATTEMPTED',
+              TIMESTAMPTZ '2026-12-05 23:59:01+00',
+              TIMESTAMPTZ '2026-12-05 23:58:00+00',
+              TIMESTAMPTZ '2026-12-05 23:59:00+00'
+            );
           SQL
 
           psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 \

@@ -11,6 +11,8 @@ DECLARE
   v_reservation_id text;
   v_active integer;
   v_used integer;
+  v_prev_active integer;
+  v_prev_used integer;
   v_i integer;
 BEGIN
   -- Verify the forward migration backfilled legacy in-flight work.
@@ -26,10 +28,23 @@ BEGIN
   END IF;
 
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
-  IF (v_control->>'active')::integer <> 1
+  v_status := public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'status',
+    'requestId', 'legacy-operation-prev-day'
+  ));
+  IF v_status->>'found' IS DISTINCT FROM 'true'
+     OR v_status->>'requestId' IS DISTINCT FROM 'legacy-operation-prev-day'
+     OR v_status->>'status' IS DISTINCT FROM 'ATTEMPTED'
+     OR (v_status->>'expiresAt')::timestamptz <> TIMESTAMPTZ '2026-12-06 00:01:00+00' THEN
+    RAISE EXCEPTION 'previous-day legacy reservation backfill failed: %', v_status;
+  END IF;
+
+  v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
+  IF (v_control->>'active')::integer <> 2
      OR (v_control->>'used')::integer <> 2
-     OR COALESCE(v_control->'activeReservationIds' @> '["legacy-reservation-1"]'::jsonb, false) IS NOT TRUE THEN
-    RAISE EXCEPTION 'legacy control state backfill failed: %', v_control;
+     OR COALESCE(v_control->'activeReservationIds' @> '["legacy-reservation-1"]'::jsonb, false) IS NOT TRUE
+     OR COALESCE(v_control->'activeReservationIds' @> '["legacy-reservation-prev-day"]'::jsonb, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'cross-day legacy control state backfill failed: %', v_control;
   END IF;
 
   -- Reclaim the legacy lease exactly once; daily usage must not be refunded.
@@ -41,11 +56,15 @@ BEGIN
   SELECT active, used INTO v_active, v_used
   FROM public.asva_ai_budget_v1
   WHERE id = 'day:2026-12-06' AND kind = 'DAY';
+  SELECT active, used INTO v_prev_active, v_prev_used
+  FROM public.asva_ai_budget_v1
+  WHERE id = 'day:2026-12-05' AND kind = 'DAY';
   IF (v_control->>'active')::integer <> 0
      OR (v_control->>'used')::integer <> 2
-     OR v_active <> 0 OR v_used <> 2 THEN
-    RAISE EXCEPTION 'legacy lease reclaim changed counters incorrectly: control %, day active %, day used %',
-      v_control, v_active, v_used;
+     OR v_active <> 0 OR v_used <> 2
+     OR v_prev_active <> 0 OR v_prev_used <> 1 THEN
+    RAISE EXCEPTION 'cross-day legacy lease reclaim changed counters incorrectly: control %, current-day active/used %/%, previous-day active/used %/%',
+      v_control, v_active, v_used, v_prev_active, v_prev_used;
   END IF;
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
@@ -56,6 +75,15 @@ BEGIN
      OR v_status->>'uncertain' IS DISTINCT FROM 'false'
      OR v_status->>'reclaimedAt' IS NULL THEN
     RAISE EXCEPTION 'legacy reservation was not marked reclaimed: %', v_status;
+  END IF;
+
+  v_status := public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'status',
+    'requestId', 'legacy-operation-prev-day'
+  ));
+  IF v_status->>'status' IS DISTINCT FROM 'FAILED'
+     OR v_status->>'reclaimedAt' IS NULL THEN
+    RAISE EXCEPTION 'previous-day legacy reservation was not reclaimed: %', v_status;
   END IF;
 
   -- A second reclaim must be idempotent.
@@ -117,6 +145,7 @@ BEGIN
   v_result := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'complete', 'reservation', jsonb_build_object('_id', 'res-success'),
     'status', 'SUCCEEDED', 'releaseActive', true,
+    'inputTokens', 1234, 'outputTokens', 567,
     'now', v_now + INTERVAL '2 seconds'
   ));
   IF v_result->>'ok' IS DISTINCT FROM 'true' THEN
@@ -150,6 +179,7 @@ BEGIN
   PERFORM public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'complete', 'reservation', jsonb_build_object('_id', 'res-uncertain'),
     'status', 'FAILED', 'releaseActive', false, 'uncertain', true,
+    'inputTokens', 11, 'outputTokens', 22,
     'now', v_now + INTERVAL '1 minute 2 seconds'
   ));
 
@@ -265,7 +295,10 @@ BEGIN
   IF COALESCE((v_result->>'used')::integer, -1) <> 7
      OR COALESCE((v_result->>'successCount')::integer, -1) <> 4
      OR COALESCE((v_result->>'failCount')::integer, -1) <> 2
-     OR COALESCE((v_result->>'pendingCount')::integer, -1) <> 0 THEN
+     OR COALESCE((v_result->>'pendingCount')::integer, -1) <> 0
+     OR COALESCE((v_result->>'totalInputTokens')::integer, -1) <> 1245
+     OR COALESCE((v_result->>'totalOutputTokens')::integer, -1) <> 589
+     OR ABS(COALESCE((v_result->>'estimatedCostUsd')::numeric, -1) - 0.000340) >= 0.000001 THEN
     RAISE EXCEPTION 'daily stats mismatch: %', v_result;
   END IF;
 
