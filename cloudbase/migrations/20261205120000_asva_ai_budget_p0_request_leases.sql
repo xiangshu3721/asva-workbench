@@ -144,6 +144,7 @@ DECLARE
   used_today integer;
   lease_seconds integer := GREATEST(60, LEAST(COALESCE((request->>'leaseSeconds')::integer, 120), 600));
   max_concurrent integer;
+  reclaimed_count integer := 0;
   role_claims jsonb;
   role_name text;
 BEGIN
@@ -201,11 +202,11 @@ BEGIN
       FOR UPDATE
     LOOP
       UPDATE public.asva_ai_budget_v1
-      SET active = GREATEST(0, active - 1),
+      SET active = active - 1,
           active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id),
           active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), expired_row.id))[1], ''),
           updated_at = requested_now
-      WHERE id = 'control' AND active_reservation_ids @> ARRAY[expired_row.id]
+      WHERE id = 'control' AND active > 0 AND active_reservation_ids @> ARRAY[expired_row.id]
       RETURNING * INTO control_row;
       IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE = '55000',
@@ -213,8 +214,8 @@ BEGIN
       END IF;
 
       UPDATE public.asva_ai_budget_v1
-      SET active = GREATEST(0, active - 1), updated_at = requested_now
-      WHERE id = concat('day:', expired_row.day::text) AND kind = 'DAY'
+      SET active = active - 1, updated_at = requested_now
+      WHERE id = concat('day:', expired_row.day::text) AND kind = 'DAY' AND active > 0
       RETURNING * INTO day_row;
       IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE = '55000',
@@ -229,9 +230,10 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '55000',
           MESSAGE = 'AI_BUDGET_RESERVATION_UNKNOWN: expired reservation changed during reclaim';
       END IF;
+      reclaimed_count := reclaimed_count + 1;
     END LOOP;
     IF action_name = 'reclaim_expired' THEN
-      RETURN jsonb_build_object('ok', true, 'reclaimed', true, 'active', control_row.active);
+      RETURN jsonb_build_object('ok', true, 'reclaimed', reclaimed_count, 'active', control_row.active);
     ELSIF action_name = 'status' THEN
       lookup_request_id := NULLIF(request->>'requestId', '');
       lookup_operation_id := NULLIF(request->>'operationId', '');
@@ -358,19 +360,19 @@ BEGIN
     -- Release counters first. If either invariant is broken, the reservation
     -- remains ATTEMPTED and the transaction can be safely retried/reconciled.
     UPDATE public.asva_ai_budget_v1
-    SET active = GREATEST(0, active - 1),
+    SET active = active - 1,
         active_reservation_ids = array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id),
         active_operation_id = NULLIF((array_remove(COALESCE(active_reservation_ids, '{}'::text[]), reservation_id))[1], ''),
         updated_at = requested_now
-    WHERE id = 'control' AND active_reservation_ids @> ARRAY[reservation_id]
+    WHERE id = 'control' AND active > 0 AND active_reservation_ids @> ARRAY[reservation_id]
     RETURNING * INTO control_row;
     IF NOT FOUND THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', 'AI_BUDGET_CONCURRENCY_UNKNOWN', 'message', 'AI 全局并发令牌无法确认。', 'status', 503));
     END IF;
 
     UPDATE public.asva_ai_budget_v1
-    SET active = GREATEST(0, active - 1), updated_at = requested_now
-    WHERE id = concat('day:', reservation_row.day::text) AND kind = 'DAY'
+    SET active = active - 1, updated_at = requested_now
+    WHERE id = concat('day:', reservation_row.day::text) AND kind = 'DAY' AND active > 0
     RETURNING * INTO day_row;
     IF NOT FOUND THEN
       RAISE EXCEPTION USING ERRCODE = '55000',
@@ -401,7 +403,7 @@ BEGIN
     WHERE id = concat('day:', requested_day::text) AND kind = 'DAY';
     IF NOT FOUND THEN
       RETURN jsonb_build_object('day', requested_day, 'used', 0, 'successCount', 0, 'failCount', 0,
-        'totalInputTokens', 0, 'totalOutputTokens', 0, 'estimatedCostUsd', 0);
+        'pendingCount', 0, 'totalInputTokens', 0, 'totalOutputTokens', 0, 'estimatedCostUsd', 0);
     END IF;
     RETURN jsonb_build_object(
       'day', requested_day,

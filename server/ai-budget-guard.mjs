@@ -100,12 +100,7 @@ export class CloudBaseAiBudgetGuard {
         // budget table.
         body: JSON.stringify({ request: { action, table: this.collection, ...payload } }),
       })
-      let body = null
-      try {
-        body = await response.json()
-      } catch (error) {
-        if (controller.signal.aborted) throw error
-      }
+      const body = await response.json()
       const data = body?.data ?? body?.result ?? body
       if (!response.ok) {
         const error = body?.error || body || {}
@@ -148,14 +143,17 @@ export class CloudBaseAiBudgetGuard {
 
   async markAttempted(reservation) {
     const item = requireReservation(reservation)
-    try { await this.rpc('mark_attempted', { reservation: item, now: time() }) } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('mark_attempted', { reservation: item, now: time() })
+      if (result?.ok !== true) throw new AiBudgetGuardError('AI 额度执行状态无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
+    } catch (error) { throw unavailable(error) }
   }
 
   async complete(reservation, { status, releaseActive = status === 'SUCCEEDED', uncertain = false, inputTokens = 0, outputTokens = 0 } = {}) {
     const item = requireReservation(reservation)
     if (!['SUCCEEDED', 'FAILED'].includes(status)) throw new AiBudgetGuardError('AI 额度完成状态无效。', 'AI_BUDGET_COMPLETION_INVALID', 400)
     try {
-      await this.rpc('complete', {
+      const result = await this.rpc('complete', {
         reservation: item,
         status,
         releaseActive: Boolean(releaseActive),
@@ -164,20 +162,33 @@ export class CloudBaseAiBudgetGuard {
         outputTokens: Number.isInteger(outputTokens) ? outputTokens : 0,
         now: time(),
       })
+      if (result?.ok !== true) throw new AiBudgetGuardError('AI 额度完成状态无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     } catch (error) { throw unavailable(error) }
   }
 
   async status({ requestId = '', operationId = '' } = {}) {
     if (!requestId && !operationId) throw new AiBudgetGuardError('AI 额度状态查询参数无效。', 'AI_BUDGET_RESERVATION_INVALID', 400)
-    try { return (await this.rpc('status', { requestId, operationId })) || { found: false } } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('status', { requestId, operationId })
+      if (!result || typeof result.found !== 'boolean') throw new AiBudgetGuardError('AI 额度状态查询结果无法确认。', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+      return result
+    } catch (error) { throw unavailable(error) }
   }
 
   async reclaimExpired(now = time()) {
-    try { return (await this.rpc('reclaim_expired', { now })) || { ok: true, reclaimed: 0 } } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('reclaim_expired', { now })
+      if (result?.ok !== true || !Number.isFinite(Number(result.reclaimed))) throw new AiBudgetGuardError('AI 额度租约回收结果无法确认。', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+      return { reclaimed: Number(result.reclaimed), active: Number(result.active || 0) }
+    } catch (error) { throw unavailable(error) }
   }
 
   async control() {
-    try { return (await this.rpc('control')) || { mode: 'DISABLED' } } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('control')
+      if (!result || typeof result.mode !== 'string') throw new AiBudgetGuardError('AI 额度控制状态无法确认。', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+      return result
+    } catch (error) { throw unavailable(error) }
   }
 
   async dailyStats(day) {
@@ -185,7 +196,8 @@ export class CloudBaseAiBudgetGuard {
       // R048.14: Default to Beijing time (UTC+8) for daily stats
       const defaultDay = chinaDay(this.clock())
       const result = await this.rpc('daily_stats', { day: day || defaultDay })
-      const stats = result || { day: day || defaultDay, used: 0, successCount: 0, failCount: 0, totalInputTokens: 0, totalOutputTokens: 0, estimatedCostUsd: 0 }
+      if (!result || typeof result.used !== 'number' || typeof result.day !== 'string') throw new AiBudgetGuardError('AI 额度统计结果无法确认。', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+      const stats = result
       // Add cost estimate note
       stats.costEstimateNote = 'DeepSeek API 估算：$0.14/M input + $0.28/M output，不含缓存 token 折扣，非实际账单'
       return stats
@@ -225,7 +237,8 @@ export class CloudBaseAiBudgetGuard {
     if (!['ENABLED', 'PAUSED', 'DISABLED'].includes(mode)) throw new AiBudgetGuardError('AI 管理状态无效。', 'AI_BUDGET_CONTROL_INVALID', 400)
     if (!actorId) throw new AiBudgetGuardError('管理员身份无效。', 'AI_BUDGET_CONTROL_INVALID', 400)
     try {
-      await this.rpc('set_control', { mode, actorId, now: time(), controlId: CONTROL_ID })
+      const result = await this.rpc('set_control', { mode, actorId, now: time(), controlId: CONTROL_ID })
+      if (result?.mode !== mode) throw new AiBudgetGuardError('AI 管理状态更新结果无法确认。', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
       return this.control()
     } catch (error) { throw unavailable(error) }
   }

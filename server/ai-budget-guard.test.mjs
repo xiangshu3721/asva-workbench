@@ -144,6 +144,16 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     expect(observedSignal.aborted).toBe(true)
   })
 
+  it('fails closed when a successful HTTP response contains malformed RPC JSON', async () => {
+    const malformed = new CloudBaseAiBudgetGuard({
+      table: 'asva_ai_budget_v1',
+      rpcBaseUrl: 'https://rpc.test/v1/rdb/rest/rpc',
+      apiKey: 'simulated',
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => null }),
+    })
+    await expect(malformed.control()).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
+  })
+
   it('fails closed when the gateway rejects anonymous or unauthorized roles', async () => {
     const calls = []
     const rejected = (status, code) => new CloudBaseAiBudgetGuard({

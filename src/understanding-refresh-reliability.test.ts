@@ -97,6 +97,14 @@ describe('consultation refresh client reliability', () => {
     expect(source).toContain("view === 'sales' ? understandingStatusLabel(salesStatus) : consultationStatus.label")
   })
 
+  it('recovers completed operations after a lost response before discarding the request id', () => {
+    const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+    expect(source).toContain('async function reconcileRefreshRequest')
+    expect(source).toContain("if (status === 'SUCCEEDED' || status === 'FAILED')")
+    expect(source).toContain('const recovered = await getResult()')
+    expect(source).toContain('refreshRequestIdsRef.current[slot] = preferredRequestId')
+  })
+
   it('uses three independent refresh endpoints and request ids', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain('onRefreshOneLineUnderstanding(requestCustomerId, { force: true, requestId })')
