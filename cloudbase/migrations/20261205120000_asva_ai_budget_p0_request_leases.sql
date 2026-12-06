@@ -22,10 +22,6 @@ ALTER TABLE public.asva_ai_budget_v1
   ADD COLUMN IF NOT EXISTS attempted_at timestamptz,
   ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 
-CREATE INDEX IF NOT EXISTS asva_ai_budget_v1_request_id_idx
-  ON public.asva_ai_budget_v1 (request_id)
-  WHERE request_id IS NOT NULL;
-
 -- Legacy V2 could mark an unknown model outcome FAILED while deliberately
 -- retaining its active token. Such rows cannot be distinguished safely from
 -- released failures after the fact. Refuse migration rather than silently
@@ -91,6 +87,25 @@ UPDATE public.asva_ai_budget_v1
 SET request_id = COALESCE(request_id, operation_id),
     expires_at = COALESCE(expires_at, updated_at + interval '120 seconds')
 WHERE kind = 'RESERVATION' AND status IN ('RESERVED', 'ATTEMPTED');
+
+DO $request_id_preflight$
+BEGIN
+  IF EXISTS (
+    SELECT request_id
+    FROM public.asva_ai_budget_v1
+    WHERE request_id IS NOT NULL
+    GROUP BY request_id
+    HAVING count(*) > 1
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '55000',
+      MESSAGE = 'AI_BUDGET_DUPLICATE_REQUEST_ID: reconcile duplicate legacy request IDs before applying this migration';
+  END IF;
+END
+$request_id_preflight$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS asva_ai_budget_v1_request_id_idx
+  ON public.asva_ai_budget_v1 (request_id)
+  WHERE request_id IS NOT NULL;
 
 UPDATE public.asva_ai_budget_v1 AS control
 SET active_reservation_ids = COALESCE((
@@ -172,24 +187,7 @@ BEGIN
     SET mode = request->>'mode', actor_id = request->>'actorId', updated_at = requested_now
     WHERE id = 'control';
     RETURN jsonb_build_object('id', 'control', 'kind', 'CONTROL', 'mode', request->>'mode', 'quotaDay', control_row.quota_day, 'used', control_row.used, 'active', control_row.active, 'activeOperationId', COALESCE(control_row.active_operation_id, ''), 'updatedBy', request->>'actorId');
-  ELSIF action_name = 'status' THEN
-    lookup_request_id := NULLIF(request->>'requestId', '');
-    lookup_operation_id := NULLIF(request->>'operationId', '');
-    SELECT * INTO reservation_row
-    FROM public.asva_ai_budget_v1 AS reservation
-    WHERE reservation.kind = 'RESERVATION'
-      AND ((lookup_request_id IS NOT NULL AND reservation.request_id = lookup_request_id)
-        OR (lookup_operation_id IS NOT NULL AND reservation.operation_id = lookup_operation_id))
-    ORDER BY created_at DESC
-    LIMIT 1;
-    IF NOT FOUND THEN RETURN jsonb_build_object('found', false); END IF;
-    RETURN jsonb_build_object(
-      'found', true, 'requestId', reservation_row.request_id, 'operationId', reservation_row.operation_id,
-      'sourceId', reservation_row.source_id, 'actorId', reservation_row.actor_id,
-      'status', reservation_row.status, 'uncertain', reservation_row.uncertain_result,
-      'expiresAt', reservation_row.expires_at, 'updatedAt', reservation_row.updated_at,
-      'reclaimedAt', reservation_row.reclaimed_at);
-  ELSIF action_name = 'reclaim_expired' OR action_name = 'reserve' THEN
+  ELSIF action_name IN ('status', 'reclaim_expired', 'reserve') THEN
     -- Reap only reservations beyond their explicit safe execution lease. The
     -- control row lock makes the active counter and reservation list atomic.
     FOR expired_row IN
@@ -234,6 +232,23 @@ BEGIN
     END LOOP;
     IF action_name = 'reclaim_expired' THEN
       RETURN jsonb_build_object('ok', true, 'reclaimed', true, 'active', control_row.active);
+    ELSIF action_name = 'status' THEN
+      lookup_request_id := NULLIF(request->>'requestId', '');
+      lookup_operation_id := NULLIF(request->>'operationId', '');
+      SELECT * INTO reservation_row
+      FROM public.asva_ai_budget_v1 AS reservation
+      WHERE reservation.kind = 'RESERVATION'
+        AND ((lookup_request_id IS NOT NULL AND reservation.request_id = lookup_request_id)
+          OR (lookup_operation_id IS NOT NULL AND reservation.operation_id = lookup_operation_id))
+      ORDER BY created_at DESC
+      LIMIT 1;
+      IF NOT FOUND THEN RETURN jsonb_build_object('found', false); END IF;
+      RETURN jsonb_build_object(
+        'found', true, 'requestId', reservation_row.request_id, 'operationId', reservation_row.operation_id,
+        'sourceId', reservation_row.source_id, 'actorId', reservation_row.actor_id,
+        'status', reservation_row.status, 'uncertain', reservation_row.uncertain_result,
+        'expiresAt', reservation_row.expires_at, 'updatedAt', reservation_row.updated_at,
+        'reclaimedAt', reservation_row.reclaimed_at);
     END IF;
 
     operation_id := NULLIF(request->>'operationId', '');
@@ -253,6 +268,28 @@ BEGIN
         'retryable', reservation_row.status = 'FAILED' AND NOT reservation_row.uncertain_result,
         'reservation', jsonb_build_object('_id', reservation_row.id, 'operationId', reservation_row.operation_id, 'requestId', reservation_row.request_id, 'sourceId', reservation_row.source_id, 'sourceVersion', reservation_row.source_version, 'actorId', reservation_row.actor_id, 'day', reservation_row.day, 'status', reservation_row.status, 'uncertain', reservation_row.uncertain_result, 'createdAt', reservation_row.created_at, 'updatedAt', reservation_row.updated_at, 'expiresAt', reservation_row.expires_at));
     END IF;
+
+    -- Idempotency also applies at the business-operation level: a fresh client
+    -- request ID must not start a second model call for the same customer/view
+    -- while its earlier reservation is still active. The three customer views
+    -- use distinct source IDs and therefore remain independently concurrent.
+    SELECT * INTO reservation_row
+    FROM public.asva_ai_budget_v1 AS reservation
+    WHERE reservation.kind = 'RESERVATION'
+      AND reservation.source_id = request->>'sourceId'
+      AND reservation.status IN ('RESERVED', 'ATTEMPTED')
+    ORDER BY reservation.created_at DESC
+    LIMIT 1
+    FOR UPDATE;
+    IF FOUND THEN
+      RETURN jsonb_build_object(
+        'duplicate', true,
+        'state', 'IN_PROGRESS',
+        'retryable', false,
+        'reservation', jsonb_build_object('_id', reservation_row.id, 'operationId', reservation_row.operation_id, 'requestId', reservation_row.request_id, 'sourceId', reservation_row.source_id, 'sourceVersion', reservation_row.source_version, 'actorId', reservation_row.actor_id, 'day', reservation_row.day, 'status', reservation_row.status, 'uncertain', reservation_row.uncertain_result, 'createdAt', reservation_row.created_at, 'updatedAt', reservation_row.updated_at, 'expiresAt', reservation_row.expires_at)
+      );
+    END IF;
+
     IF control_row.mode <> 'ENABLED' THEN
       RETURN jsonb_build_object('error', jsonb_build_object('code', CASE WHEN control_row.mode = 'PAUSED' THEN 'AI_BUDGET_EMERGENCY_PAUSED' ELSE 'AI_BUDGET_CONTROL_DISABLED' END, 'message', CASE WHEN control_row.mode = 'PAUSED' THEN 'AI 整理已被管理员紧急暂停。' ELSE 'AI 整理尚未由管理员启用。' END, 'status', 409));
     END IF;

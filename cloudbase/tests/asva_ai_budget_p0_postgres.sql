@@ -195,12 +195,9 @@ BEGIN
       v_status, v_control;
   END IF;
 
-  PERFORM public.asva_ai_budget_guard(jsonb_build_object(
-    'action', 'reclaim_expired',
-    'now', '2026-12-06T01:02:01+00:00'
-  ));
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
-    'action', 'status', 'requestId', 'req-uncertain'
+    'action', 'status', 'requestId', 'req-uncertain',
+    'now', '2026-12-06T01:02:01+00:00'
   ));
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
   SELECT active, used INTO v_active, v_used
@@ -302,6 +299,66 @@ BEGIN
      OR ABS(COALESCE((v_result->>'estimatedCostUsd')::numeric, -1) - 0.000340) >= 0.000001 THEN
     RAISE EXCEPTION 'daily stats mismatch: %', v_result;
   END IF;
+
+  -- A different request ID must not bypass the active reservation for the
+  -- same customer/view. Once the original reservation completes, a new request
+  -- for that source is allowed.
+  v_result := public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'reserve', 'operationId', 'op-source-lock-1', 'requestId', 'req-source-lock-1',
+    'reservationId', 'res-source-lock-1', 'sourceId', 'customer:ci:source-lock',
+    'sourceVersion', 'fp-source-lock-1', 'actorId', 'ci-test', 'day', DATE '2026-12-07',
+    'now', '2026-12-07T01:00:00+00:00', 'dailyLimit', 100, 'maxConcurrent', 3
+  ));
+  IF v_result->>'duplicate' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'first source-scoped reservation was not created: %', v_result;
+  END IF;
+
+  v_result := public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'reserve', 'operationId', 'op-source-lock-2', 'requestId', 'req-source-lock-2',
+    'reservationId', 'res-source-lock-2', 'sourceId', 'customer:ci:source-lock',
+    'sourceVersion', 'fp-source-lock-2', 'actorId', 'ci-test', 'day', DATE '2026-12-07',
+    'now', '2026-12-07T01:00:01+00:00', 'dailyLimit', 100, 'maxConcurrent', 3
+  ));
+  IF v_result->>'duplicate' IS DISTINCT FROM 'true'
+     OR v_result->'reservation'->>'requestId' IS DISTINCT FROM 'req-source-lock-1' THEN
+    RAISE EXCEPTION 'new request ID bypassed active source reservation: %', v_result;
+  END IF;
+
+  v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
+  IF (v_control->>'active')::integer <> 1 OR (v_control->>'used')::integer <> 1 THEN
+    RAISE EXCEPTION 'source-scoped duplicate charged or reserved twice: %', v_control;
+  END IF;
+
+  PERFORM public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'mark_attempted',
+    'reservation', jsonb_build_object('_id', 'res-source-lock-1'),
+    'now', '2026-12-07T01:00:02+00:00'
+  ));
+  PERFORM public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'complete', 'reservation', jsonb_build_object('_id', 'res-source-lock-1'),
+    'status', 'SUCCEEDED', 'releaseActive', true,
+    'now', '2026-12-07T01:00:03+00:00'
+  ));
+
+  v_result := public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'reserve', 'operationId', 'op-source-lock-3', 'requestId', 'req-source-lock-3',
+    'reservationId', 'res-source-lock-3', 'sourceId', 'customer:ci:source-lock',
+    'sourceVersion', 'fp-source-lock-3', 'actorId', 'ci-test', 'day', DATE '2026-12-07',
+    'now', '2026-12-07T01:00:04+00:00', 'dailyLimit', 100, 'maxConcurrent', 3
+  ));
+  IF v_result->>'duplicate' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'source reservation did not unlock after completion: %', v_result;
+  END IF;
+  PERFORM public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'mark_attempted',
+    'reservation', jsonb_build_object('_id', 'res-source-lock-3'),
+    'now', '2026-12-07T01:00:05+00:00'
+  ));
+  PERFORM public.asva_ai_budget_guard(jsonb_build_object(
+    'action', 'complete', 'reservation', jsonb_build_object('_id', 'res-source-lock-3'),
+    'status', 'SUCCEEDED', 'releaseActive', true,
+    'now', '2026-12-07T01:00:06+00:00'
+  ));
 
   -- The database constraint must enforce the same hard concurrency ceiling.
   BEGIN
