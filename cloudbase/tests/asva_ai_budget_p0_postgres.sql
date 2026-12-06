@@ -18,9 +18,9 @@ BEGIN
     'action', 'status',
     'requestId', 'legacy-operation-1'
   ));
-  IF v_status->>'found' <> 'true'
-     OR v_status->>'requestId' <> 'legacy-operation-1'
-     OR v_status->>'status' <> 'ATTEMPTED'
+  IF v_status->>'found' IS DISTINCT FROM 'true'
+     OR v_status->>'requestId' IS DISTINCT FROM 'legacy-operation-1'
+     OR v_status->>'status' IS DISTINCT FROM 'ATTEMPTED'
      OR (v_status->>'expiresAt')::timestamptz <> TIMESTAMPTZ '2026-12-06 00:02:00+00' THEN
     RAISE EXCEPTION 'legacy reservation backfill failed: %', v_status;
   END IF;
@@ -28,7 +28,7 @@ BEGIN
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
   IF (v_control->>'active')::integer <> 1
      OR (v_control->>'used')::integer <> 2
-     OR NOT (v_control->'activeReservationIds' @> '["legacy-reservation-1"]'::jsonb) THEN
+     OR COALESCE(v_control->'activeReservationIds' @> '["legacy-reservation-1"]'::jsonb, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'legacy control state backfill failed: %', v_control;
   END IF;
 
@@ -52,8 +52,8 @@ BEGIN
     'action', 'status',
     'requestId', 'legacy-operation-1'
   ));
-  IF v_status->>'status' <> 'FAILED'
-     OR v_status->>'uncertain' <> 'false'
+  IF v_status->>'status' IS DISTINCT FROM 'FAILED'
+     OR v_status->>'uncertain' IS DISTINCT FROM 'false'
      OR v_status->>'reclaimedAt' IS NULL THEN
     RAISE EXCEPTION 'legacy reservation was not marked reclaimed: %', v_status;
   END IF;
@@ -72,7 +72,7 @@ BEGIN
     'action', 'set_control', 'actorId', 'ci-test', 'mode', 'ENABLED',
     'now', v_now
   ));
-  IF v_result->>'mode' <> 'ENABLED' THEN
+  IF v_result->>'mode' IS DISTINCT FROM 'ENABLED' THEN
     RAISE EXCEPTION 'failed to enable synthetic AI budget control: %', v_result;
   END IF;
 
@@ -83,7 +83,7 @@ BEGIN
     'sourceVersion', 'fp-success', 'actorId', 'ci-test', 'day', v_day,
     'now', v_now, 'dailyLimit', 100, 'maxConcurrent', 3, 'leaseSeconds', 60
   ));
-  IF v_result->>'duplicate' <> 'false' THEN
+  IF v_result->>'duplicate' IS DISTINCT FROM 'false' THEN
     RAISE EXCEPTION 'first reservation was not created: %', v_result;
   END IF;
 
@@ -93,7 +93,7 @@ BEGIN
     'sourceVersion', 'fp-success', 'actorId', 'ci-test', 'day', v_day,
     'now', v_now, 'dailyLimit', 100, 'maxConcurrent', 3, 'leaseSeconds', 60
   ));
-  IF v_result->>'duplicate' <> 'true'
+  IF v_result->>'duplicate' IS DISTINCT FROM 'true'
      OR v_result->'reservation'->>'status' <> 'RESERVED' THEN
     RAISE EXCEPTION 'same-request retry was not idempotent: %', v_result;
   END IF;
@@ -101,7 +101,7 @@ BEGIN
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status', 'requestId', 'req-success'
   ));
-  IF v_status->>'found' <> 'true' OR v_status->>'status' <> 'RESERVED' THEN
+  IF v_status->>'found' IS DISTINCT FROM 'true' OR v_status->>'status' IS DISTINCT FROM 'RESERVED' THEN
     RAISE EXCEPTION 'request status lookup failed: %', v_status;
   END IF;
 
@@ -110,7 +110,7 @@ BEGIN
     'reservation', jsonb_build_object('_id', 'res-success'),
     'now', v_now + INTERVAL '1 second'
   ));
-  IF v_result->>'ok' <> 'true' THEN
+  IF v_result->>'ok' IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'mark_attempted failed: %', v_result;
   END IF;
 
@@ -119,14 +119,14 @@ BEGIN
     'status', 'SUCCEEDED', 'releaseActive', true,
     'now', v_now + INTERVAL '2 seconds'
   ));
-  IF v_result->>'ok' <> 'true' THEN
+  IF v_result->>'ok' IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'successful completion failed: %', v_result;
   END IF;
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status', 'requestId', 'req-success'
   ));
-  IF v_status->>'status' <> 'SUCCEEDED' THEN
+  IF v_status->>'status' IS DISTINCT FROM 'SUCCEEDED' THEN
     RAISE EXCEPTION 'successful terminal status missing: %', v_status;
   END IF;
 
@@ -138,7 +138,7 @@ BEGIN
     'now', v_now + INTERVAL '1 minute', 'dailyLimit', 100,
     'maxConcurrent', 3, 'leaseSeconds', 60
   ));
-  IF v_result->>'duplicate' <> 'false' THEN
+  IF v_result->>'duplicate' IS DISTINCT FROM 'false' THEN
     RAISE EXCEPTION 'uncertain reservation was not created: %', v_result;
   END IF;
 
@@ -157,8 +157,8 @@ BEGIN
     'action', 'status', 'requestId', 'req-uncertain'
   ));
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
-  IF v_status->>'status' <> 'ATTEMPTED'
-     OR v_status->>'uncertain' <> 'true'
+  IF v_status->>'status' IS DISTINCT FROM 'ATTEMPTED'
+     OR v_status->>'uncertain' IS DISTINCT FROM 'true'
      OR (v_control->>'active')::integer <> 1 THEN
     RAISE EXCEPTION 'uncertain result released its token too early: status %, control %',
       v_status, v_control;
@@ -175,8 +175,8 @@ BEGIN
   SELECT active, used INTO v_active, v_used
   FROM public.asva_ai_budget_v1
   WHERE id = 'day:2026-12-06' AND kind = 'DAY';
-  IF v_status->>'status' <> 'FAILED'
-     OR v_status->>'uncertain' <> 'false'
+  IF v_status->>'status' IS DISTINCT FROM 'FAILED'
+     OR v_status->>'uncertain' IS DISTINCT FROM 'false'
      OR v_status->>'reclaimedAt' IS NULL
      OR (v_control->>'active')::integer <> 0
      OR (v_control->>'used')::integer <> 4
@@ -199,7 +199,7 @@ BEGIN
       'now', '2026-12-06T01:03:00+00:00',
       'dailyLimit', 100, 'maxConcurrent', 3, 'leaseSeconds', 120
     ));
-    IF v_result->>'duplicate' <> 'false' THEN
+    IF v_result->>'duplicate' IS DISTINCT FROM 'false' THEN
       RAISE EXCEPTION 'concurrent reservation % was rejected: %', v_i, v_result;
     END IF;
     v_result := public.asva_ai_budget_guard(jsonb_build_object(
@@ -207,7 +207,7 @@ BEGIN
       'reservation', jsonb_build_object('_id', v_reservation_id),
       'now', '2026-12-06T01:03:01+00:00'
     ));
-    IF v_result->>'ok' <> 'true' THEN
+    IF v_result->>'ok' IS DISTINCT FROM 'true' THEN
       RAISE EXCEPTION 'concurrent reservation % could not be marked attempted: %', v_i, v_result;
     END IF;
   END LOOP;
@@ -226,7 +226,7 @@ BEGIN
     'now', '2026-12-06T01:03:00+00:00',
     'dailyLimit', 100, 'maxConcurrent', 3, 'leaseSeconds', 120
   ));
-  IF v_result->'error'->>'code' <> 'ON_DEMAND_AI_CONCURRENCY_REACHED' THEN
+  IF v_result->'error'->>'code' IS DISTINCT FROM 'ON_DEMAND_AI_CONCURRENCY_REACHED' THEN
     RAISE EXCEPTION 'fourth concurrent reservation was not rejected: %', v_result;
   END IF;
 
@@ -243,7 +243,7 @@ BEGIN
       'status', 'SUCCEEDED', 'releaseActive', true,
       'now', '2026-12-06T01:04:00+00:00'
     ));
-    IF v_result->>'ok' <> 'true' THEN
+    IF v_result->>'ok' IS DISTINCT FROM 'true' THEN
       RAISE EXCEPTION 'concurrent reservation % completion failed: %', v_i, v_result;
     END IF;
   END LOOP;
@@ -262,10 +262,10 @@ BEGIN
   v_result := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'daily_stats', 'day', v_day
   ));
-  IF (v_result->>'used')::integer <> 7
-     OR (v_result->>'successCount')::integer <> 4
-     OR (v_result->>'failCount')::integer <> 2
-     OR (v_result->>'pendingCount')::integer <> 0 THEN
+  IF COALESCE((v_result->>'used')::integer, -1) <> 7
+     OR COALESCE((v_result->>'successCount')::integer, -1) <> 4
+     OR COALESCE((v_result->>'failCount')::integer, -1) <> 2
+     OR COALESCE((v_result->>'pendingCount')::integer, -1) <> 0 THEN
     RAISE EXCEPTION 'daily stats mismatch: %', v_result;
   END IF;
 
