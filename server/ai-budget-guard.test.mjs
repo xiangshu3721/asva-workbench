@@ -128,6 +128,22 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     const broken = new CloudBaseAiBudgetGuard({ table: 'asva_ai_budget_v1', rpcBaseUrl: 'https://rpc.test', apiKey: 'simulated', fetchImpl: async () => { throw new Error('network down') } }); await expect(broken.reserve(request('fault'))).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
   })
 
+  it('bounds a stalled PostgreSQL RPC and fails closed on timeout', async () => {
+    let observedSignal
+    const stalled = new CloudBaseAiBudgetGuard({
+      table: 'asva_ai_budget_v1',
+      rpcBaseUrl: 'https://rpc.test/v1/rdb/rest/rpc',
+      apiKey: 'simulated',
+      rpcTimeoutMs: 5,
+      fetchImpl: async (_url, options) => new Promise((_resolve, reject) => {
+        observedSignal = options.signal
+        options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+      }),
+    })
+    await expect(stalled.control()).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
+    expect(observedSignal.aborted).toBe(true)
+  })
+
   it('fails closed when the gateway rejects anonymous or unauthorized roles', async () => {
     const calls = []
     const rejected = (status, code) => new CloudBaseAiBudgetGuard({

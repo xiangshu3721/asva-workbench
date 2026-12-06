@@ -68,6 +68,7 @@ export class CloudBaseAiBudgetGuard {
     rpcFunction = process.env.ON_DEMAND_AI_BUDGET_RPC_FUNCTION || 'asva_ai_budget_guard',
     fetchImpl = globalThis.fetch,
     clock = () => new Date(),
+    rpcTimeoutMs = 8_000,
   } = {}) {
     this.collection = String(collection || table || '').trim()
     this.envId = String(envId || '').trim()
@@ -76,6 +77,7 @@ export class CloudBaseAiBudgetGuard {
     this.rpcFunction = String(rpcFunction || '').trim()
     this.fetchImpl = fetchImpl
     this.clock = clock
+    this.rpcTimeoutMs = Math.max(1, Math.min(Number(rpcTimeoutMs) || 8_000, 30_000))
   }
 
   configured() {
@@ -85,30 +87,40 @@ export class CloudBaseAiBudgetGuard {
   async rpc(action, payload = {}) {
     if (!this.configured()) throw new AiBudgetGuardError('AI 额度存储尚未完成服务端配置。', 'AI_BUDGET_STORE_UNCONFIGURED', 409)
     const url = `${this.rpcBaseUrl}/${encodeURIComponent(this.rpcFunction)}`
-    let response
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.rpcTimeoutMs)
     try {
-      response = await this.fetchImpl(url, {
+      const response = await this.fetchImpl(url, {
         method: 'POST',
         headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json' },
+        signal: controller.signal,
         // Keep one stable PostgREST argument so camelCase payload fields are
         // not subject to PostgreSQL identifier folding. The SQL RPC validates
         // and ignores the client-supplied table name in favor of its fixed
         // budget table.
         body: JSON.stringify({ request: { action, table: this.collection, ...payload } }),
       })
-    } catch (error) { throw unavailable(error) }
-    let body = null
-    try { body = await response.json() } catch {}
-    const data = body?.data ?? body?.result ?? body
-    if (!response.ok) {
-      const error = body?.error || body || {}
-      throw new AiBudgetGuardError(error.message || 'AI 额度 RPC 请求失败。', error.code || 'AI_BUDGET_STORE_UNAVAILABLE', Number(error.status || response.status || 503), error)
+      let body = null
+      try {
+        body = await response.json()
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+      }
+      const data = body?.data ?? body?.result ?? body
+      if (!response.ok) {
+        const error = body?.error || body || {}
+        throw new AiBudgetGuardError(error.message || 'AI 额度 RPC 请求失败。', error.code || 'AI_BUDGET_STORE_UNAVAILABLE', Number(error.status || response.status || 503), error)
+      }
+      if (data?.error) {
+        const error = data.error
+        throw new AiBudgetGuardError(error.message || 'AI 额度 RPC 请求失败。', error.code || 'AI_BUDGET_STORE_UNAVAILABLE', Number(error.status || 503), error)
+      }
+      return data
+    } catch (error) {
+      throw unavailable(error)
+    } finally {
+      clearTimeout(timeout)
     }
-    if (data?.error) {
-      const error = data.error
-      throw new AiBudgetGuardError(error.message || 'AI 额度 RPC 请求失败。', error.code || 'AI_BUDGET_STORE_UNAVAILABLE', Number(error.status || 503), error)
-    }
-    return data
   }
 
   async reserve({ operationId, requestId = '', sourceId, sourceVersion, actorId, dailyLimit, maxConcurrent, leaseSeconds = AI_BUDGET_LEASE_SECONDS }) {
