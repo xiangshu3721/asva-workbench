@@ -18,7 +18,8 @@ BEGIN
   -- Verify the forward migration backfilled legacy in-flight work.
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status',
-    'requestId', 'legacy-operation-1'
+    'requestId', 'legacy-operation-1',
+    'now', '2026-12-06T00:00:30+00:00'
   ));
   IF v_status->>'found' IS DISTINCT FROM 'true'
      OR v_status->>'requestId' IS DISTINCT FROM 'legacy-operation-1'
@@ -30,7 +31,8 @@ BEGIN
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status',
-    'requestId', 'legacy-operation-prev-day'
+    'requestId', 'legacy-operation-prev-day',
+    'now', '2026-12-06T00:00:30+00:00'
   ));
   IF v_status->>'found' IS DISTINCT FROM 'true'
      OR v_status->>'requestId' IS DISTINCT FROM 'legacy-operation-prev-day'
@@ -69,7 +71,8 @@ BEGIN
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status',
-    'requestId', 'legacy-operation-1'
+    'requestId', 'legacy-operation-1',
+    'now', '2026-12-06T00:02:02+00:00'
   ));
   IF v_status->>'status' IS DISTINCT FROM 'FAILED'
      OR v_status->>'uncertain' IS DISTINCT FROM 'false'
@@ -79,7 +82,8 @@ BEGIN
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
     'action', 'status',
-    'requestId', 'legacy-operation-prev-day'
+    'requestId', 'legacy-operation-prev-day',
+    'now', '2026-12-06T00:02:02+00:00'
   ));
   IF v_status->>'status' IS DISTINCT FROM 'FAILED'
      OR v_status->>'reclaimedAt' IS NULL THEN
@@ -127,7 +131,7 @@ BEGIN
   END IF;
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
-    'action', 'status', 'requestId', 'req-success'
+    'action', 'status', 'requestId', 'req-success', 'now', '2026-12-06T01:00:01+00:00'
   ));
   IF v_status->>'found' IS DISTINCT FROM 'true' OR v_status->>'status' IS DISTINCT FROM 'RESERVED'
      OR v_status->>'sourceId' IS DISTINCT FROM 'customer:ci:success' THEN
@@ -154,7 +158,7 @@ BEGIN
   END IF;
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
-    'action', 'status', 'requestId', 'req-success'
+    'action', 'status', 'requestId', 'req-success', 'now', '2026-12-06T01:00:03+00:00'
   ));
   IF v_status->>'status' IS DISTINCT FROM 'SUCCEEDED' THEN
     RAISE EXCEPTION 'successful terminal status missing: %', v_status;
@@ -185,7 +189,7 @@ BEGIN
   ));
 
   v_status := public.asva_ai_budget_guard(jsonb_build_object(
-    'action', 'status', 'requestId', 'req-uncertain'
+    'action', 'status', 'requestId', 'req-uncertain', 'now', '2026-12-06T01:01:03+00:00'
   ));
   v_control := public.asva_ai_budget_guard(jsonb_build_object('action', 'control'));
   IF v_status->>'status' IS DISTINCT FROM 'ATTEMPTED'
