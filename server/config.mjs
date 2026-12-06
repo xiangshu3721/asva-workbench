@@ -44,7 +44,7 @@ const onDemandAiMaxTokens = Math.min(2048, Math.max(256, Number(value('ON_DEMAND
 // V1 has one shared hard budget for MANUAL and AUTO. Keep the application
 // fail-closed on zero, and never let an environment edit raise this ceiling.
 const onDemandAiDailyLimit = Math.min(100, Math.max(0, Number(value('ON_DEMAND_AI_DAILY_LIMIT', '0')) || 0))
-const onDemandAiMaxConcurrent = Math.min(2, Math.max(1, Number(value('ON_DEMAND_AI_MAX_CONCURRENT', '1')) || 1))
+const onDemandAiMaxConcurrent = Math.min(3, Math.max(1, Number(value('ON_DEMAND_AI_MAX_CONCURRENT', '1')) || 1))
 const onDemandAiBudgetCollection = value('ON_DEMAND_AI_BUDGET_COLLECTION')
 const onDemandAiBudgetApiKey = value('CLOUDBASE_APIKEY')
 const onDemandAiBudgetRpcBaseUrl = value('ON_DEMAND_AI_BUDGET_RPC_BASE_URL')

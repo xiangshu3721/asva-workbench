@@ -1,4 +1,4 @@
-import type { Customer, CustomerDraftPreview, CustomerSalesUnderstandingMeta, CustomerSalesUnderstandingV1, CustomerUnderstandingMeta, CustomerUnderstandingV1, Database, DialogueAssessment, DialogueConfirmation, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountInput, MentorAccountResult, NewAppointmentInput, ProfileDraft, ProfileMaterialization, ProfileUpdate, ServiceSession, Staff, StaffStatus, SummaryStatus } from './domain'
+import type { Customer, CustomerDraftPreview, CustomerSalesUnderstandingMeta, CustomerSalesUnderstandingV1, CustomerUnderstandingMeta, CustomerUnderstandingV1, Database, DialogueAssessment, DialogueConfirmation, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountInput, MentorAccountResult, NewAppointmentInput, ProfileDraft, ProfileMaterialization, ProfileUpdate, ServiceSession, Staff, StaffStatus, SummaryStatus, UnderstandingInsight } from './domain'
 import type { createLocalApi } from './api'
 import { queryLocalAssistant } from './assistant'
 import { createLocalBrief, createLocalCoreSummary, type AiBrief, type AiCoreSummary, type CustomerAiContext } from './customer-ai'
@@ -99,6 +99,9 @@ export interface ConsultationTopicsResponse {
   topics: ConsultationTopicSignal[]
 }
 export interface CustomerUnderstandingResponse { customerId: string; status: SummaryStatus; understanding: CustomerUnderstandingV1 | null; consultation_topics?: ConsultationTopicsResponse; meta: CustomerUnderstandingMeta; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }>; context_summary: { coverage_gaps: string[]; evidence_count: number; assessment_count?: number; assessment_total_count?: number; assessment_evidence_count?: number; assessment_authorization?: CustomerUnderstandingMeta['assessmentAuthorization']; has_meaningful_input?: boolean } }
+export interface CustomerOneLineUnderstandingResponse { customerId: string; status: SummaryStatus; oneLineUnderstanding: UnderstandingInsight | null; meta: CustomerUnderstandingMeta & { oneLineUnderstandingId?: string; oneLineUnderstandingVersion?: string; [key: string]: unknown }; evidence_refs: CustomerUnderstandingResponse['evidence_refs'] }
+export interface RefreshRequestOptions { force?: boolean; requestId: string }
+export interface RefreshStatusResponse { customerId: string; requestId: string; status: 'PROCESSING' | 'PROCESSING_UNKNOWN' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN'; operationId?: string | null; expiresAt?: string | null; retryable?: boolean }
 export interface CustomerSalesUnderstandingResponse { customerId: string; status: SummaryStatus; salesUnderstanding: CustomerSalesUnderstandingV1 | null; meta: CustomerSalesUnderstandingMeta; historical_enrollments: Array<{ name: string; type: string; status: string; enrolled_at?: string | null; paid_at?: string | null; payment_status: string; amount_recorded?: number | null }>; service_history: Array<{ name: string; type: string; status: string; occurred_at?: string | null; summary: string }>; evidence_refs: CustomerUnderstandingResponse['evidence_refs']; context_summary: { density: string; evidence_count: number } }
 export interface SafetyAssessmentResponse { customerId: string; status: 'FRESH' | 'STALE' | 'PROCESSING' | 'FAILED'; assessment: { risk_level: string; risk_confidence: string; service_gate: string; commercial_block: string; requires_human_review: boolean; requires_safety_check: boolean; recommended_escalation: string; critical_unknowns: string[]; service_cautions: string[]; next_action: string; safety_signals: Array<{ signal_type: string; subject_scope: string; polarity: string; recency: string; short_description: string }>; } | null; meta: Record<string, unknown>; context_summary: { density: string; safety_data_sufficiency: string; critical_unknowns: string[]; evidence_count: number }; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }> }
 export interface TeamSnapshotCustomerPreview { id: string; name: string; initials: string; need: string }
@@ -248,9 +251,12 @@ export interface WorkbenchApi {
   customerIntelligence(actorId: string, input: { context: CustomerAiContext }): Promise<CustomerIntelligence>
   refreshCustomerSummary(actorId: string, customerId: string, force?: boolean): Promise<Customer | undefined>
   getCustomerUnderstanding(actorId: string, customerId: string): Promise<CustomerUnderstandingResponse>
-  refreshCustomerUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerUnderstandingResponse>
+  refreshCustomerUnderstanding(actorId: string, customerId: string, options: RefreshRequestOptions): Promise<CustomerUnderstandingResponse>
+  getCustomerOneLineUnderstanding(actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse>
+  refreshCustomerOneLineUnderstanding(actorId: string, customerId: string, options: RefreshRequestOptions): Promise<CustomerOneLineUnderstandingResponse>
   getCustomerSalesUnderstanding(actorId: string, customerId: string): Promise<CustomerSalesUnderstandingResponse>
-  refreshCustomerSalesUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerSalesUnderstandingResponse>
+  refreshCustomerSalesUnderstanding(actorId: string, customerId: string, options: RefreshRequestOptions): Promise<CustomerSalesUnderstandingResponse>
+  getCustomerRefreshStatus(actorId: string, customerId: string, kind: 'one-line-understanding' | 'understanding' | 'sales-understanding', requestId: string): Promise<RefreshStatusResponse>
   getCustomerSafetyAssessment(actorId: string, customerId: string): Promise<SafetyAssessmentResponse>
   refreshCustomerSafetyAssessment(actorId: string, customerId: string, force?: boolean): Promise<SafetyAssessmentResponse>
   serviceSummary(actorId: string, input: FeedbackDraftInput): Promise<AiDraft>
@@ -403,6 +409,10 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     const history = historicalSalesRecords({ enrollments: database.enrollments.filter((item) => item.customerId === customerId), products: database.products, sessions: database.sessions.filter((item) => item.customerId === customerId) })
     return { customerId, status: 'FRESH', salesUnderstanding: customer ? createLocalCustomerSalesUnderstanding(context) as CustomerSalesUnderstandingV1 : null, meta: { status: 'FRESH', promptVersion: 'sales-understanding-v1' }, historical_enrollments: history.enrollmentHistory, service_history: history.serviceHistory, evidence_refs: [], context_summary: { density: context.customer_snapshot?.context_density?.classification || 'SPARSE', evidence_count: 0 } }
   }
+  const localOneLineUnderstanding = async (actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse> => {
+    const result = await localUnderstanding(actorId, customerId)
+    return { customerId, status: result.status, oneLineUnderstanding: result.understanding?.one_line_understanding || null, meta: { ...result.meta, oneLineUnderstandingVersion: 'customer-one-line-understanding-v1' }, evidence_refs: result.evidence_refs }
+  }
   return {
     login: async (phone, password) => api.login(phone, password),
     changePassword: async () => { throw new Error('本地 Demo 不支持密码修改') },
@@ -442,8 +452,11 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     refreshCustomerSummary: async (actorId, customerId) => api.customer(actorId, customerId),
     getCustomerUnderstanding: localUnderstanding,
     refreshCustomerUnderstanding: localUnderstanding,
+    getCustomerOneLineUnderstanding: localOneLineUnderstanding,
+    refreshCustomerOneLineUnderstanding: localOneLineUnderstanding,
     getCustomerSalesUnderstanding: localSalesUnderstanding,
     refreshCustomerSalesUnderstanding: localSalesUnderstanding,
+    getCustomerRefreshStatus: async (_actorId, customerId, _kind, requestId) => ({ customerId, requestId, status: 'UNKNOWN' }),
     getCustomerSafetyAssessment: async (actorId: string, customerId: string) => ({ customerId, status: 'STALE', assessment: null, meta: {}, context_summary: { density: 'SPARSE', safety_data_sufficiency: 'INSUFFICIENT', critical_unknowns: ['当前本地 Demo 不执行安全评估'], evidence_count: 0 }, evidence_refs: [] }),
     refreshCustomerSafetyAssessment: async (actorId: string, customerId: string) => ({ customerId, status: 'STALE', assessment: null, meta: {}, context_summary: { density: 'SPARSE', safety_data_sufficiency: 'INSUFFICIENT', critical_unknowns: ['本地 Demo 不执行安全评估'], evidence_count: 0 }, evidence_refs: [] }),
     serviceSummary: async (_actorId, input) => ({ summary: `本次围绕“${input.topic || '客户当前困扰'}”完成跟进。建议保留对客户当前需求的持续观察，并根据已确认的信息决定下一步。`, currentStatus: '已完成本次沟通，等待管理员确认记录。', nextStep: input.result === '暂时结束' ? '本次预约完成，保留后续重新预约入口。' : '本次预约已完成，后续如有新预约将重新进入流程。' }),
@@ -650,9 +663,12 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     customerIntelligence: (actorId, input) => request<CustomerIntelligence>('/api/ai/customer-intelligence', actorId, { method: 'POST', body: JSON.stringify(input) }),
     refreshCustomerSummary: (actorId, customerId, force = false) => request<Customer>(`/api/customers/${encodeURIComponent(customerId)}/summary/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     getCustomerUnderstanding: (actorId, customerId) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding`, actorId),
-    refreshCustomerUnderstanding: (actorId, customerId, force = false) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
+    refreshCustomerUnderstanding: (actorId, customerId, options) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force: options.force === true, requestId: options.requestId }), headers: { 'X-ASVA-Refresh-Request-Id': options.requestId } }),
+    getCustomerOneLineUnderstanding: (actorId, customerId) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding`, actorId),
+    refreshCustomerOneLineUnderstanding: (actorId, customerId, options) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force: options.force === true, requestId: options.requestId }), headers: { 'X-ASVA-Refresh-Request-Id': options.requestId } }),
     getCustomerSalesUnderstanding: (actorId, customerId) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding`, actorId),
-    refreshCustomerSalesUnderstanding: (actorId, customerId, force = false) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
+    refreshCustomerSalesUnderstanding: (actorId, customerId, options) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force: options.force === true, requestId: options.requestId }), headers: { 'X-ASVA-Refresh-Request-Id': options.requestId } }),
+    getCustomerRefreshStatus: (actorId, customerId, kind, requestId) => request<RefreshStatusResponse>(`/api/customers/${encodeURIComponent(customerId)}/${kind}/refresh-status?requestId=${encodeURIComponent(requestId)}`, actorId),
     getCustomerSafetyAssessment: (actorId, customerId) => request<SafetyAssessmentResponse>(`/api/customers/${encodeURIComponent(customerId)}/safety-assessment`, actorId),
     refreshCustomerSafetyAssessment: (actorId, customerId, force = false) => request<SafetyAssessmentResponse>(`/api/customers/${encodeURIComponent(customerId)}/safety-assessment/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     serviceSummary: (actorId, input) => request<AiDraft>('/api/ai/service-summary', actorId, { method: 'POST', body: JSON.stringify(input) }),

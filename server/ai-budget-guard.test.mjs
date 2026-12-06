@@ -48,6 +48,10 @@ function memoryRpc({ failComplete = false } = {}) {
         const current = docs.get(reservation._id || id)
         if (!current || current.status !== 'ATTEMPTED') return error('unknown', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
         if (failComplete) return error('timeout', 'AI_BUDGET_STORE_UNAVAILABLE', 503)
+        if (body.uncertain || !body.releaseActive) {
+          docs.set(current._id || id, { ...current, status: 'ATTEMPTED', uncertain: true })
+          return respond({ ok: true })
+        }
         docs.set(current._id || id, { ...current, status: body.status })
         if (body.releaseActive) {
           if (Number(control.active || 0) < 1) return error('token', 'AI_BUDGET_CONCURRENCY_UNKNOWN', 503)
@@ -96,13 +100,14 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
 
   it('keeps empty-day race below hard quota with ten instances', async () => {
     const shared = memoryRpc(); const guards = Array.from({ length: 10 }, () => guard(shared)); await guards[0].setControl({ mode: 'ENABLED', actorId: 'ADMIN-1' })
-    // R048.13: hard max concurrent raised to 2; maxConcurrent: 99 → capped to 2 by the guard.
+    // R048.13: hard max concurrent raised to 3; maxConcurrent: 99 → capped to 3 by the guard.
     const wave = await Promise.allSettled(guards.map((item, index) => item.reserve({ operationId: `concurrent-${index}`, sourceId: `SRC-${index}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 99, maxConcurrent: 99 })))
-    const allocated = wave.filter((item) => item.status === 'fulfilled'); expect(allocated).toHaveLength(2)
-    // Complete first two, then fill up to the daily limit of 5.
+    const allocated = wave.filter((item) => item.status === 'fulfilled'); expect(allocated).toHaveLength(3)
+    // Complete the first three, then fill up to the daily limit of 5.
     const first = allocated[0].value.reservation; await guards[0].markAttempted(first); await guards[0].complete(first, { status: 'SUCCEEDED' })
     const secondAlloc = allocated[1].value.reservation; await guards[1].markAttempted(secondAlloc); await guards[1].complete(secondAlloc, { status: 'SUCCEEDED' })
-    for (const [index, operationId] of ['third', 'fourth', 'fifth'].entries()) { const item = await guards[index + 2].reserve({ operationId, sourceId: `SRC-${operationId}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 }); await guards[index + 2].markAttempted(item.reservation); await guards[index + 2].complete(item.reservation, { status: 'SUCCEEDED' }) }
+    const thirdAlloc = allocated[2].value.reservation; await guards[2].markAttempted(thirdAlloc); await guards[2].complete(thirdAlloc, { status: 'SUCCEEDED' })
+    for (const [index, operationId] of ['fourth', 'fifth'].entries()) { const item = await guards[index + 3].reserve({ operationId, sourceId: `SRC-${operationId}`, sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 }); await guards[index + 3].markAttempted(item.reservation); await guards[index + 3].complete(item.reservation, { status: 'SUCCEEDED' }) }
     // After 5 successes with dailyLimit: 5, the 6th must be rejected.
     await expect(guards[0].reserve({ operationId: 'sixth', sourceId: 'SRC-sixth', sourceVersion: 'hash-v1', actorId: 'ADMIN-1', dailyLimit: 5, maxConcurrent: 99 })).rejects.toMatchObject({ code: 'ON_DEMAND_AI_DAILY_LIMIT_REACHED', status: 429 })
     expect(shared.docs.get('control')).toMatchObject({ used: 5, active: 0 })
@@ -121,6 +126,32 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     await expect(paused.reserve(request('blocked'))).rejects.toMatchObject({ code: 'AI_BUDGET_EMERGENCY_PAUSED', status: 409 })
     const unavailable = new CloudBaseAiBudgetGuard({ collection: 'asva_ai_budget_v1', fetchImpl: shared.fetchImpl }); await expect(unavailable.reserve(request('missing'))).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNCONFIGURED', status: 409 })
     const broken = new CloudBaseAiBudgetGuard({ table: 'asva_ai_budget_v1', rpcBaseUrl: 'https://rpc.test', apiKey: 'simulated', fetchImpl: async () => { throw new Error('network down') } }); await expect(broken.reserve(request('fault'))).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
+  })
+
+  it('bounds a stalled PostgreSQL RPC and fails closed on timeout', async () => {
+    let observedSignal
+    const stalled = new CloudBaseAiBudgetGuard({
+      table: 'asva_ai_budget_v1',
+      rpcBaseUrl: 'https://rpc.test/v1/rdb/rest/rpc',
+      apiKey: 'simulated',
+      rpcTimeoutMs: 5,
+      fetchImpl: async (_url, options) => new Promise((_resolve, reject) => {
+        observedSignal = options.signal
+        options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+      }),
+    })
+    await expect(stalled.control()).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
+    expect(observedSignal.aborted).toBe(true)
+  })
+
+  it('fails closed when a successful HTTP response contains malformed RPC JSON', async () => {
+    const malformed = new CloudBaseAiBudgetGuard({
+      table: 'asva_ai_budget_v1',
+      rpcBaseUrl: 'https://rpc.test/v1/rdb/rest/rpc',
+      apiKey: 'simulated',
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => null }),
+    })
+    await expect(malformed.control()).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
   })
 
   it('fails closed when the gateway rejects anonymous or unauthorized roles', async () => {
@@ -142,9 +173,10 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     ])
   })
 
-  it('does not release an unknown attempt and keeps failed calls fail-closed', async () => {
+  it('keeps non-released failures in uncertain ATTEMPTED state so the lease can reclaim them', async () => {
     const shared = memoryRpc(); const first = guard(shared); const second = guard(shared); await first.setControl({ mode: 'ENABLED', actorId: 'ADMIN-1' }); const item = await first.reserve(request('failed')); await first.markAttempted(item.reservation); await first.complete(item.reservation, { status: 'FAILED' })
     await expect(second.reserve(request('later', 'SRC-2'))).rejects.toMatchObject({ code: 'ON_DEMAND_AI_CONCURRENCY_REACHED', status: 429 })
+    expect(shared.docs.get(item.reservation._id)).toMatchObject({ status: 'ATTEMPTED', uncertain: true })
     expect(shared.docs.get('control')).toMatchObject({ active: 1, activeOperationId: item.reservation._id })
   })
 

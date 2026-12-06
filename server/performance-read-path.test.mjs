@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { listRecordsMock } = vi.hoisted(() => ({ listRecordsMock: vi.fn() }))
+const { listRecordsMock, searchRecordsMock } = vi.hoisted(() => ({ listRecordsMock: vi.fn(), searchRecordsMock: vi.fn() }))
 
 vi.mock('./feishu.mjs', async () => {
   const actual = await vi.importActual('./feishu.mjs')
-  return { ...actual, listRecords: listRecordsMock }
+  return { ...actual, listRecords: listRecordsMock, searchRecords: searchRecordsMock }
 })
 
 const { config } = await import('./config.mjs')
@@ -38,6 +38,7 @@ beforeEach(() => {
   for (const name of Object.keys(originalTables)) config.feishu.tables[name] = tableId(name)
   const rows = fixtureRows()
   listRecordsMock.mockReset().mockImplementation(async (id) => rows[id] || [])
+  searchRecordsMock.mockReset().mockImplementation(async (id) => rows[id] || [])
 })
 
 afterEach(() => {
@@ -120,5 +121,58 @@ describe('R043 progressive read paths', () => {
       repository.sourceWorkspace(mentor.id, 'CUS-1'),
     ])
     expect(listRecordsMock).toHaveBeenCalledTimes(11)
+  })
+
+  it('shares one in-flight AI source snapshot across three parallel views and invalidates it after a write', async () => {
+    const repository = new FeishuRepository()
+    const [oneLine, consultation, sales] = await Promise.all([
+      repository.loadCustomerAiWorkspace('CUS-1', { actorId: mentor.id }),
+      repository.loadCustomerAiWorkspace('CUS-1', { actorId: mentor.id }),
+      repository.loadCustomerAiWorkspace('CUS-1', { sales: true, actorId: mentor.id }),
+    ])
+
+    expect(oneLine.customers).toHaveLength(2)
+    expect(consultation.sourceRecords).toHaveLength(2)
+    expect(sales.appointments).toEqual([])
+    expect(searchRecordsMock).toHaveBeenCalledTimes(8)
+    expect(listRecordsMock).toHaveBeenCalledTimes(1)
+
+    await Promise.all([
+      repository.loadCustomerAiWorkspace('CUS-1', { actorId: mentor.id }),
+      repository.loadCustomerAiWorkspace('CUS-1', { sales: true, actorId: mentor.id }),
+    ])
+    expect(searchRecordsMock).toHaveBeenCalledTimes(8)
+    expect(listRecordsMock).toHaveBeenCalledTimes(1)
+
+    repository.invalidateDatabaseCache()
+    await repository.loadCustomerAiWorkspace('CUS-1', { actorId: mentor.id })
+    expect(searchRecordsMock).toHaveBeenCalledTimes(13)
+    expect(listRecordsMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the customer-scoped projection for refresh-status permission checks', async () => {
+    const repository = new FeishuRepository()
+    repository.aiBudgetGuard = { status: vi.fn(async () => ({ found: false })) }
+    await expect(repository.getCustomerRefreshStatus(mentor.id, 'CUS-1', 'REQ-STATUS')).resolves.toMatchObject({ status: 'UNKNOWN' })
+    expect(searchRecordsMock).toHaveBeenCalledTimes(5)
+    expect(listRecordsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not disclose another customer operation through a guessed refresh request id', async () => {
+    const repository = new FeishuRepository()
+    repository.aiBudgetGuard = { status: vi.fn(async () => ({
+      found: true,
+      requestId: 'REQ-OTHER',
+      operationId: 'private-operation',
+      sourceId: 'customer:CUS-2:sales',
+      status: 'SUCCEEDED',
+    })) }
+
+    await expect(repository.getCustomerRefreshStatus(mentor.id, 'CUS-1', 'REQ-OTHER')).resolves.toMatchObject({
+      customerId: 'CUS-1',
+      requestId: 'REQ-OTHER',
+      status: 'UNKNOWN',
+      operationId: null,
+    })
   })
 })

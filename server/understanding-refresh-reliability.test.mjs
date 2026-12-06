@@ -85,6 +85,37 @@ afterEach(() => {
 })
 
 describe('consultation understanding refresh reliability', () => {
+  it('scopes refresh status to the initiating mentor while allowing an authorized admin to inspect it', async () => {
+    const aiBudgetGuard = createBudgetGuard()
+    aiBudgetGuard.status = vi.fn(async () => ({
+      found: true,
+      requestId: 'REQ-PRIVATE-1',
+      operationId: 'understanding:private',
+      sourceId: 'customer:CUS-1:consultation',
+      actorId: 'STAFF-1',
+      status: 'ATTEMPTED',
+      uncertain: false,
+      expiresAt: '2026-12-06T01:02:00.000Z',
+    }))
+    const repository = createRepository({ aiBudgetGuard })
+    repository._testDatabase.customers[0].mentorId = 'STAFF-2'
+    repository._testDatabase.staff.push({ id: 'STAFF-2', permissionRole: 'MENTOR', status: 'ACTIVE', loginEnabled: true })
+    repository.loadCustomerAiWorkspace = vi.fn(async () => repository._testDatabase)
+
+    await expect(repository.getCustomerRefreshStatus('STAFF-2', 'CUS-1', 'REQ-PRIVATE-1')).resolves.toMatchObject({
+      customerId: 'CUS-1',
+      requestId: 'REQ-PRIVATE-1',
+      status: 'UNKNOWN',
+      operationId: null,
+      expiresAt: null,
+    })
+    await expect(repository.getCustomerRefreshStatus('STAFF-1', 'CUS-1', 'REQ-PRIVATE-1')).resolves.toMatchObject({
+      status: 'PROCESSING',
+      operationId: 'understanding:private',
+    })
+    expect(aiBudgetGuard.status).toHaveBeenCalledTimes(2)
+  })
+
   it('returns fresh scoped consultation topics without a DeepSeek call on ordinary read', async () => {
     const repository = createRepository()
     repository._testDatabase.customers[0].need = '更多咨询情感问题'
@@ -223,7 +254,7 @@ describe('consultation understanding refresh reliability', () => {
 
     const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
 
-    expect(result).toMatchObject({ status: 'FAILED', meta: { source: 'STRUCTURED_FALLBACK', errorCode: 'DEEPSEEK_UNAVAILABLE' } })
+    expect(result).toMatchObject({ status: 'PROCESSING', meta: { source: 'STRUCTURED_FALLBACK', errorCode: 'DEEPSEEK_UNAVAILABLE', processingExpiresAt: expect.any(String) } })
     expect(result.understanding.one_line_understanding.text).toBeTruthy()
     expect(result.meta.diagnostic).toMatchObject({ stage: 'MODEL_OR_RESPONSE', error_code: 'DEEPSEEK_UNAVAILABLE', model_call_status: 'FAILED', quality_gate: 'NOT_RUN', persistence_result: 'CONFIRMED' })
     expect(result.meta.diagnostic.trace_id).toMatch(/^UND-/)
@@ -253,7 +284,7 @@ describe('consultation understanding refresh reliability', () => {
     await vi.advanceTimersByTimeAsync(CUSTOMER_UNDERSTANDING_TIMEOUT_MS)
     const result = await pending
 
-    expect(result).toMatchObject({ status: 'FAILED', meta: { errorCode: 'DEEPSEEK_TIMEOUT', source: 'STRUCTURED_FALLBACK' } })
+    expect(result).toMatchObject({ status: 'PROCESSING', meta: { errorCode: 'DEEPSEEK_TIMEOUT', source: 'STRUCTURED_FALLBACK', processingExpiresAt: expect.any(String) } })
     expect(stageLogs(log)).toEqual([
       expect.objectContaining({
         result: 'STRUCTURED_FALLBACK',
@@ -419,8 +450,9 @@ describe('consultation understanding refresh reliability', () => {
       execution_ms: expect.any(Number),
     })
     expect(Object.keys(metrics[0]).sort()).toEqual([
-      'deepseek_ms', 'execution_ms', 'feishu_read_ms', 'processing_write_ms',
-      'queue_wait_ms', 'result', 'terminal_write_ms',
+      'budget_guard_ms', 'context_build_ms', 'deepseek_ms', 'execution_ms',
+      'feishu_read_ms', 'model_request_ms', 'parse_validate_ms', 'persist_ms',
+      'processing_write_ms', 'queue_wait_ms', 'result', 'terminal_write_ms',
     ].sort())
     expect(JSON.stringify(metrics)).not.toMatch(/CUS-1|STAFF-1|合成客户|rec-customer|synthetic-test-key/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -434,7 +466,7 @@ describe('consultation understanding refresh reliability', () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({}, 503)))
 
     const result = await repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })
-    expect(result.status).toBe('FAILED')
+    expect(result.status).toBe('PROCESSING')
     expect(stageLogs(log)).toEqual([
       expect.objectContaining({
         result: 'STRUCTURED_FALLBACK',
@@ -546,7 +578,7 @@ describe('consultation understanding refresh reliability', () => {
 
     const stored = JSON.parse(repository._getPersistedRow().fields['档案字段元数据'])
     expect(stored._understanding.status).toBe('FRESH')
-    expect(stored._sales_understanding.status).toBe('FAILED')
+    expect(stored._sales_understanding.status).toBe('PROCESSING')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 

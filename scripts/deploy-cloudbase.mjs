@@ -90,7 +90,7 @@ export function validateProductionEnv(values, envPath = '') {
     if (!String(values.CLOUDBASE_APIKEY || '').trim()) throw new Error('手动按需 AI 必须显式设置 CLOUDBASE_APIKEY')
     if (!String(values.ON_DEMAND_AI_BUDGET_RPC_BASE_URL || '').trim()) throw new Error('手动按需 AI 必须显式设置 ON_DEMAND_AI_BUDGET_RPC_BASE_URL')
     const maxConcurrent = Number(values.ON_DEMAND_AI_MAX_CONCURRENT)
-    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 2) throw new Error('ON_DEMAND_AI_MAX_CONCURRENT 必须设置为 1（V1 PG）或 2（V2 PG 迁移后）')
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 3) throw new Error('ON_DEMAND_AI_MAX_CONCURRENT 必须设置为 1、2 或 3（P0 租约迁移后）')
   }
   const requiredKeys = [...PRODUCTION_REQUIRED_KEYS, ...(values.AUTH_MODE === 'PASSWORD' ? ['FEISHU_AUTH_CREDENTIALS_TABLE_ID'] : ['ASVA_ADMIN_LOGIN_CODE'])]
   const missing = requiredKeys.filter((key) => !values[key])
@@ -115,7 +115,7 @@ export function validateProductionEnv(values, envPath = '') {
     onDemandAiDailyLimit: Math.max(0, Number(values.ON_DEMAND_AI_DAILY_LIMIT || 0) || 0),
     onDemandAiBudgetStoreConfigured: Boolean(String(values.ON_DEMAND_AI_BUDGET_COLLECTION || '').trim()),
     onDemandAiBudgetRpcConfigured: Boolean(String(values.ON_DEMAND_AI_BUDGET_RPC_BASE_URL || '').trim()),
-    onDemandAiMaxConcurrent: Math.min(2, Math.max(1, Number(values.ON_DEMAND_AI_MAX_CONCURRENT || 1) || 1)),
+    onDemandAiMaxConcurrent: Math.min(3, Math.max(1, Number(values.ON_DEMAND_AI_MAX_CONCURRENT || 1) || 1)),
     requiredKeyCount: requiredKeys.length,
     configuredTableKeys: Object.keys(values).filter((key) => key.startsWith('FEISHU_') && key.endsWith('_TABLE_ID')).sort(),
   }
