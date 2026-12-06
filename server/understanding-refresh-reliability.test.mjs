@@ -85,6 +85,37 @@ afterEach(() => {
 })
 
 describe('consultation understanding refresh reliability', () => {
+  it('scopes refresh status to the initiating mentor while allowing an authorized admin to inspect it', async () => {
+    const aiBudgetGuard = createBudgetGuard()
+    aiBudgetGuard.status = vi.fn(async () => ({
+      found: true,
+      requestId: 'REQ-PRIVATE-1',
+      operationId: 'understanding:private',
+      sourceId: 'customer:CUS-1:consultation',
+      actorId: 'STAFF-1',
+      status: 'ATTEMPTED',
+      uncertain: false,
+      expiresAt: '2026-12-06T01:02:00.000Z',
+    }))
+    const repository = createRepository({ aiBudgetGuard })
+    repository._testDatabase.customers[0].mentorId = 'STAFF-2'
+    repository._testDatabase.staff.push({ id: 'STAFF-2', permissionRole: 'MENTOR', status: 'ACTIVE', loginEnabled: true })
+    repository.loadCustomerAiWorkspace = vi.fn(async () => repository._testDatabase)
+
+    await expect(repository.getCustomerRefreshStatus('STAFF-2', 'CUS-1', 'REQ-PRIVATE-1')).resolves.toMatchObject({
+      customerId: 'CUS-1',
+      requestId: 'REQ-PRIVATE-1',
+      status: 'UNKNOWN',
+      operationId: null,
+      expiresAt: null,
+    })
+    await expect(repository.getCustomerRefreshStatus('STAFF-1', 'CUS-1', 'REQ-PRIVATE-1')).resolves.toMatchObject({
+      status: 'PROCESSING',
+      operationId: 'understanding:private',
+    })
+    expect(aiBudgetGuard.status).toHaveBeenCalledTimes(2)
+  })
+
   it('returns fresh scoped consultation topics without a DeepSeek call on ordinary read', async () => {
     const repository = createRepository()
     repository._testDatabase.customers[0].need = '更多咨询情感问题'
