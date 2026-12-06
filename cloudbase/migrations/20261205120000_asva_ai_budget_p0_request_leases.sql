@@ -132,11 +132,13 @@ BEGIN
     -- Reap only reservations beyond their explicit safe execution lease. The
     -- control row lock makes the active counter and reservation list atomic.
     FOR expired_row IN
-      SELECT * FROM public.asva_ai_budget_v1
-    WHERE reservation.kind = 'RESERVATION'
-        AND status IN ('RESERVED', 'ATTEMPTED')
-        AND expires_at IS NOT NULL
-        AND expires_at <= requested_now
+      SELECT reservation.*
+      FROM public.asva_ai_budget_v1 AS reservation
+      WHERE reservation.kind = 'RESERVATION'
+        AND reservation.status IN ('RESERVED', 'ATTEMPTED')
+        AND reservation.expires_at IS NOT NULL
+        AND reservation.expires_at <= requested_now
+      ORDER BY reservation.expires_at, reservation.created_at
       FOR UPDATE
     LOOP
       UPDATE public.asva_ai_budget_v1

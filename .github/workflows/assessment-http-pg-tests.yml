@@ -13,6 +13,10 @@ on:
       - 'cloudbase/migrations/20261126120000_fix_encryption_key_reading.sql'
       - 'cloudbase/migrations/20261128100000_v13_fix_list_snapshot_and_share_url.sql'
       - 'cloudbase/migrations/20261130190000_v14_lazy_assessment_preview_repair.sql'
+      - 'cloudbase/migrations/20261121150000_asva_ai_budget_rpc.sql'
+      - 'cloudbase/migrations/20261122160000_asva_ai_budget_v2_limits_and_monitoring.sql'
+      - 'cloudbase/migrations/20261205120000_asva_ai_budget_p0_request_leases.sql'
+      - 'cloudbase/tests/asva_ai_budget_p0_postgres.sql'
       - '.github/workflows/assessment-http-pg-tests.yml'
 
 permissions:
@@ -63,6 +67,71 @@ jobs:
               psql --dbname "$database" --file "$migration"
             done
           done
+      - name: Prepare synthetic AI budget PostgreSQL database
+        run: |
+          psql --dbname postgres --set ON_ERROR_STOP=1 <<'SQL'
+          DO $roles$
+          DECLARE
+            role_name text;
+          BEGIN
+            FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+                EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+              END IF;
+            END LOOP;
+          END
+          $roles$;
+          SQL
+
+          createdb asva_ai_budget_test
+
+          for migration in \
+            cloudbase/migrations/20261121150000_asva_ai_budget_rpc.sql \
+            cloudbase/migrations/20261122160000_asva_ai_budget_v2_limits_and_monitoring.sql; do
+            psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 --file "$migration"
+          done
+
+          # Simulate a reservation written by the previous production schema.
+          # The new migration must backfill its request ID, lease and active ID.
+          psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 <<'SQL'
+          UPDATE public.asva_ai_budget_v1
+          SET mode = 'ENABLED',
+              quota_day = DATE '2026-12-06',
+              used = 2,
+              active = 1,
+              active_operation_id = 'legacy-reservation-1',
+              updated_at = TIMESTAMPTZ '2026-12-06 00:00:00+00'
+          WHERE id = 'control';
+
+          INSERT INTO public.asva_ai_budget_v1 (
+            id, kind, day, used, active, created_at, updated_at
+          ) VALUES (
+            'day:2026-12-06', 'DAY', DATE '2026-12-06', 2, 1,
+            TIMESTAMPTZ '2026-12-06 00:00:00+00',
+            TIMESTAMPTZ '2026-12-06 00:00:00+00'
+          );
+
+          INSERT INTO public.asva_ai_budget_v1 (
+            id, kind, operation_id, source_id, source_version, actor_id,
+            day, status, attempted_at, created_at, updated_at
+          ) VALUES (
+            'legacy-reservation-1', 'RESERVATION', 'legacy-operation-1',
+            'customer:ci:legacy', 'legacy-v1', 'ci-test',
+            DATE '2026-12-06', 'ATTEMPTED',
+            TIMESTAMPTZ '2026-12-06 00:00:01+00',
+            TIMESTAMPTZ '2026-12-06 00:00:00+00',
+            TIMESTAMPTZ '2026-12-06 00:00:00+00'
+          );
+          SQL
+
+          psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 \
+            --file cloudbase/migrations/20261205120000_asva_ai_budget_p0_request_leases.sql
+
+      - name: Execute AI budget RPC and lease lifecycle against PostgreSQL
+        run: |
+          psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 \
+            --file cloudbase/tests/asva_ai_budget_p0_postgres.sql
+
       - name: Run previously blocked HTTP and PostgreSQL suites
         run: >-
           npm test --
