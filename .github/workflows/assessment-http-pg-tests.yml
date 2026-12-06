@@ -132,6 +132,71 @@ jobs:
           psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 \
             --file cloudbase/tests/asva_ai_budget_p0_postgres.sql
 
+      - name: Verify simultaneous AI budget reservations respect the concurrency cap
+        shell: bash
+        run: |
+          # Start from a clean synthetic state, then issue five independent
+          # PostgreSQL connections at once against the same locked control row.
+          psql --dbname asva_ai_budget_test --set ON_ERROR_STOP=1 --command "
+            DELETE FROM public.asva_ai_budget_v1 WHERE kind IN ('RESERVATION', 'DAY');
+            UPDATE public.asva_ai_budget_v1
+            SET quota_day = DATE '2026-12-06', used = 0, active = 0,
+                active_operation_id = NULL, active_reservation_ids = '{}'::text[],
+                updated_at = clock_timestamp()
+            WHERE id = 'control';
+          "
+
+          pids=()
+          for i in 1 2 3 4 5; do
+            psql --dbname asva_ai_budget_test --no-psqlrc --quiet --tuples-only --no-align \
+              --set ON_ERROR_STOP=1 \
+              --command "SET request.jwt.claims = '{\"role\":\"service_role\"}';
+                SELECT CASE
+                  WHEN result->>'duplicate' = 'false' THEN 'ACCEPTED'
+                  WHEN result->'error'->>'code' = 'ON_DEMAND_AI_CONCURRENCY_REACHED' THEN 'REJECTED'
+                  ELSE 'UNEXPECTED:' || result::text
+                END
+                FROM (
+                  SELECT public.asva_ai_budget_guard(jsonb_build_object(
+                    'action', 'reserve',
+                    'operationId', format('op-race-%s', \${i}),
+                    'requestId', format('req-race-%s', \${i}),
+                    'reservationId', format('res-race-%s', \${i}),
+                    'sourceId', format('customer:ci:race:%s', \${i}),
+                    'sourceVersion', 'fp-race',
+                    'actorId', 'ci-race',
+                    'day', DATE '2026-12-06',
+                    'now', '2026-12-06T01:10:00+00:00',
+                    'dailyLimit', 100,
+                    'maxConcurrent', 3,
+                    'leaseSeconds', 120
+                  )) AS result
+                ) AS reservation_call;" > "$RUNNER_TEMP/ai-budget-race-\${i}.out" &
+            pids+=("$!")
+          done
+
+          for pid in "\${pids[@]}"; do
+            wait "$pid"
+          done
+
+          accepted="$(awk '$0 == "ACCEPTED" { count++ } END { print count+0 }' "$RUNNER_TEMP"/ai-budget-race-*.out)"
+          rejected="$(awk '$0 == "REJECTED" { count++ } END { print count+0 }' "$RUNNER_TEMP"/ai-budget-race-*.out)"
+          state="$(psql --dbname asva_ai_budget_test --no-psqlrc --quiet --tuples-only --no-align \
+            --command "SELECT concat(c.active, ':', c.used, ':', d.active, ':', d.used, ':',
+              (SELECT count(*) FROM public.asva_ai_budget_v1 r WHERE r.kind = 'RESERVATION' AND r.status = 'RESERVED'),
+              ':', cardinality(c.active_reservation_ids))
+              FROM public.asva_ai_budget_v1 c
+              JOIN public.asva_ai_budget_v1 d ON d.id = 'day:2026-12-06'
+              WHERE c.id = 'control';")"
+
+          if [[ "$accepted" != "3" || "$rejected" != "2" || "$state" != "3:3:3:3:3:3" ]]; then
+            echo "Unexpected concurrent reservation result: accepted=$accepted rejected=$rejected state=$state"
+            cat "$RUNNER_TEMP"/ai-budget-race-*.out
+            exit 1
+          fi
+
+          echo "Five simultaneous reserve calls: 3 accepted, 2 rejected; counters and active IDs are consistent."
+
       - name: Run previously blocked HTTP and PostgreSQL suites
         run: >-
           npm test --
