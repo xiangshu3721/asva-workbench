@@ -66,6 +66,8 @@ export interface CustomerUnderstandingMeta {
   promptVersion?: string
   provider?: string
   source?: 'DEEPSEEK' | 'STRUCTURED_FALLBACK'
+  requestId?: string
+  processingExpiresAt?: string | null
   model?: string
   generatedAt?: string
   updatedAt?: string
@@ -125,6 +127,8 @@ export interface CustomerSalesUnderstandingMeta {
   promptVersion?: string
   provider?: string
   source?: 'DEEPSEEK' | 'STRUCTURED_FALLBACK'
+  requestId?: string
+  processingExpiresAt?: string | null
   model?: string
   generatedAt?: string
   updatedAt?: string

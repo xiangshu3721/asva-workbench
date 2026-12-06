@@ -1142,6 +1142,34 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const refreshStatusAfterNetworkFailure = async (kind: 'one-line-understanding' | 'understanding' | 'sales-understanding', requestCustomerId: string, requestId: string) => {
     try { return await props.onGetRefreshStatus(requestCustomerId, kind, requestId) } catch { return null }
   }
+  const rememberPendingRefreshRequest = (slot: string, response: { status?: string; meta?: { requestId?: string } }) => {
+    if (response.status === 'PROCESSING') {
+      const requestId = String(response.meta?.requestId || refreshRequestIdsRef.current[slot] || '').trim()
+      if (requestId) refreshRequestIdsRef.current[slot] = requestId
+    } else {
+      delete refreshRequestIdsRef.current[slot]
+    }
+  }
+  const settleRefreshRequest = async (slot: string, kind: 'one-line-understanding' | 'understanding' | 'sales-understanding', requestCustomerId: string, requestId: string) => {
+    const status = await refreshStatusAfterNetworkFailure(kind, requestCustomerId, requestId)
+    if (!status) {
+      refreshRequestIdsRef.current[slot] = requestId
+      return 'UNCONFIRMED'
+    }
+    if (status.status === 'PROCESSING' || status.status === 'PROCESSING_UNKNOWN') {
+      refreshRequestIdsRef.current[slot] = status.requestId || requestId
+      return status.status
+    }
+    delete refreshRequestIdsRef.current[slot]
+    return status.status
+  }
+const pendingRefreshMessage = (status: string) => status === 'PROCESSING_UNKNOWN'
+    ? '上一请求的模型结果尚未确认，系统正在等待安全租约结束；请勿重复发起。'
+    : status === 'PROCESSING'
+      ? '上一请求仍在处理中，请稍后查看。'
+      : status === 'UNCONFIRMED'
+        ? '上一请求状态暂时无法确认，已保留请求编号，请稍后查看；未重复发起。'
+        : ''
   const runConsultationRefresh = (requestCustomerId: string, force: boolean, requestId: string) => {
     const flightKey = `${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentConsultationFingerprint}`
     return understandingRefreshFlightRef.current.run(flightKey, async () => {
@@ -1178,14 +1206,23 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const cacheKey = customerUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentConsultationFingerprint)
     setUnderstandingRefreshingCustomerId(requestCustomerId)
     const requestId = newRefreshRequestId()
-    void runConsultationRefresh(requestCustomerId, false, requestId).then((fresh) => {
+    const slot = `${requestCustomerId}:consultation`
+    refreshRequestIdsRef.current[slot] = requestId
+    void runConsultationRefresh(requestCustomerId, false, requestId).then(async (fresh) => {
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: understandingSequenceRef.current, responseCustomerId: fresh.customerId })) return
       const result = { ...fresh, meta: { ...fresh.meta, consultationClientFingerprint: currentConsultationFingerprint } }
+      if (result.status === 'PROCESSING' || result.status === 'FAILED') {
+        const status = await settleRefreshRequest(slot, 'understanding', requestCustomerId, result.meta.requestId || requestId)
+        if (result.status === 'PROCESSING' && status === 'UNKNOWN') refreshRequestIdsRef.current[slot] = result.meta.requestId || requestId
+      } else {
+        rememberPendingRefreshRequest(slot, result)
+      }
       props.resourceCache.set(cacheKey, result)
-      setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
-    }).catch((error: unknown) => {
+      setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'PROCESSING' ? pendingRefreshMessage('PROCESSING') : result.status === 'FAILED' ? '咨询理解失败，未覆盖原结果。' : '' } }))
+    }).catch(async (error: unknown) => {
       if (activeCustomerIdRef.current !== requestCustomerId || understandingSequenceRef.current !== requestSequence) return
-      setUnderstandingByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+      const status = await settleRefreshRequest(slot, 'understanding', requestCustomerId, requestId)
+      setUnderstandingByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: pendingRefreshMessage(status) || `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
     }).finally(() => {
       if (activeCustomerIdRef.current === requestCustomerId && understandingSequenceRef.current === requestSequence) setUnderstandingRefreshingCustomerId(null)
     })
@@ -1198,6 +1235,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     if (cached && cachedEntry && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS) {
       const requestSequence = ++oneLineSequenceRef.current
       setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      rememberPendingRefreshRequest(`${requestCustomerId}:one-line`, cached)
       return
     }
     const requestSequence = ++oneLineSequenceRef.current
@@ -1205,6 +1243,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, () => props.onGetOneLineUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS })
+      rememberPendingRefreshRequest(`${requestCustomerId}:one-line`, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return
       setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: { ...state[requestCustomerId], value: result, loading: false, error: '' } }))
     } catch (error) {
@@ -1232,6 +1271,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     if (cached && cachedFresh) {
       const requestSequence = ++understandingSequenceRef.current
       setUnderstandingByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      rememberPendingRefreshRequest(`${requestCustomerId}:consultation`, cached)
       autoRefreshStaleUnderstanding(cached, requestCustomerId, requestSequence)
       logAppPerformance('CUSTOMER_UNDERSTANDING_CACHE_HIT', { hit: true })
       return
@@ -1245,6 +1285,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
         const response = await props.onGetUnderstanding(requestCustomerId)
         return { ...response, meta: { ...response.meta, consultationClientFingerprint: currentConsultationFingerprint } }
       }, { ttlMs: DATABASE_TTL_MS, force: cacheDecision.forceRead })
+      rememberPendingRefreshRequest(`${requestCustomerId}:consultation`, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: understandingSequenceRef.current, responseCustomerId: result.customerId })) return
       setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
       autoRefreshStaleUnderstanding(result, requestCustomerId, requestSequence)
@@ -1312,6 +1353,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS)
     if (cached && cachedFresh) {
       setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      rememberPendingRefreshRequest(`${requestCustomerId}:sales`, cached)
       logAppPerformance('CUSTOMER_SALES_UNDERSTANDING_CACHE_HIT', { hit: true })
       return
     }
@@ -1320,6 +1362,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
       const result = await props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS })
+      rememberPendingRefreshRequest(`${requestCustomerId}:sales`, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
       setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
     } catch (error) {
@@ -1358,15 +1401,18 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), error: '' } }))
     try {
       const result = await props.onRefreshOneLineUnderstanding(requestCustomerId, { force: true, requestId })
-      delete refreshRequestIdsRef.current[slot]
+      const disposition = result.status === 'PROCESSING' || result.status === 'FAILED'
+        ? await settleRefreshRequest(slot, 'one-line-understanding', requestCustomerId, result.meta.requestId || requestId)
+        : (delete refreshRequestIdsRef.current[slot], '')
+      if (result.status === 'PROCESSING' && disposition === 'UNKNOWN') refreshRequestIdsRef.current[slot] = result.meta.requestId || requestId
       const cacheKey = customerOneLineUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentOneLineFingerprint)
       props.resourceCache.set(cacheKey, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return result
-      setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'FAILED' ? '一句话理解失败，未覆盖原结果。' : '' } }))
+      setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'PROCESSING' ? pendingRefreshMessage(disposition) || '上一请求仍在处理中。' : result.status === 'FAILED' ? (disposition === 'PROCESSING_UNKNOWN' || disposition === 'PROCESSING' || disposition === 'UNCONFIRMED' ? pendingRefreshMessage(disposition) : '一句话理解失败，未覆盖原结果。') : '' } }))
       return result
     } catch (error) {
-      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新理解失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
-      if (!['REQUEST_TIMEOUT', 'NETWORK_UNREACHABLE', 'CORS_PREFLIGHT_FAILED'].includes(String((error as { code?: string })?.code || ''))) delete refreshRequestIdsRef.current[slot]
+      const disposition = await settleRefreshRequest(slot, 'one-line-understanding', requestCustomerId, requestId)
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: pendingRefreshMessage(disposition) || `重新理解失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
       throw error
     } finally {
       if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineRefreshingCustomerId(null)
@@ -1391,14 +1437,17 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     })
     try {
       const refreshed = await runConsultationRefresh(requestCustomerId, force, requestId)
-      delete refreshRequestIdsRef.current[slot]
       const result = { ...refreshed, meta: { ...refreshed.meta, consultationClientFingerprint: currentConsultationFingerprint } }
+      const disposition = result.status === 'PROCESSING' || result.status === 'FAILED'
+        ? await settleRefreshRequest(slot, 'understanding', requestCustomerId, result.meta.requestId || requestId)
+        : (delete refreshRequestIdsRef.current[slot], '')
+      if (result.status === 'PROCESSING' && disposition === 'UNKNOWN') refreshRequestIdsRef.current[slot] = result.meta.requestId || requestId
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: understandingSequenceRef.current, responseCustomerId: result.customerId })) return
       props.resourceCache.set(cacheKey, result)
-      setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'FAILED' ? '咨询理解失败，未覆盖原结果。' : '' } }))
+      setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'PROCESSING' ? pendingRefreshMessage(disposition) || '上一请求仍在处理中。' : result.status === 'FAILED' ? (disposition === 'PROCESSING_UNKNOWN' || disposition === 'PROCESSING' || disposition === 'UNCONFIRMED' ? pendingRefreshMessage(disposition) : '咨询理解失败，未覆盖原结果。') : '' } }))
     } catch (error) {
-      if (activeCustomerIdRef.current === requestCustomerId && understandingSequenceRef.current === requestSequence) setUnderstandingByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
-      if (!['REQUEST_TIMEOUT', 'NETWORK_UNREACHABLE', 'CORS_PREFLIGHT_FAILED'].includes(String((error as { code?: string })?.code || ''))) delete refreshRequestIdsRef.current[slot]
+      const disposition = await settleRefreshRequest(slot, 'understanding', requestCustomerId, requestId)
+      if (activeCustomerIdRef.current === requestCustomerId && understandingSequenceRef.current === requestSequence) setUnderstandingByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: pendingRefreshMessage(disposition) || `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
       throw error
     } finally {
       if (activeCustomerIdRef.current === requestCustomerId && understandingSequenceRef.current === requestSequence) setUnderstandingRefreshingCustomerId(null)
@@ -1419,13 +1468,16 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setSalesRefreshingCustomerId(requestCustomerId)
     try {
       const result = await props.onRefreshSalesUnderstanding(requestCustomerId, { force, requestId })
-      delete refreshRequestIdsRef.current[slot]
+      const disposition = result.status === 'PROCESSING' || result.status === 'FAILED'
+        ? await settleRefreshRequest(slot, 'sales-understanding', requestCustomerId, result.meta.requestId || requestId)
+        : (delete refreshRequestIdsRef.current[slot], '')
+      if (result.status === 'PROCESSING' && disposition === 'UNKNOWN') refreshRequestIdsRef.current[slot] = result.meta.requestId || requestId
       props.resourceCache.set(cacheKey, result)
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
-      setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'FAILED' ? '销售理解失败，未覆盖原结果。' : '' } }))
+      setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: result.status === 'PROCESSING' ? pendingRefreshMessage(disposition) || '上一请求仍在处理中。' : result.status === 'FAILED' ? (disposition === 'PROCESSING_UNKNOWN' || disposition === 'PROCESSING' || disposition === 'UNCONFIRMED' ? pendingRefreshMessage(disposition) : '销售理解失败，未覆盖原结果。') : '' } }))
     } catch (error) {
-      if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
-      if (!['REQUEST_TIMEOUT', 'NETWORK_UNREACHABLE', 'CORS_PREFLIGHT_FAILED'].includes(String((error as { code?: string })?.code || ''))) delete refreshRequestIdsRef.current[slot]
+      const disposition = await settleRefreshRequest(slot, 'sales-understanding', requestCustomerId, requestId)
+      if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: pendingRefreshMessage(disposition) || `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
       throw error
     } finally {
       if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesRefreshingCustomerId(null)

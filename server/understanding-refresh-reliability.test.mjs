@@ -284,7 +284,7 @@ describe('consultation understanding refresh reliability', () => {
     await vi.advanceTimersByTimeAsync(CUSTOMER_UNDERSTANDING_TIMEOUT_MS)
     const result = await pending
 
-    expect(result).toMatchObject({ status: 'FAILED', meta: { errorCode: 'DEEPSEEK_TIMEOUT', source: 'STRUCTURED_FALLBACK' } })
+    expect(result).toMatchObject({ status: 'PROCESSING', meta: { errorCode: 'DEEPSEEK_TIMEOUT', source: 'STRUCTURED_FALLBACK', processingExpiresAt: expect.any(String) } })
     expect(stageLogs(log)).toEqual([
       expect.objectContaining({
         result: 'STRUCTURED_FALLBACK',

@@ -2231,7 +2231,10 @@ export class FeishuRepository {
     } finally {
       diagnostic.timings_ms.budget_guard = Date.now() - budgetStartedAt
     }
-    if (reservationResult?.duplicate) return this.getCustomerOneLineUnderstanding(actorId, customerId)
+    if (reservationResult?.duplicate) {
+      const existing = await this.getCustomerOneLineUnderstanding(actorId, customerId)
+      return { ...existing, meta: { ...existing.meta, requestId: existing.meta?.requestId || reservationResult.reservation?.requestId || requestId } }
+    }
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     try {
@@ -2244,6 +2247,7 @@ export class FeishuRepository {
       ...currentMeta,
       oneLineUnderstandingId: currentMeta.oneLineUnderstandingId || `ONE-LINE-${customerId}`,
       customerId,
+      requestId,
       oneLineUnderstandingVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION,
       status: 'PROCESSING',
       inputFingerprint,
@@ -2330,10 +2334,11 @@ export class FeishuRepository {
       diagnostic.stage = error?.code === 'UNDERSTANDING_QUALITY_FAILED' ? 'QUALITY_GATE' : 'MODEL_OR_RESPONSE'
       diagnostic.error_code = understandingDiagnosticErrorCode(error?.code)
       diagnostic.persistence_result = 'CONFIRMED'
+      const uncertain = understandingUnknownModelResult(error)
       terminalMeta = {
         ...processingMeta,
-        status: 'FAILED',
-        processingExpiresAt: null,
+        status: uncertain ? 'PROCESSING' : 'FAILED',
+        processingExpiresAt: uncertain ? (reservation.expiresAt || new Date(Date.now() + 120_000).toISOString()) : null,
         updatedAt: now(),
         durationMs: Date.now() - startedAt,
         errorCode: diagnostic.error_code,
@@ -2505,7 +2510,7 @@ export class FeishuRepository {
       diagnostic.persistence_result = 'NOT_STARTED'
       diagnostic.timings_ms.total = Date.now() - startedAt
       stages.result = 'REUSED_BUDGET'
-      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
+      return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, requestId: reservationResult.reservation?.requestId || currentMeta.requestId, diagnostic } })
     }
     const reservation = reservationResult?.reservation
     if (!reservation) {
@@ -2526,7 +2531,7 @@ export class FeishuRepository {
       this.audit('REFRESH_CUSTOMER_UNDERSTANDING', customerId, actorId, 'FAIL', diagnostic.error_code)
       return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
     }
-    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
+    const processingMeta = { ...currentMeta, understandingId: currentMeta.understandingId || `UNDERSTANDING-${customerId}`, customerId, requestId, understandingVersion: CUSTOMER_UNDERSTANDING_VERSION, status: 'PROCESSING', inputFingerprint, baseInputFingerprint, evidenceFingerprint: inputFingerprint, sourceProfileVersion: customerRecord.profileVersion || 0, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_UNDERSTANDING_PROMPT_VERSION, provider: 'DEEPSEEK', model: config.deepseek.model, updatedAt: now(), processingExpiresAt: new Date(generationDeadline).toISOString(), diagnostic, payload: customerRecord.understanding || null }
     const writeMeta = (meta) => this.customerWriteQueue.run(customerId, () => updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', { profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { understanding: meta }) }), (latestCustomer) => latestCustomer.understandingMeta?.updatedAt === meta.updatedAt && latestCustomer.understandingMeta?.status === meta.status))
     const processingWriteStartedAt = Date.now()
     try {
@@ -2581,7 +2586,8 @@ export class FeishuRepository {
       diagnostic.persistence_result = 'CONFIRMED'
       diagnostic.timings_ms.total = Date.now() - startedAt
       result = customerRecord.understanding || createLocalCustomerUnderstanding(context)
-      terminalMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: result }
+      const uncertain = understandingUnknownModelResult(error)
+      terminalMeta = { ...processingMeta, status: uncertain ? 'PROCESSING' : 'FAILED', processingExpiresAt: uncertain ? (reservation.expiresAt || new Date(Date.now() + 120_000).toISOString()) : null, provider: customerRecord.understanding ? processingMeta.provider : 'STRUCTURED_FALLBACK', updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: result }
     }
     const terminalWriteStartedAt = Date.now()
     try {
@@ -2701,7 +2707,10 @@ export class FeishuRepository {
     } finally {
       diagnostic.timings_ms.budget_guard = Date.now() - budgetStartedAt
     }
-    if (reservationResult?.duplicate) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    if (reservationResult?.duplicate) {
+      const existing = await this.getCustomerSalesUnderstanding(actorId, customerId)
+      return { ...existing, meta: { ...existing.meta, requestId: existing.meta?.requestId || reservationResult.reservation?.requestId || requestId } }
+    }
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     try {
@@ -2750,7 +2759,8 @@ export class FeishuRepository {
       diagnostic.error_code = understandingDiagnosticErrorCode(error?.code || 'SALES_UNDERSTANDING_REFRESH_FAILED')
       diagnostic.persistence_result = 'CONFIRMED'
       diagnostic.timings_ms.total = Date.now() - startedAt
-      const failedMeta = { ...processingMeta, status: 'FAILED', processingExpiresAt: null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: customerRecord.salesUnderstanding || null }
+      const uncertain = understandingUnknownModelResult(error)
+      const failedMeta = { ...processingMeta, status: uncertain ? 'PROCESSING' : 'FAILED', processingExpiresAt: uncertain ? (reservation.expiresAt || new Date(Date.now() + 120_000).toISOString()) : null, updatedAt: now(), durationMs: Date.now() - startedAt, errorCode: diagnostic.error_code, diagnostic, payload: customerRecord.salesUnderstanding || null }
       const terminalWriteStartedAt = Date.now()
       await writeMeta(failedMeta).catch(() => {})
       diagnostic.timings_ms.terminal_write = Date.now() - terminalWriteStartedAt
