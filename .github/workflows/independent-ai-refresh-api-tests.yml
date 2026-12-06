@@ -8,6 +8,10 @@ on:
       - 'server/repository.mjs'
       - 'server/deepseek-diagnostics.test.mjs'
       - 'server/understanding-refresh-reliability.test.mjs'
+      - 'server/ai-budget-guard.test.mjs'
+      - 'server/ai-budget-p0.test.mjs'
+      - 'server/on-demand-source-processing.test.mjs'
+      - 'server/performance-read-path.test.mjs'
       - 'shared/customer-understanding.mjs'
       - 'shared/customer-understanding.test.mjs'
       - '.github/workflows/independent-ai-refresh-api-tests.yml'
@@ -26,7 +30,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test -- server/deepseek-diagnostics.test.mjs server/understanding-refresh-reliability.test.mjs shared/customer-understanding.test.mjs
+      - run: npm test -- server/deepseek-diagnostics.test.mjs server/understanding-refresh-reliability.test.mjs shared/customer-understanding.test.mjs server/ai-budget-guard.test.mjs server/ai-budget-p0.test.mjs server/on-demand-source-processing.test.mjs server/performance-read-path.test.mjs
       - run: npm run typecheck
       - run: npm run build
       - run: npm run build:cloudbase
