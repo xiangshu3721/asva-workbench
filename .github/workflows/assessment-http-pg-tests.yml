@@ -159,10 +159,10 @@ jobs:
                 FROM (
                   SELECT public.asva_ai_budget_guard(jsonb_build_object(
                     'action', 'reserve',
-                    'operationId', format('op-race-%s', \${i}),
-                    'requestId', format('req-race-%s', \${i}),
-                    'reservationId', format('res-race-%s', \${i}),
-                    'sourceId', format('customer:ci:race:%s', \${i}),
+                    'operationId', format('op-race-%s', ${i}),
+                    'requestId', format('req-race-%s', ${i}),
+                    'reservationId', format('res-race-%s', ${i}),
+                    'sourceId', format('customer:ci:race:%s', ${i}),
                     'sourceVersion', 'fp-race',
                     'actorId', 'ci-race',
                     'day', DATE '2026-12-06',
@@ -171,11 +171,11 @@ jobs:
                     'maxConcurrent', 3,
                     'leaseSeconds', 120
                   )) AS result
-                ) AS reservation_call;" > "$RUNNER_TEMP/ai-budget-race-\${i}.out" &
+                ) AS reservation_call;" > "$RUNNER_TEMP/ai-budget-race-${i}.out" &
             pids+=("$!")
           done
 
-          for pid in "\${pids[@]}"; do
+          for pid in "${pids[@]}"; do
             wait "$pid"
           done
 
