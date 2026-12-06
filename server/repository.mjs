@@ -2166,7 +2166,12 @@ export class FeishuRepository {
       || String(statusResult?.sourceId || '').startsWith(`${customerSourcePrefix}:`)
     // Request IDs are opaque. Never disclose a different customer's operation
     // status even if a caller obtains or guesses another request ID.
-    const result = statusResult?.found && !sourceMatchesCustomer ? { found: false } : statusResult
+    const currentActor = database.staff.find((item) => item.id === actorId)
+    const actorMatchesRequest = statusResult?.actorId === actorId
+      || currentActor?.permissionRole === 'ADMIN'
+    // Customer visibility alone is not enough: a mentor must not inspect a
+    // different mentor's in-flight request for the same shared customer.
+    const result = statusResult?.found && (!sourceMatchesCustomer || !actorMatchesRequest) ? { found: false } : statusResult
     const rawStatus = result?.status || ''
     const status = !result?.found ? 'UNKNOWN'
       : result?.uncertain ? 'PROCESSING_UNKNOWN'
