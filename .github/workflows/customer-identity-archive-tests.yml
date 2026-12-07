@@ -30,6 +30,6 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test -- server/customer-save-p0.test.mjs shared/customer-foundation.test.mjs src/customer-identity-errors.test.ts src/customer-profile-status.test.ts
+      - run: npm test -- server/customer-save-p0.test.mjs shared/customer-foundation.test.mjs src/customer-identity-errors.test.ts src/customer-profile-status.test.ts src/customer-initial-archive.test.ts
       - run: npm run typecheck
       - run: npm run build
