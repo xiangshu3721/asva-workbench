@@ -6,3 +6,8 @@ export function isCustomerIdentityConfirmationError(error: unknown): boolean {
     && Array.isArray(value.matches)
     && value.matches.length > 0
 }
+
+export function canUpdateCustomerFromIdentityReview(identity: unknown): boolean {
+  if (!identity || typeof identity !== 'object') return false
+  return (identity as { result?: string }).result === 'EXACT_MATCH'
+}

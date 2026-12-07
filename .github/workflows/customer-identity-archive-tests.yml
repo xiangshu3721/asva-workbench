@@ -1,0 +1,33 @@
+name: ASVA Customer Identity and Archive Tests
+
+on:
+  pull_request:
+    paths:
+      - 'server/repository.mjs'
+      - 'server/customer-save-p0.test.mjs'
+      - 'shared/customer-foundation.mjs'
+      - 'shared/customer-foundation.test.mjs'
+      - 'src/App.tsx'
+      - 'src/customer-identity-errors.ts'
+      - 'src/customer-identity-errors.test.ts'
+      - 'src/customer-profile-status.ts'
+      - 'src/customer-profile-status.test.ts'
+      - '.github/workflows/customer-identity-archive-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test -- server/customer-save-p0.test.mjs shared/customer-foundation.test.mjs src/customer-identity-errors.test.ts src/customer-profile-status.test.ts
+      - run: npm run typecheck
+      - run: npm run build
