@@ -730,9 +730,9 @@ function validateManualCustomer(input) {
   return { nickname, phone: contacts.phone, wechat: contacts.wechat, introducer: text(input?.introducer).trim(), situation: text(input?.situation).trim() }
 }
 
-function duplicateMatches(database, input) {
+function duplicateMatches(database, input, { contactOnly = false } = {}) {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const identity = resolveCustomerIdentity(database.customers, { nickname, phone, wechat })
+  const identity = resolveCustomerIdentity(database.customers, { nickname: contactOnly ? '' : nickname, phone, wechat })
   return identity.matches.map((item) => ({ customer: item, matchedBy: identity.match_reasons.includes('PHONE_EXACT') ? 'phone' : identity.match_reasons.includes('WECHAT_EXACT') ? 'wechat' : identity.match_reasons.includes('NICKNAME_EXACT') ? 'nickname_exact' : 'nickname_fuzzy' }))
 }
 
@@ -2803,7 +2803,7 @@ export class FeishuRepository {
       // Customer creation must see recent writes: a retry after a lost response
       // must not use a pre-write directory snapshot and create a duplicate.
       const database = input?.profileUpdates?.length ? await this.load() : await this.loadCustomerSaveContext({ maxAgeMs: 2_000 })
-      scope(database, actorId)
+      const visibleDatabase = scope(database, actorId)
       const normalized = validateManualCustomer(input)
       const existingId = operationId ? customerIdForOperation(operationId) : ''
       const existing = existingId ? database.customers.find((item) => item.id === existingId) : null
@@ -2833,11 +2833,23 @@ export class FeishuRepository {
           : Object.assign(scope(database, actorId), { createdCustomerId: existing.id, customerCreated: false })
       }
       if (!existing) {
+        // Contact identity is globally unique, but nickname is only a soft
+        // signal. Resolve soft matches inside the actor's visible scope so a
+        // mentor cannot learn another mentor's customer identity or profile.
         const identity = resolveCustomerIdentity(database.customers, normalized)
-        const duplicates = duplicateMatches(database, input)
-        if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates })
-        if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已匹配到现有客户，请打开原档案更新。'), { status: 409, code: 'CUSTOMER_DUPLICATE', matches: duplicates })
-        if (identity.result === 'POSSIBLE_MATCH' && !input.confirmedNotSame) throw Object.assign(new Error('检测到可能重复的客户，请先确认是否为同一人'), { status: 409, code: 'CUSTOMER_POSSIBLE_MATCH', matches: duplicates })
+        const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
+        const duplicates = duplicateMatches(visibleDatabase, input, { contactOnly: identity.result === 'EXACT_MATCH' || identity.result === 'CONFLICT' })
+        const identitySummary = (resolved) => ({ result: resolved.result, match_reasons: resolved.match_reasons, confidence: resolved.confidence })
+        if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary(identity) })
+        if (identity.result === 'EXACT_MATCH') {
+          const message = duplicates.length
+            ? '该联系方式已匹配到现有客户，请打开原档案更新。'
+            : '该手机号或微信号已被其他客户使用，请联系管理员核对。'
+          throw Object.assign(new Error(message), { status: 409, code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary(identity) })
+        }
+        if (visibleIdentity.result === 'POSSIBLE_MATCH' && !input.confirmedNotSame) {
+          throw Object.assign(new Error('检测到同名客户，请确认是否为同一人'), { status: 409, code: 'CUSTOMER_POSSIBLE_MATCH', matches: duplicates, identity: identitySummary(visibleIdentity) })
+        }
       }
       validateEnrollmentDrafts(database, input.enrollments)
       timings.identity_resolution_ms = Date.now() - identityStartedAt

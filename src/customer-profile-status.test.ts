@@ -3,6 +3,7 @@ import type { ProfileMaterialization } from './domain'
 import {
   automaticProfileStatusMessage,
   countProfileVerificationItems,
+  customerProfileCoverageLabel,
   isAutomaticProfileInProgress,
 } from './customer-profile-status'
 
@@ -56,6 +57,31 @@ describe('customer profile archive status', () => {
     const customerB = { sections: [{ title: '职业与事业', items: [{ label: '职业', text: '已确认', statusLabel: '已确认', evidenceIds: [] }] }], provisionalItems: [] }
     expect(countProfileVerificationItems(customerA as unknown as Pick<ProfileMaterialization, 'sections' | 'provisionalItems'>)).toBe(1)
     expect(countProfileVerificationItems(customerB as unknown as Pick<ProfileMaterialization, 'sections' | 'provisionalItems'>)).toBe(0)
+  })
+
+  it('does not label raw notes alone as a completed structured archive', () => {
+    expect(customerProfileCoverageLabel({
+      isLoading: false,
+      readError: false,
+      profileLoaded: true,
+      hasDisplayContent: true,
+      hasStructuredContent: false,
+      hasRawNotes: true,
+      hasConfirmed: false,
+      hasEntered: false,
+      hasProvisional: false,
+    })).toBe('仅保存原始资料')
+    expect(customerProfileCoverageLabel({
+      isLoading: false,
+      readError: false,
+      profileLoaded: true,
+      hasDisplayContent: true,
+      hasStructuredContent: true,
+      hasRawNotes: true,
+      hasConfirmed: true,
+      hasEntered: false,
+      hasProvisional: false,
+    })).toBe('已确认资料')
   })
 
   it('explains completed extraction separately from information still awaiting confirmation', () => {

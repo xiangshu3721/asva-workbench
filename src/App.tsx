@@ -35,7 +35,9 @@ import { clearSessionSnapshots, readSessionSnapshot, writeSessionSnapshot } from
 import { sortProductsForSelection } from './product-order'
 import { buildMentorCopyText, insertMentorSnapshot, publicMentorSummary, reconcileMentorSnapshot, type TemporaryMentorCredential } from './mentor-account-ux'
 import { isSourceSavePending, shouldStartSourceAi, transitionSourceSaveState, type SourceSaveState } from './save-reliability'
-import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, isAutomaticProfileInProgress } from './customer-profile-status'
+import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, customerProfileCoverageLabel, isAutomaticProfileInProgress } from './customer-profile-status'
+import { canUpdateCustomerFromIdentityReview, isCustomerIdentityConfirmationError } from './customer-identity-errors'
+import { archiveCustomerInitialNotes } from './customer-initial-archive'
 import { buildConsultationPanelView, type ConsultationIssueCard, type ConsultationPanelState } from './consultation-panel-view'
 import { consultationCacheDecision, currentConsultationTopics } from './consultation-cache-policy'
 import { AssessmentCardErrorBoundary, AssessmentCardVisualization, AssessmentMetricsPreview, assessmentDisplayText } from './AssessmentCardVisualization'
@@ -90,6 +92,8 @@ function customerSaveFailureMessage(error: unknown) {
   if (code === 'CUSTOMER_SAVE_UNKNOWN') return '保存结果暂时无法确认，原内容仍保留。请稍后查询或重试。'
   if (code === 'CUSTOMER_SAVE_CONFIRMED_FAILED') return '客户保存已确认失败，填写内容仍保留，请修正后重试。'
   if (code === 'CUSTOMER_SAVE_COMMITTED_RESULT_UNAVAILABLE') return '客户保存已确认，但客户已有后续更新，请刷新后查看。'
+  if (code === 'IDENTITY_CONFLICT') return '手机号和微信号分别匹配到了不同客户，请核对两项联系方式后再保存。'
+  if (code === 'CUSTOMER_DUPLICATE') return '手机号或微信号已被其他客户使用，请联系管理员核对；系统不会重复创建。'
   if (code === 'REQUEST_TIMEOUT' || code === 'NETWORK_UNREACHABLE' || code === 'CORS_PREFLIGHT_FAILED' || code === 'CORS_ERROR') return '保存结果暂未确认，原内容仍保留。请稍后重试，系统会继续使用同一操作编号核对，避免重复创建客户。'
   return sourceFailureMessage(error, 'save')
 }
@@ -943,9 +947,23 @@ function dedupeEvidenceDisplay(items: EvidenceDisplayInput[]): EvidenceDisplayIt
   return result
 }
 
-function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, refreshKey = 0 }: { customer: Customer; profile?: CustomerProfileResponse; loading: boolean; error: string; onLoad: (force?: boolean) => Promise<void>; refreshKey?: number }) {
+function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, onArchiveOriginalNotes, manualArchiveAvailable = false, refreshKey = 0 }: { customer: Customer; profile?: CustomerProfileResponse; loading: boolean; error: string; onLoad: (force?: boolean) => Promise<void>; onArchiveOriginalNotes?: () => Promise<void>; manualArchiveAvailable?: boolean; refreshKey?: number }) {
   const [open, setOpen] = useState(false)
   const [autoRefreshExhausted, setAutoRefreshExhausted] = useState(false)
+  const [manualArchiveLoading, setManualArchiveLoading] = useState(false)
+  const [manualArchiveError, setManualArchiveError] = useState('')
+  const runManualArchive = async () => {
+    if (!onArchiveOriginalNotes || manualArchiveLoading) return
+    setManualArchiveLoading(true)
+    setManualArchiveError('')
+    try {
+      await onArchiveOriginalNotes()
+    } catch (archiveError) {
+      setManualArchiveError(archiveError instanceof Error ? archiveError.message : 'AI整理失败，请稍后重试。')
+    } finally {
+      setManualArchiveLoading(false)
+    }
+  }
   const lastLoadedRefreshKeyRef = useRef<number | null>(null)
   const autoRefreshAttemptsRef = useRef(0)
   const autoRefreshScopeRef = useRef('')
@@ -977,9 +995,21 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, re
   const showInitialLoading = loading && !profile
   const fieldItems = displaySections.flatMap((section) => section.items)
   const hasConfirmed = fieldItems.some((item) => ['已确认', '人工已确认', 'AI提取 · 人工确认'].includes(item.statusLabel || ''))
-  const hasEntered = fieldItems.some((item) => item.statusLabel === '已录入') || Boolean(rawNotes)
+  const hasEntered = fieldItems.some((item) => item.statusLabel === '已录入')
   const hasProvisional = provisionalItems.length > 0
-  const coverageLabel = showInitialLoading ? '正在读取档案' : error && !profile ? '档案读取失败' : !profile ? '展开后读取' : !hasDisplayContent ? '暂无可展示资料' : hasProvisional && (hasConfirmed || hasEntered) ? '已确认资料与待核实资料' : hasProvisional ? '待核实资料' : hasConfirmed ? '已确认资料' : hasEntered ? '已录入资料' : '已录入资料'
+  const hasStructuredContent = visibleSectionItemCount > 0 || lifeEvents.length > 0 || hasBaseProfileFields
+  const hasRawOnly = Boolean(rawNotes) && !hasStructuredContent
+  const coverageLabel = customerProfileCoverageLabel({
+    isLoading: showInitialLoading,
+    readError: Boolean(error && !profile),
+    profileLoaded: Boolean(profile),
+    hasDisplayContent,
+    hasStructuredContent,
+    hasRawNotes: Boolean(rawNotes),
+    hasConfirmed,
+    hasEntered,
+    hasProvisional,
+  })
   const hasPendingAutoProfileMarker = ['CUSTOMER_SAVE', 'CUSTOMER_UPDATE'].includes(customer.automaticProfilePending?.reason || '')
   const shouldResumeFailedAutoProfile = customer.automaticProfileAutoResume === true
   const pendingVerificationCount = countProfileVerificationItems(materialization)
@@ -1040,7 +1070,13 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, re
             </article>)}</div> : null}
             {rawNotes && <details className="profile-original-notes"><summary>查看原始资料</summary><p>{sanitizeUserVisibleText(rawNotes)}</p></details>}
           </>
-  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
+  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{hasRawOnly && <>
+        {!autoStatusMessage && <p className="profile-refresh-note">原始资料已保存，但尚未形成结构化客户档案。</p>}
+        {manualArchiveAvailable && onArchiveOriginalNotes
+          ? <button className="secondary-button small" type="button" disabled={manualArchiveLoading} onClick={() => void runManualArchive()}>{manualArchiveLoading ? 'AI整理中…' : 'AI整理原始资料'}</button>
+          : <p className="profile-refresh-note">AI手动整理暂未开启。</p>}
+        {manualArchiveError && <p className="form-error">{manualArchiveError}</p>}
+      </>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
 }
 function customerPaymentLabel(customer: Customer, enrollments: Database['enrollments']) {
   if (!enrollments.length) return customer.paid ? '已付费' : '暂未付费'
@@ -1246,6 +1282,17 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       setProfileByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false } } : current)
     }
   }
+  const archiveOriginalCustomerNotes = async () => {
+    await archiveCustomerInitialNotes({
+      customerId: customer.id,
+      rawText: customer.notes || '',
+      manualAvailable: props.onDemandAiManualAvailable,
+      onSourceWorkspace: props.onSourceWorkspace,
+      onCreateSource: props.onCreateSource,
+      onProcessSource: props.onProcessSource,
+      onRefreshProfile: () => loadCustomerProfile(true),
+    })
+  }
   const workspaceCacheKey = sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customer.id)
   const cachedWorkspace = props.resourceCache.get<SourceWorkspace>(workspaceCacheKey)
   const cachedWorkspaceEntry = props.resourceCache.getEntry<SourceWorkspace>(workspaceCacheKey)
@@ -1358,7 +1405,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       <section className="customer-service-block"><div className={`customer-service-facts ${sessions[0] ? '' : 'customer-service-facts-without-session'}`}>{sessions[0] && <div><span>最近服务</span><strong>{friendlyDetailDate(sessions[0].date).split(' ')[0] || '暂无'}</strong></div>}<div className="customer-service-suggestion"><span>当前建议</span><strong>{serviceSuggestion}</strong></div><div><span>最近更新</span><strong>{recentUpdate || '—'}</strong></div></div></section>
     </header>
     <CustomerUnderstandingOverview localSummary={oneLine} refs={understandingResponse?.evidence_refs || []} loading={understandingLoading} processing={understandingProcessing} error={understandingReadFailed} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} />
-    <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} refreshKey={customer.profileVersion ?? 0} />
+    <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} onArchiveOriginalNotes={archiveOriginalCustomerNotes} manualArchiveAvailable={props.onDemandAiManualAvailable} refreshKey={customer.profileVersion ?? 0} />
     <AssessmentPanel key={`assessment-${customer.id}`} customer={customer} api={workbenchApi} actorId={props.staffId} isAdmin={props.canSeeAll} />
     <CustomerUnderstandingPanel key={`understanding-${customer.id}`} response={understandingResponse} fallback={customer.understanding} fallbackTopics={fallbackConsultationTopics} status={panelUnderstandingStatus} error={panelUnderstandingError} loading={understandingLoading} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} customerId={customer.id} onGetSafety={props.onGetSafetyAssessment} onRefreshSafety={props.onRefreshSafetyAssessment} onSafetyResponse={onSafetyResponse} view={understandingView} onViewChange={changeUnderstandingView} salesResponse={salesResponse} salesFallback={customer.salesUnderstanding} salesStatus={panelSalesStatus} salesError={salesError} salesLoading={salesLoading} salesRefreshing={salesRefreshing} onSalesRefresh={() => refreshSalesUnderstanding(true)} courses={courses} canEditEnrollments={props.canSeeAll} onEditEnrollments={() => setEditingEnrollments(true)} />
     <details ref={moreDetailsRef} className="customer-more-details"><summary><span><strong>更多详细资料</strong><small>服务记录、变更历史和原始依据</small></span><b>按需展开</b></summary><div className="customer-more-details-body"><CustomerHistory appointments={appointments} sessions={sessions} database={database} /><ProfileChangeHistory changes={database.profileChanges.filter((item) => item.customerId === customer.id)} /><details ref={evidenceDisclosureRef} className="record-disclosure evidence-disclosure" onToggle={(event) => setEvidenceOpen(event.currentTarget.open)}><summary><span><strong>原始资料与查看依据</strong><small>用自然语言查看资料与依据</small></span><b>查看资料</b></summary><div className="record-disclosure-body">{evidenceOpen ? <EvidenceWorkspace key={customer.id} customer={customer} historyInitiallyRequested={composerRequest?.customerId !== customer.id} editorRequestId={composerRequest?.customerId === customer.id ? composerRequest.sequence : 0} isAdmin={props.canSeeAll} cachedWorkspace={cachedWorkspace} cachedWorkspaceFresh={cachedWorkspaceFresh} onLoad={loadWorkspace} onWorkspaceChange={setWorkspaceCache} onSourceStatus={props.onSourceStatus} onCreate={props.onCreateSource} onProcess={props.onProcessSource} onDemandAiManualAvailable={props.onDemandAiManualAvailable} onDemandAiAutoAvailable={props.onDemandAiAutoAvailable} onRefreshProfile={() => loadCustomerProfile(true)} onResolveConflict={props.onResolveConflict} onOverrideServiceNecessity={props.onOverrideServiceNecessity} /> : <p className="detail-empty-line">展开后加载该客户的资料与查看依据。</p>}</div></details></div></details>
@@ -2327,11 +2374,11 @@ function ManualCustomerDialog({ database, onClose, onPreview, onCreate, onUpdate
   }
   // R048.11: 移除 preview 调用，直接提交创建请求
   // 服务端负责重复检测，返回结构化错误
-  const preview = async (event: FormEvent) => { event.preventDefault(); if (!canStartCustomerSave(saving) || !validateContacts()) return; setError(''); setSaving(true); const payload = input(); try { await onCreate(payload) } catch (submitError) { const error = submitError as { serverCode?: string; matches?: any[]; identity?: any }; if (error?.serverCode === 'CUSTOMER_DUPLICATE' && error.matches?.length) { setDraft({ duplicates: error.matches, identity: error.identity, updates: [] }); setStep('duplicate') } else { setError(customerSaveFailureMessage(submitError)) } } finally { setSaving(false) } }
+  const preview = async (event: FormEvent) => { event.preventDefault(); if (!canStartCustomerSave(saving) || !validateContacts()) return; setError(''); setSaving(true); const payload = input(); try { await onCreate(payload) } catch (submitError) { const error = submitError as { serverCode?: string; matches?: any[]; identity?: any }; if (isCustomerIdentityConfirmationError(error)) { setDraft({ duplicates: error.matches || [], identity: error.identity, updates: [] }); setStep('duplicate') } else { setError(customerSaveFailureMessage(submitError)) } } finally { setSaving(false) } }
   const submit = async (payload = input()) => { if (!canStartCustomerSave(saving) || !validateContacts()) return; setSaving(true); setSavePhase('SUBMITTING'); setError(''); try { await onCreate(payload) } catch (submitError) { setError(customerSaveFailureMessage(submitError)) } finally { setSaving(false) } }
-  const updateExisting = async () => { const match = draft.duplicates[0]; if (!match || !canStartCustomerSave(saving) || !validateContacts()) return; setSaving(true); setSavePhase('SUBMITTING'); setError(''); try { await onUpdate(match.customer.id, input()) } catch (submitError) { setError(customerSaveFailureMessage(submitError)) } finally { setSaving(false) } }
+  const updateExisting = async (customerId: string) => { const match = draft.duplicates.find((item) => item.customer.id === customerId); if (!match || !canStartCustomerSave(saving) || !validateContacts()) return; setSaving(true); setSavePhase('SUBMITTING'); setError(''); try { await onUpdate(match.customer.id, input()) } catch (submitError) { setError(customerSaveFailureMessage(submitError)) } finally { setSaving(false) } }
   const selectedProductNames = selectedProductIds.map((id) => products.find((product) => product.id === id)?.name).filter(Boolean)
-  return <div className="modal-backdrop"><form className="modal-card form-modal manual-customer-modal" onSubmit={preview}><button type="button" className="modal-close" onClick={onClose} disabled={saving}>×</button>{step === 'form' ? <><div className="eyebrow">NEW CUSTOMER</div><h2>新增客户</h2><p className="modal-lede">先录入客户基础信息，课程报名详情可在客户详情页继续维护；新增客户不会自动创建预约。</p><label>客户昵称 *<input value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="例如：阿布" autoFocus /></label><div className="form-two-col contact-row"><label>手机号<input value={phone} onChange={(event) => { setPhone(event.target.value); setContactErrors((current) => ({ ...current, phone: undefined, contact: undefined })) }} onBlur={() => validateContacts(false)} inputMode="numeric" />{contactErrors.phone && <span className="form-error">{contactErrors.phone}</span>}</label><label>微信号<input value={wechat} onChange={(event) => { setWechat(event.target.value); setContactErrors((current) => ({ ...current, wechat: undefined, contact: undefined })) }} onBlur={() => validateContacts(false)} />{contactErrors.wechat && <span className="form-error">{contactErrors.wechat}</span>}</label></div><p className="field-hint contact-hint">手机号和微信号至少填写一项，便于后续联系和客户去重。</p>{contactErrors.contact && <p className="form-error">{contactErrors.contact}</p>}<label>介绍人（选填）<input value={introducer} onChange={(event) => setIntroducer(event.target.value)} placeholder="例如：王老师" /></label><label>目前已报名课程<div className="multi-select"><button type="button" className="multi-select-trigger" aria-expanded={productMenuOpen} onClick={() => setProductMenuOpen((open) => !open)}>{selectedProductNames.length ? <span className="selected-tags">{selectedProductNames.map((name) => <span className="selected-tag" key={name}>{name}</span>)}</span> : <span className="multi-select-placeholder">请选择已报名课程</span>}<span className="multi-select-chevron">⌄</span></button>{productMenuOpen && <div className="multi-select-menu"><input value={productQuery} onChange={(event) => setProductQuery(event.target.value)} placeholder="搜索课程名称" aria-label="搜索课程名称" autoFocus />{visibleProducts.length ? <div className="multi-select-options">{visibleProducts.map((product) => <label className="multi-select-option" key={product.id}><input type="checkbox" checked={selectedProductIds.includes(product.id)} onChange={() => toggleProduct(product.id)} /><span>{product.name}</span></label>)}</div> : <span className="inline-empty">没有找到匹配课程。</span>}</div>}</div>{!products.length && <span className="field-hint">暂无启用课程，请先在「ASVA 产品」中启用课程。</span>}</label><label>客户情况<textarea value={situation} onChange={(event) => setSituation(event.target.value)} placeholder="描述客户当前的困扰、目标或背景。" /><small className="field-hint input-method-voice-hint">🎙 语音录入：点击输入框，使用手机键盘上的麦克风说话，即可转换成文字。</small></label>{error && <p className="form-error">{error}</p>}<div className="form-actions"><button type="button" className="secondary-button" onClick={onClose} disabled={saving}>取消</button><button className="primary-button" type="submit" disabled={saving}>{saving ? (savePhase === 'VERIFYING' ? '确认保存结果…' : '保存中…') : '保存'}</button></div></> : <><div className="eyebrow">POSSIBLE DUPLICATE</div><h2>发现可能重复客户</h2><p className="modal-lede">已选课程：{selectedProductNames.join('、') || '无'}。同名只做可能重复提醒；手机号或微信号命中现有客户时必须打开原档案更新。</p>{draft.duplicates.map((match) => <div className="review-block" key={match.customer.id}><strong>{match.customer.name}</strong><span>{match.matchedBy === 'phone' ? '手机号相同' : match.matchedBy === 'wechat' ? '微信号相同' : match.matchedBy === 'nickname_exact' ? '昵称相同' : '昵称相近'} · {match.customer.need || '暂无当前困扰'}</span><div className="review-actions"><button type="button" className="secondary-button small" onClick={() => onOpenCustomer(match.customer.id)}>查看客户</button><button type="button" className="secondary-button small" onClick={updateExisting}>更新已有客户</button></div></div>)}{error && <p className="form-error">{error}</p>}<div className="review-actions"><button type="button" className="secondary-button" onClick={() => setStep('form')}>返回修改</button>{draft.identity?.result === 'POSSIBLE_MATCH' && <button type="button" className="primary-button" disabled={saving} onClick={() => submit(input())}>确认不是同一人并保存</button>}</div></>}</form></div>
+  return <div className="modal-backdrop"><form className="modal-card form-modal manual-customer-modal" onSubmit={preview}><button type="button" className="modal-close" onClick={onClose} disabled={saving}>×</button>{step === 'form' ? <><div className="eyebrow">NEW CUSTOMER</div><h2>新增客户</h2><p className="modal-lede">先录入客户基础信息，课程报名详情可在客户详情页继续维护；新增客户不会自动创建预约。</p><label>客户昵称 *<input value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="例如：阿布" autoFocus /></label><div className="form-two-col contact-row"><label>手机号<input value={phone} onChange={(event) => { setPhone(event.target.value); setContactErrors((current) => ({ ...current, phone: undefined, contact: undefined })) }} onBlur={() => validateContacts(false)} inputMode="numeric" />{contactErrors.phone && <span className="form-error">{contactErrors.phone}</span>}</label><label>微信号<input value={wechat} onChange={(event) => { setWechat(event.target.value); setContactErrors((current) => ({ ...current, wechat: undefined, contact: undefined })) }} onBlur={() => validateContacts(false)} />{contactErrors.wechat && <span className="form-error">{contactErrors.wechat}</span>}</label></div><p className="field-hint contact-hint">手机号和微信号至少填写一项，便于后续联系和客户去重。</p>{contactErrors.contact && <p className="form-error">{contactErrors.contact}</p>}<label>介绍人（选填）<input value={introducer} onChange={(event) => setIntroducer(event.target.value)} placeholder="例如：王老师" /></label><label>目前已报名课程<div className="multi-select"><button type="button" className="multi-select-trigger" aria-expanded={productMenuOpen} onClick={() => setProductMenuOpen((open) => !open)}>{selectedProductNames.length ? <span className="selected-tags">{selectedProductNames.map((name) => <span className="selected-tag" key={name}>{name}</span>)}</span> : <span className="multi-select-placeholder">请选择已报名课程</span>}<span className="multi-select-chevron">⌄</span></button>{productMenuOpen && <div className="multi-select-menu"><input value={productQuery} onChange={(event) => setProductQuery(event.target.value)} placeholder="搜索课程名称" aria-label="搜索课程名称" autoFocus />{visibleProducts.length ? <div className="multi-select-options">{visibleProducts.map((product) => <label className="multi-select-option" key={product.id}><input type="checkbox" checked={selectedProductIds.includes(product.id)} onChange={() => toggleProduct(product.id)} /><span>{product.name}</span></label>)}</div> : <span className="inline-empty">没有找到匹配课程。</span>}</div>}</div>{!products.length && <span className="field-hint">暂无启用课程，请先在「ASVA 产品」中启用课程。</span>}</label><label>客户情况<textarea value={situation} onChange={(event) => setSituation(event.target.value)} placeholder="描述客户当前的困扰、目标或背景。" /><small className="field-hint input-method-voice-hint">🎙 语音录入：点击输入框，使用手机键盘上的麦克风说话，即可转换成文字。</small></label>{error && <p className="form-error">{error}</p>}<div className="form-actions"><button type="button" className="secondary-button" onClick={onClose} disabled={saving}>取消</button><button className="primary-button" type="submit" disabled={saving}>{saving ? (savePhase === 'VERIFYING' ? '确认保存结果…' : '保存中…') : '保存'}</button></div></> : <><div className="eyebrow">POSSIBLE DUPLICATE</div><h2>发现可能重复客户</h2><p className="modal-lede">已选课程：{selectedProductNames.join('、') || '无'}。同名只做可能重复提醒；手机号或微信号命中现有客户时必须打开原档案更新。</p>{draft.duplicates.map((match) => <div className="review-block" key={match.customer.id}><strong>{match.customer.name}</strong><span>{match.matchedBy === 'phone' ? '手机号相同' : match.matchedBy === 'wechat' ? '微信号相同' : match.matchedBy === 'nickname_exact' ? '昵称相同' : '昵称相近'} · {match.customer.need || '暂无当前困扰'}</span><div className="review-actions"><button type="button" className="secondary-button small" onClick={() => onOpenCustomer(match.customer.id)}>查看客户</button>{canUpdateCustomerFromIdentityReview(draft.identity) && <button type="button" className="secondary-button small" onClick={() => void updateExisting(match.customer.id)}>更新已有客户</button>}</div></div>)}{error && <p className="form-error">{error}</p>}<div className="review-actions"><button type="button" className="secondary-button" onClick={() => setStep('form')}>返回修改</button>{draft.identity?.result === 'POSSIBLE_MATCH' && <button type="button" className="primary-button" disabled={saving} onClick={() => submit(input())}>确认不是同一人并保存</button>}</div></>}</form></div>
 }
 
 function AssignDialog({ appointment, database, staffId, api, onClose, onAssign }: { appointment: Appointment; database: Database; staffId: string; api: WorkbenchApi; onClose: () => void; onAssign: (appointment: Appointment, mentorId: string) => Promise<void> }) {

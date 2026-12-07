@@ -187,6 +187,112 @@ describe('customer save P0 recovery path', () => {
     }
   })
 
+  it('returns a confirmable possible-match result for same-name customers with different contacts', async () => {
+    const existingFields = fields('customers', {
+      customer_id: 'CUS-SAME-NAME',
+      nickname: '盼盼',
+      phone: '13700000001',
+      wechat: 'panpan_existing',
+      current_mentor_id: 'MENTOR-1',
+      created_by_staff_id: 'MENTOR-1',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    table(state.tableIds.customers).set('rec-same-name', { record_id: 'rec-same-name', fields: existingFields })
+    const repository = new FeishuRepository()
+    const payload = input('p0-same-name-different-contact', {
+      nickname: '盼盼',
+      phone: '13800000002',
+      wechat: 'panpan_new',
+    })
+
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
+      code: 'CUSTOMER_POSSIBLE_MATCH',
+      status: 409,
+      identity: { result: 'POSSIBLE_MATCH' },
+      matches: [expect.objectContaining({
+        matchedBy: 'nickname_exact',
+        customer: expect.objectContaining({ id: 'CUS-SAME-NAME', name: '盼盼' }),
+      })],
+    })
+    expect(customerRows()).toHaveLength(1)
+
+    const confirmed = await repository.createCustomer('MENTOR-1', { ...payload, confirmedNotSame: true }, '', { compactResponse: true })
+    expect(confirmed.customerCreated).toBe(true)
+    expect(confirmed.createdCustomerId).not.toBe('CUS-SAME-NAME')
+    expect(customerRows()).toHaveLength(2)
+  })
+
+  it('does not confuse a visible same-name customer with a hidden exact-contact duplicate', async () => {
+    const visibleFields = fields('customers', {
+      customer_id: 'CUS-VISIBLE-SAME-NAME',
+      nickname: '盼盼',
+      phone: '13600000001',
+      wechat: 'panpan_visible',
+      current_mentor_id: 'MENTOR-1',
+      created_by_staff_id: 'MENTOR-1',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    const hiddenFields = fields('customers', {
+      customer_id: 'CUS-HIDDEN-CONTACT',
+      nickname: '其他名字',
+      phone: '13700000001',
+      wechat: 'panpan_hidden',
+      current_mentor_id: 'MENTOR-2',
+      created_by_staff_id: 'MENTOR-2',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    table(state.tableIds.customers).set('rec-visible-same-name', { record_id: 'rec-visible-same-name', fields: visibleFields })
+    table(state.tableIds.customers).set('rec-hidden-contact', { record_id: 'rec-hidden-contact', fields: hiddenFields })
+    const repository = new FeishuRepository()
+    const payload = input('p0-hidden-contact-visible-name', {
+      nickname: '盼盼',
+      phone: '13700000001',
+      wechat: 'panpan_new',
+    })
+
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
+      code: 'CUSTOMER_DUPLICATE',
+      identity: { result: 'EXACT_MATCH' },
+      matches: [],
+    })
+    expect(customerRows()).toHaveLength(2)
+  })
+
+  it('does not expose another mentor customer when resolving same-name or contact duplicates', async () => {
+    const existingFields = fields('customers', {
+      customer_id: 'CUS-OTHER-MENTOR',
+      nickname: '盼盼',
+      phone: '13700000001',
+      wechat: 'panpan_other',
+      current_mentor_id: 'MENTOR-2',
+      created_by_staff_id: 'MENTOR-2',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    table(state.tableIds.customers).set('rec-other-mentor', { record_id: 'rec-other-mentor', fields: existingFields })
+    const repository = new FeishuRepository()
+    const differentContact = input('p0-other-mentor-same-name', {
+      nickname: '盼盼',
+      phone: '13800000003',
+      wechat: 'panpan_new',
+    })
+
+    const created = await repository.createCustomer('MENTOR-1', differentContact, '', { compactResponse: true })
+    expect(created.customerCreated).toBe(true)
+    expect(customerRows()).toHaveLength(2)
+
+    const duplicateContact = input('p0-other-mentor-duplicate-phone', {
+      nickname: '另一位客户',
+      phone: '13700000001',
+      wechat: 'panpan_unique',
+    })
+    await expect(repository.createCustomer('MENTOR-1', duplicateContact, '', { compactResponse: true })).rejects.toMatchObject({
+      code: 'CUSTOMER_DUPLICATE',
+      identity: { result: 'EXACT_MATCH' },
+      matches: [],
+    })
+    expect(customerRows()).toHaveLength(2)
+  })
+
   it('fails fast when Feishu fails before the Customers write and keeps the retry idempotent', async () => {
     const repository = new FeishuRepository()
     const payload = input('p0-pre-write-failure')

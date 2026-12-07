@@ -80,3 +80,26 @@ export function automaticProfileStatusMessage(
       return hasPendingMarker ? '资料已保存，等待后台开始整理；页面会自动检查进度。' : ''
   }
 }
+
+export function customerProfileCoverageLabel(state: {
+  isLoading: boolean
+  readError: boolean
+  profileLoaded: boolean
+  hasDisplayContent: boolean
+  hasStructuredContent: boolean
+  hasRawNotes: boolean
+  hasConfirmed: boolean
+  hasEntered: boolean
+  hasProvisional: boolean
+}): string {
+  if (state.isLoading) return '正在读取档案'
+  if (state.readError && !state.profileLoaded) return '档案读取失败'
+  if (!state.profileLoaded) return '展开后读取'
+  if (state.hasRawNotes && !state.hasStructuredContent) return '仅保存原始资料'
+  if (!state.hasDisplayContent) return '暂无可展示资料'
+  if (state.hasProvisional && (state.hasConfirmed || state.hasEntered)) return '已确认资料与待核实资料'
+  if (state.hasProvisional) return '待核实资料'
+  if (state.hasConfirmed) return '已确认资料'
+  if (state.hasEntered) return '已录入资料'
+  return '已录入资料'
+}
