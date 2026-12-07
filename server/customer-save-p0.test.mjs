@@ -222,6 +222,42 @@ describe('customer save P0 recovery path', () => {
     expect(customerRows()).toHaveLength(2)
   })
 
+  it('does not confuse a visible same-name customer with a hidden exact-contact duplicate', async () => {
+    const visibleFields = fields('customers', {
+      customer_id: 'CUS-VISIBLE-SAME-NAME',
+      nickname: '盼盼',
+      phone: '13600000001',
+      wechat: 'panpan_visible',
+      current_mentor_id: 'MENTOR-1',
+      created_by_staff_id: 'MENTOR-1',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    const hiddenFields = fields('customers', {
+      customer_id: 'CUS-HIDDEN-CONTACT',
+      nickname: '其他名字',
+      phone: '13700000001',
+      wechat: 'panpan_hidden',
+      current_mentor_id: 'MENTOR-2',
+      created_by_staff_id: 'MENTOR-2',
+      created_at: '2026-12-01T00:00:00.000Z',
+    })
+    table(state.tableIds.customers).set('rec-visible-same-name', { record_id: 'rec-visible-same-name', fields: visibleFields })
+    table(state.tableIds.customers).set('rec-hidden-contact', { record_id: 'rec-hidden-contact', fields: hiddenFields })
+    const repository = new FeishuRepository()
+    const payload = input('p0-hidden-contact-visible-name', {
+      nickname: '盼盼',
+      phone: '13700000001',
+      wechat: 'panpan_new',
+    })
+
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
+      code: 'CUSTOMER_DUPLICATE',
+      identity: { result: 'EXACT_MATCH' },
+      matches: [],
+    })
+    expect(customerRows()).toHaveLength(2)
+  })
+
   it('does not expose another mentor customer when resolving same-name or contact duplicates', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-OTHER-MENTOR',

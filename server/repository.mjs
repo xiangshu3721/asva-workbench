@@ -730,9 +730,9 @@ function validateManualCustomer(input) {
   return { nickname, phone: contacts.phone, wechat: contacts.wechat, introducer: text(input?.introducer).trim(), situation: text(input?.situation).trim() }
 }
 
-function duplicateMatches(database, input) {
+function duplicateMatches(database, input, { contactOnly = false } = {}) {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const identity = resolveCustomerIdentity(database.customers, { nickname, phone, wechat })
+  const identity = resolveCustomerIdentity(database.customers, { nickname: contactOnly ? '' : nickname, phone, wechat })
   return identity.matches.map((item) => ({ customer: item, matchedBy: identity.match_reasons.includes('PHONE_EXACT') ? 'phone' : identity.match_reasons.includes('WECHAT_EXACT') ? 'wechat' : identity.match_reasons.includes('NICKNAME_EXACT') ? 'nickname_exact' : 'nickname_fuzzy' }))
 }
 
@@ -2838,7 +2838,7 @@ export class FeishuRepository {
         // mentor cannot learn another mentor's customer identity or profile.
         const identity = resolveCustomerIdentity(database.customers, normalized)
         const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
-        const duplicates = duplicateMatches(visibleDatabase, input)
+        const duplicates = duplicateMatches(visibleDatabase, input, { contactOnly: identity.result === 'EXACT_MATCH' || identity.result === 'CONFLICT' })
         const identitySummary = (resolved) => ({ result: resolved.result, match_reasons: resolved.match_reasons, confidence: resolved.confidence })
         if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary(identity) })
         if (identity.result === 'EXACT_MATCH') {
