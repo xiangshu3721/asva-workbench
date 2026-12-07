@@ -36,6 +36,7 @@ import { sortProductsForSelection } from './product-order'
 import { buildMentorCopyText, insertMentorSnapshot, publicMentorSummary, reconcileMentorSnapshot, type TemporaryMentorCredential } from './mentor-account-ux'
 import { isSourceSavePending, shouldStartSourceAi, transitionSourceSaveState, type SourceSaveState } from './save-reliability'
 import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, isAutomaticProfileInProgress } from './customer-profile-status'
+import { isCustomerIdentityConfirmationError } from './customer-identity-errors'
 import { buildConsultationPanelView, type ConsultationIssueCard, type ConsultationPanelState } from './consultation-panel-view'
 import { consultationCacheDecision, currentConsultationTopics } from './consultation-cache-policy'
 import { AssessmentCardErrorBoundary, AssessmentCardVisualization, AssessmentMetricsPreview, assessmentDisplayText } from './AssessmentCardVisualization'
@@ -90,6 +91,8 @@ function customerSaveFailureMessage(error: unknown) {
   if (code === 'CUSTOMER_SAVE_UNKNOWN') return '保存结果暂时无法确认，原内容仍保留。请稍后查询或重试。'
   if (code === 'CUSTOMER_SAVE_CONFIRMED_FAILED') return '客户保存已确认失败，填写内容仍保留，请修正后重试。'
   if (code === 'CUSTOMER_SAVE_COMMITTED_RESULT_UNAVAILABLE') return '客户保存已确认，但客户已有后续更新，请刷新后查看。'
+  if (code === 'IDENTITY_CONFLICT') return '手机号和微信号分别匹配到了不同客户，请核对两项联系方式后再保存。'
+  if (code === 'CUSTOMER_DUPLICATE') return '手机号或微信号已被其他客户使用，请联系管理员核对；系统不会重复创建。'
   if (code === 'REQUEST_TIMEOUT' || code === 'NETWORK_UNREACHABLE' || code === 'CORS_PREFLIGHT_FAILED' || code === 'CORS_ERROR') return '保存结果暂未确认，原内容仍保留。请稍后重试，系统会继续使用同一操作编号核对，避免重复创建客户。'
   return sourceFailureMessage(error, 'save')
 }
@@ -977,9 +980,21 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, re
   const showInitialLoading = loading && !profile
   const fieldItems = displaySections.flatMap((section) => section.items)
   const hasConfirmed = fieldItems.some((item) => ['已确认', '人工已确认', 'AI提取 · 人工确认'].includes(item.statusLabel || ''))
-  const hasEntered = fieldItems.some((item) => item.statusLabel === '已录入') || Boolean(rawNotes)
+  const hasEntered = fieldItems.some((item) => item.statusLabel === '已录入')
   const hasProvisional = provisionalItems.length > 0
-  const coverageLabel = showInitialLoading ? '正在读取档案' : error && !profile ? '档案读取失败' : !profile ? '展开后读取' : !hasDisplayContent ? '暂无可展示资料' : hasProvisional && (hasConfirmed || hasEntered) ? '已确认资料与待核实资料' : hasProvisional ? '待核实资料' : hasConfirmed ? '已确认资料' : hasEntered ? '已录入资料' : '已录入资料'
+  const hasStructuredContent = visibleSectionItemCount > 0 || lifeEvents.length > 0 || hasBaseProfileFields
+  const hasRawOnly = Boolean(rawNotes) && !hasStructuredContent
+  const coverageLabel = customerProfileCoverageLabel({
+    isLoading: showInitialLoading,
+    readError: Boolean(error && !profile),
+    profileLoaded: Boolean(profile),
+    hasDisplayContent,
+    hasStructuredContent,
+    hasRawNotes: Boolean(rawNotes),
+    hasConfirmed,
+    hasEntered,
+    hasProvisional,
+  })
   const hasPendingAutoProfileMarker = ['CUSTOMER_SAVE', 'CUSTOMER_UPDATE'].includes(customer.automaticProfilePending?.reason || '')
   const shouldResumeFailedAutoProfile = customer.automaticProfileAutoResume === true
   const pendingVerificationCount = countProfileVerificationItems(materialization)
@@ -1040,7 +1055,7 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, re
             </article>)}</div> : null}
             {rawNotes && <details className="profile-original-notes"><summary>查看原始资料</summary><p>{sanitizeUserVisibleText(rawNotes)}</p></details>}
           </>
-  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
+  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{hasRawOnly && !autoStatusMessage && <p className="profile-refresh-note">原始资料已保存，但尚未形成结构化客户档案。</p>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
 }
 function customerPaymentLabel(customer: Customer, enrollments: Database['enrollments']) {
   if (!enrollments.length) return customer.paid ? '已付费' : '暂未付费'
@@ -2327,7 +2342,7 @@ function ManualCustomerDialog({ database, onClose, onPreview, onCreate, onUpdate
   }
   // R048.11: 移除 preview 调用，直接提交创建请求
   // 服务端负责重复检测，返回结构化错误
-  const preview = async (event: FormEvent) => { event.preventDefault(); if (!canStartCustomerSave(saving) || !validateContacts()) return; setError(''); setSaving(true); const payload = input(); try { await onCreate(payload) } catch (submitError) { const error = submitError as { serverCode?: string; matches?: any[]; identity?: any }; if (error?.serverCode === 'CUSTOMER_DUPLICATE' && error.matches?.length) { setDraft({ duplicates: error.matches, identity: error.identity, updates: [] }); setStep('duplicate') } else { setError(customerSaveFailureMessage(submitError)) } } finally { setSaving(false) } }
+  const preview = async (event: FormEvent) => { event.preventDefault(); if (!canStartCustomerSave(saving) || !validateContacts()) return; setError(''); setSaving(true); const payload = input(); try { await onCreate(payload) } catch (submitError) { const error = submitError as { serverCode?: string; matches?: any[]; identity?: any }; if (isCustomerIdentityConfirmationError(error)) { setDraft({ duplicates: error.matches || [], identity: error.identity, updates: [] }); setStep('duplicate') } else { setError(customerSaveFailureMessage(submitError)) } } finally { setSaving(false) } }
   const submit = async (payload = input()) => { if (!canStartCustomerSave(saving) || !validateContacts()) return; setSaving(true); setSavePhase('SUBMITTING'); setError(''); try { await onCreate(payload) } catch (submitError) { setError(customerSaveFailureMessage(submitError)) } finally { setSaving(false) } }
   const updateExisting = async () => { const match = draft.duplicates[0]; if (!match || !canStartCustomerSave(saving) || !validateContacts()) return; setSaving(true); setSavePhase('SUBMITTING'); setError(''); try { await onUpdate(match.customer.id, input()) } catch (submitError) { setError(customerSaveFailureMessage(submitError)) } finally { setSaving(false) } }
   const selectedProductNames = selectedProductIds.map((id) => products.find((product) => product.id === id)?.name).filter(Boolean)
