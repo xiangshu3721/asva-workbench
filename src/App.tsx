@@ -80,6 +80,13 @@ function sourceFailureMessage(error: unknown, phase: 'save' | 'ai' = 'ai') {
   const code = (error as { serverCode?: string; code?: string })?.serverCode || (error as { code?: string })?.code
   return phase === 'save' || (typeof code === 'string' && code.startsWith('FEISHU_')) ? persistenceFailureMessage({ code }) : aiFailureMessage({ code })
 }
+async function sha256ContentHash(value: string): Promise<string> {
+  const normalized = String(value || '').replace(/\r\n/g, '\n').trim()
+  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器不支持安全摘要，无法可靠检查资料是否重复。')
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 function onDemandAiStatusMessage(error: unknown) {
   const code = (error as { serverCode?: string; code?: string })?.serverCode || (error as { code?: string })?.code
   if (code === 'ON_DEMAND_AI_DISABLED' || code === 'ON_DEMAND_AI_AUTO_TRIGGER_DISABLED') return '资料已保存，AI 整理暂未开启'
@@ -946,9 +953,23 @@ function dedupeEvidenceDisplay(items: EvidenceDisplayInput[]): EvidenceDisplayIt
   return result
 }
 
-function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, refreshKey = 0 }: { customer: Customer; profile?: CustomerProfileResponse; loading: boolean; error: string; onLoad: (force?: boolean) => Promise<void>; refreshKey?: number }) {
+function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, onArchiveOriginalNotes, manualArchiveAvailable = false, refreshKey = 0 }: { customer: Customer; profile?: CustomerProfileResponse; loading: boolean; error: string; onLoad: (force?: boolean) => Promise<void>; onArchiveOriginalNotes?: () => Promise<void>; manualArchiveAvailable?: boolean; refreshKey?: number }) {
   const [open, setOpen] = useState(false)
   const [autoRefreshExhausted, setAutoRefreshExhausted] = useState(false)
+  const [manualArchiveLoading, setManualArchiveLoading] = useState(false)
+  const [manualArchiveError, setManualArchiveError] = useState('')
+  const runManualArchive = async () => {
+    if (!onArchiveOriginalNotes || manualArchiveLoading) return
+    setManualArchiveLoading(true)
+    setManualArchiveError('')
+    try {
+      await onArchiveOriginalNotes()
+    } catch (archiveError) {
+      setManualArchiveError(archiveError instanceof Error ? archiveError.message : 'AI整理失败，请稍后重试。')
+    } finally {
+      setManualArchiveLoading(false)
+    }
+  }
   const lastLoadedRefreshKeyRef = useRef<number | null>(null)
   const autoRefreshAttemptsRef = useRef(0)
   const autoRefreshScopeRef = useRef('')
@@ -1055,7 +1076,13 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, re
             </article>)}</div> : null}
             {rawNotes && <details className="profile-original-notes"><summary>查看原始资料</summary><p>{sanitizeUserVisibleText(rawNotes)}</p></details>}
           </>
-  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{hasRawOnly && !autoStatusMessage && <p className="profile-refresh-note">原始资料已保存，但尚未形成结构化客户档案。</p>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
+  return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{hasRawOnly && <>
+        {!autoStatusMessage && <p className="profile-refresh-note">原始资料已保存，但尚未形成结构化客户档案。</p>}
+        {manualArchiveAvailable && onArchiveOriginalNotes
+          ? <button className="secondary-button small" type="button" disabled={manualArchiveLoading} onClick={() => void runManualArchive()}>{manualArchiveLoading ? 'AI整理中…' : 'AI整理原始资料'}</button>
+          : <p className="profile-refresh-note">AI手动整理暂未开启。</p>}
+        {manualArchiveError && <p className="form-error">{manualArchiveError}</p>}
+      </>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
 }
 function customerPaymentLabel(customer: Customer, enrollments: Database['enrollments']) {
   if (!enrollments.length) return customer.paid ? '已付费' : '暂未付费'
@@ -1261,6 +1288,37 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       setProfileByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false } } : current)
     }
   }
+  const archiveOriginalCustomerNotes = async () => {
+    const rawText = String(customer.notes || '').replace(/\r\n/g, '\n').trim()
+    if (!rawText) throw new Error('该客户没有可整理的原始资料。')
+    if (!props.onDemandAiManualAvailable) throw new Error('AI手动整理暂未开启。')
+    const hash = await sha256ContentHash(rawText)
+    let workspace = await props.onSourceWorkspace(customer.id)
+    let source = workspace.sources.find((item) => item.customerId === customer.id && item.contentHash === hash)
+    if (!source) {
+      const operationId = `customer-initial-profile-${customer.id}-${hash.slice(0, 24)}`
+      try {
+        source = await props.onCreateSource({
+          customerId: customer.id,
+          sourceType: 'TEXT_INPUT',
+          rawText,
+          operationId,
+          dialogueConfirmation: '',
+          archiveIntent: 'CUSTOMER_UPDATE',
+          sourcePerspective: 'STAFF_REPORTED',
+        })
+      } catch (createError) {
+        workspace = await props.onSourceWorkspace(customer.id)
+        source = workspace.sources.find((item) => item.customerId === customer.id && item.contentHash === hash)
+        if (!source) throw createError
+      }
+    }
+    if (!['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING'].includes(source.processingStatus)) {
+      const result = await props.onProcessSource(source.id, 'MANUAL')
+      if (result.source.processingStatus === 'FAILED') throw new Error(result.source.processingError || 'AI整理未能完成，请稍后重试。')
+    }
+    await loadCustomerProfile(true)
+  }
   const workspaceCacheKey = sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customer.id)
   const cachedWorkspace = props.resourceCache.get<SourceWorkspace>(workspaceCacheKey)
   const cachedWorkspaceEntry = props.resourceCache.getEntry<SourceWorkspace>(workspaceCacheKey)
@@ -1373,7 +1431,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       <section className="customer-service-block"><div className={`customer-service-facts ${sessions[0] ? '' : 'customer-service-facts-without-session'}`}>{sessions[0] && <div><span>最近服务</span><strong>{friendlyDetailDate(sessions[0].date).split(' ')[0] || '暂无'}</strong></div>}<div className="customer-service-suggestion"><span>当前建议</span><strong>{serviceSuggestion}</strong></div><div><span>最近更新</span><strong>{recentUpdate || '—'}</strong></div></div></section>
     </header>
     <CustomerUnderstandingOverview localSummary={oneLine} refs={understandingResponse?.evidence_refs || []} loading={understandingLoading} processing={understandingProcessing} error={understandingReadFailed} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} />
-    <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} refreshKey={customer.profileVersion ?? 0} />
+    <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} onArchiveOriginalNotes={archiveOriginalCustomerNotes} manualArchiveAvailable={props.onDemandAiManualAvailable} refreshKey={customer.profileVersion ?? 0} />
     <AssessmentPanel key={`assessment-${customer.id}`} customer={customer} api={workbenchApi} actorId={props.staffId} isAdmin={props.canSeeAll} />
     <CustomerUnderstandingPanel key={`understanding-${customer.id}`} response={understandingResponse} fallback={customer.understanding} fallbackTopics={fallbackConsultationTopics} status={panelUnderstandingStatus} error={panelUnderstandingError} loading={understandingLoading} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} customerId={customer.id} onGetSafety={props.onGetSafetyAssessment} onRefreshSafety={props.onRefreshSafetyAssessment} onSafetyResponse={onSafetyResponse} view={understandingView} onViewChange={changeUnderstandingView} salesResponse={salesResponse} salesFallback={customer.salesUnderstanding} salesStatus={panelSalesStatus} salesError={salesError} salesLoading={salesLoading} salesRefreshing={salesRefreshing} onSalesRefresh={() => refreshSalesUnderstanding(true)} courses={courses} canEditEnrollments={props.canSeeAll} onEditEnrollments={() => setEditingEnrollments(true)} />
     <details ref={moreDetailsRef} className="customer-more-details"><summary><span><strong>更多详细资料</strong><small>服务记录、变更历史和原始依据</small></span><b>按需展开</b></summary><div className="customer-more-details-body"><CustomerHistory appointments={appointments} sessions={sessions} database={database} /><ProfileChangeHistory changes={database.profileChanges.filter((item) => item.customerId === customer.id)} /><details ref={evidenceDisclosureRef} className="record-disclosure evidence-disclosure" onToggle={(event) => setEvidenceOpen(event.currentTarget.open)}><summary><span><strong>原始资料与查看依据</strong><small>用自然语言查看资料与依据</small></span><b>查看资料</b></summary><div className="record-disclosure-body">{evidenceOpen ? <EvidenceWorkspace key={customer.id} customer={customer} historyInitiallyRequested={composerRequest?.customerId !== customer.id} editorRequestId={composerRequest?.customerId === customer.id ? composerRequest.sequence : 0} isAdmin={props.canSeeAll} cachedWorkspace={cachedWorkspace} cachedWorkspaceFresh={cachedWorkspaceFresh} onLoad={loadWorkspace} onWorkspaceChange={setWorkspaceCache} onSourceStatus={props.onSourceStatus} onCreate={props.onCreateSource} onProcess={props.onProcessSource} onDemandAiManualAvailable={props.onDemandAiManualAvailable} onDemandAiAutoAvailable={props.onDemandAiAutoAvailable} onRefreshProfile={() => loadCustomerProfile(true)} onResolveConflict={props.onResolveConflict} onOverrideServiceNecessity={props.onOverrideServiceNecessity} /> : <p className="detail-empty-line">展开后加载该客户的资料与查看依据。</p>}</div></details></div></details>
