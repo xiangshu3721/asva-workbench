@@ -1282,15 +1282,17 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       setProfileByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false } } : current)
     }
   }
-  const archiveOriginalCustomerNotes = () => archiveCustomerInitialNotes({
-    customerId: customer.id,
-    rawText: customer.notes || '',
-    manualAvailable: props.onDemandAiManualAvailable,
-    onSourceWorkspace: props.onSourceWorkspace,
-    onCreateSource: props.onCreateSource,
-    onProcessSource: props.onProcessSource,
-    onRefreshProfile: () => loadCustomerProfile(true),
-  })
+  const archiveOriginalCustomerNotes = async () => {
+    await archiveCustomerInitialNotes({
+      customerId: customer.id,
+      rawText: customer.notes || '',
+      manualAvailable: props.onDemandAiManualAvailable,
+      onSourceWorkspace: props.onSourceWorkspace,
+      onCreateSource: props.onCreateSource,
+      onProcessSource: props.onProcessSource,
+      onRefreshProfile: () => loadCustomerProfile(true),
+    })
+  }
   const workspaceCacheKey = sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customer.id)
   const cachedWorkspace = props.resourceCache.get<SourceWorkspace>(workspaceCacheKey)
   const cachedWorkspaceEntry = props.resourceCache.getEntry<SourceWorkspace>(workspaceCacheKey)
