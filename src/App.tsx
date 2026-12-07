@@ -37,6 +37,7 @@ import { buildMentorCopyText, insertMentorSnapshot, publicMentorSummary, reconci
 import { isSourceSavePending, shouldStartSourceAi, transitionSourceSaveState, type SourceSaveState } from './save-reliability'
 import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, customerProfileCoverageLabel, isAutomaticProfileInProgress } from './customer-profile-status'
 import { canUpdateCustomerFromIdentityReview, isCustomerIdentityConfirmationError } from './customer-identity-errors'
+import { archiveCustomerInitialNotes } from './customer-initial-archive'
 import { buildConsultationPanelView, type ConsultationIssueCard, type ConsultationPanelState } from './consultation-panel-view'
 import { consultationCacheDecision, currentConsultationTopics } from './consultation-cache-policy'
 import { AssessmentCardErrorBoundary, AssessmentCardVisualization, AssessmentMetricsPreview, assessmentDisplayText } from './AssessmentCardVisualization'
@@ -80,13 +81,6 @@ function sourceFailureMessage(error: unknown, phase: 'save' | 'ai' = 'ai') {
   const code = (error as { serverCode?: string; code?: string })?.serverCode || (error as { code?: string })?.code
   return phase === 'save' || (typeof code === 'string' && code.startsWith('FEISHU_')) ? persistenceFailureMessage({ code }) : aiFailureMessage({ code })
 }
-async function sha256ContentHash(value: string): Promise<string> {
-  const normalized = String(value || '').replace(/\r\n/g, '\n').trim()
-  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器不支持安全摘要，无法可靠检查资料是否重复。')
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized))
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
 function onDemandAiStatusMessage(error: unknown) {
   const code = (error as { serverCode?: string; code?: string })?.serverCode || (error as { code?: string })?.code
   if (code === 'ON_DEMAND_AI_DISABLED' || code === 'ON_DEMAND_AI_AUTO_TRIGGER_DISABLED') return '资料已保存，AI 整理暂未开启'
@@ -1288,37 +1282,15 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       setProfileByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false } } : current)
     }
   }
-  const archiveOriginalCustomerNotes = async () => {
-    const rawText = String(customer.notes || '').replace(/\r\n/g, '\n').trim()
-    if (!rawText) throw new Error('该客户没有可整理的原始资料。')
-    if (!props.onDemandAiManualAvailable) throw new Error('AI手动整理暂未开启。')
-    const hash = await sha256ContentHash(rawText)
-    let workspace = await props.onSourceWorkspace(customer.id)
-    let source = workspace.sources.find((item) => item.customerId === customer.id && item.contentHash === hash)
-    if (!source) {
-      const operationId = `customer-initial-profile-${customer.id}-${hash.slice(0, 24)}`
-      try {
-        source = await props.onCreateSource({
-          customerId: customer.id,
-          sourceType: 'TEXT_INPUT',
-          rawText,
-          operationId,
-          dialogueConfirmation: '',
-          archiveIntent: 'CUSTOMER_UPDATE',
-          sourcePerspective: 'STAFF_REPORTED',
-        })
-      } catch (createError) {
-        workspace = await props.onSourceWorkspace(customer.id)
-        source = workspace.sources.find((item) => item.customerId === customer.id && item.contentHash === hash)
-        if (!source) throw createError
-      }
-    }
-    if (!['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING'].includes(source.processingStatus)) {
-      const result = await props.onProcessSource(source.id, 'MANUAL')
-      if (result.source.processingStatus === 'FAILED') throw new Error(result.source.processingError || 'AI整理未能完成，请稍后重试。')
-    }
-    await loadCustomerProfile(true)
-  }
+  const archiveOriginalCustomerNotes = () => archiveCustomerInitialNotes({
+    customerId: customer.id,
+    rawText: customer.notes || '',
+    manualAvailable: props.onDemandAiManualAvailable,
+    onSourceWorkspace: props.onSourceWorkspace,
+    onCreateSource: props.onCreateSource,
+    onProcessSource: props.onProcessSource,
+    onRefreshProfile: () => loadCustomerProfile(true),
+  })
   const workspaceCacheKey = sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customer.id)
   const cachedWorkspace = props.resourceCache.get<SourceWorkspace>(workspaceCacheKey)
   const cachedWorkspaceEntry = props.resourceCache.getEntry<SourceWorkspace>(workspaceCacheKey)

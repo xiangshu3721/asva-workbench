@@ -12,6 +12,8 @@ on:
       - 'src/customer-identity-errors.test.ts'
       - 'src/customer-profile-status.ts'
       - 'src/customer-profile-status.test.ts'
+      - 'src/customer-initial-archive.ts'
+      - 'src/customer-initial-archive.test.ts'
       - '.github/workflows/customer-identity-archive-tests.yml'
 
 permissions:
