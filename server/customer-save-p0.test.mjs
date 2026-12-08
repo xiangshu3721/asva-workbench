@@ -167,15 +167,21 @@ const input = (operationId, overrides = {}) => ({
 
 function createSyntheticIdentityGuard({ failCommit = false } = {}) {
   const rows = new Map()
+  const operations = new Map()
+  let commitFailures = failCommit ? 1 : 0
   const keyFor = (type, value) => `${type}:${String(value || '').trim().toLowerCase()}`
   const keysFor = ({ phone = '', wechat = '' } = {}) => [['phone', phone], ['wechat', wechat]].filter(([, value]) => value).map(([type, value]) => ({ type, hash: keyFor(type, value) }))
   const sameKeys = (left, right) => left.length === right.length && left.every((key) => right.some((other) => other.type === key.type && other.hash === key.hash))
   return {
     rows,
+    operations,
     configured: () => true,
     identityKeys: keysFor,
     async claim({ operationId, customerId, actorId, phone, wechat }) {
       const keys = keysFor({ phone, wechat })
+      const operation = operations.get(operationId)
+      if (operation && (operation.customerId !== customerId || operation.actorId !== actorId || !sameKeys(operation.keys, keysFor({ phone, wechat })))) return { status: 'OPERATION_CONFLICT' }
+      if (operation?.status === 'COMMITTED') return { status: 'IDEMPOTENT', reservationStatus: 'COMMITTED', operationId, customerId, keys }
       const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
       if (operationRows.length) {
         const operationKeys = [...new Map([...operationRows, ...[...rows.values()].filter((row) => row.customerId === customerId && row.status === 'COMMITTED')].map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
@@ -185,27 +191,35 @@ function createSyntheticIdentityGuard({ failCommit = false } = {}) {
       const conflicts = keys.map((key) => [...rows.values()].find((row) => row.type === key.type && row.hash === key.hash && (row.customerId !== customerId || row.status === 'RESERVED'))).filter(Boolean)
       if (conflicts.length) return { status: new Set(conflicts.map((row) => row.customerId)).size > 1 ? 'CONFLICT' : 'DUPLICATE', matches: conflicts.map((row) => ({ type: row.type, customerId: row.customerId })) }
       for (const key of keys) if (![...rows.values()].some((row) => row.type === key.type && row.hash === key.hash)) rows.set(`${key.type}:${key.hash}`, { ...key, operationId, customerId, actorId, status: 'RESERVED' })
+      operations.set(operationId, { operationId, customerId, actorId, keys, status: 'RESERVED' })
       return { status: 'CLAIMED', operationId, customerId, keys }
     },
     async status({ operationId, customerId, actorId }) {
       const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
       if (operationRows.some((row) => row.customerId !== customerId || row.actorId !== actorId)) return { status: 'OPERATION_CONFLICT' }
       if (!operationRows.length) return { status: 'NOT_FOUND' }
-      const keys = [...new Map([...operationRows, ...[...rows.values()].filter((row) => row.customerId === customerId && row.status === 'COMMITTED')].map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
-      return { status: 'FOUND', reservationStatus: operationRows.every((row) => row.status === 'COMMITTED') ? 'COMMITTED' : 'RESERVED', keys }
+      const operation = operations.get(operationId)
+      const committedCustomerKeys = [...new Map([...rows.values()].filter((row) => row.customerId === customerId && row.status === 'COMMITTED').map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
+      const operationKeys = operation?.keys || [...new Map(operationRows.map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
+      return { status: 'FOUND', operationStatus: operation?.status || (operationRows.every((row) => row.status === 'COMMITTED') ? 'COMMITTED' : 'RESERVED'), reservationStatus: operation?.status || (operationRows.every((row) => row.status === 'COMMITTED') ? 'COMMITTED' : 'RESERVED'), operationKeys, committedCustomerKeys, keys: operationKeys }
     },
     async commit({ operationId, customerId, actorId, retainKeys = [], releaseCustomerContacts = false }) {
-      if (failCommit) { failCommit = false; throw Object.assign(new Error('synthetic commit unavailable'), { code: 'CUSTOMER_IDENTITY_STORE_UNAVAILABLE' }) }
+      if (commitFailures > 0) { commitFailures -= 1; throw Object.assign(new Error('synthetic commit unavailable'), { code: 'CUSTOMER_IDENTITY_STORE_UNAVAILABLE' }) }
+      const operation = operations.get(operationId)
+      if (operation && (operation.customerId !== customerId || operation.actorId !== actorId)) return { status: 'OPERATION_CONFLICT' }
       const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
       if (operationRows.some((row) => row.customerId !== customerId || row.actorId !== actorId)) return { status: 'OPERATION_CONFLICT' }
       for (const row of operationRows) row.status = 'COMMITTED'
       if (releaseCustomerContacts) for (const [id, row] of rows) if (row.customerId === customerId && row.status === 'COMMITTED' && !retainKeys.some((key) => key.type === row.type && key.hash === row.hash)) rows.delete(id)
+      if (operation) operation.status = 'COMMITTED'
       return { status: 'COMMITTED' }
     },
     async release({ operationId, customerId, actorId, keys = [] }) {
       for (const [id, row] of rows) if (row.operationId === operationId && row.customerId === customerId && row.actorId === actorId && row.status === 'RESERVED' && (!keys.length || keys.some((key) => key.type === row.type && key.hash === row.hash))) rows.delete(id)
+      if (operations.has(operationId)) operations.get(operationId).status = 'RELEASED'
       return { status: 'RELEASED' }
     },
+    failNextCommit() { commitFailures += 1 },
   }
 }
 
@@ -326,7 +340,7 @@ describe('customer save P0 recovery path', () => {
     await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_SAVE_UNKNOWN' })
     expect(customerRows()).toHaveLength(1)
     expect([...guard.rows.values()].every((row) => row.status === 'RESERVED')).toBe(true)
-    await expect(repository.customerSaveStatus('MENTOR-1', customerIdForOperation(payload.operationId), payload.operationId)).resolves.toMatchObject({ status: 'PERSISTED', customer: { id: customerIdForOperation(payload.operationId) } })
+    await expect(repository.customerSaveStatus('MENTOR-1', customerIdForOperation(payload.operationId), payload.operationId)).resolves.toMatchObject({ status: 'COMMITTED', customer: { id: customerIdForOperation(payload.operationId) } })
     expect([...guard.rows.values()].every((row) => row.status === 'COMMITTED')).toBe(true)
     await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).resolves.toMatchObject({ createdCustomerId: customerIdForOperation(payload.operationId) })
     expect([...guard.rows.values()].every((row) => row.status === 'COMMITTED')).toBe(true)
@@ -378,6 +392,51 @@ describe('customer save P0 recovery path', () => {
     await expect(repository.updateCustomer('MENTOR-1', created.createdCustomerId, { operationId: 'd21-update-failure', nickname: 'P0 合成客户', phone: '13900000012', situation: '' }, { compactResponse: true })).rejects.toMatchObject({ code: 'FEISHU_NETWORK' })
     expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000001' && row.status === 'COMMITTED')).toBe(true)
     expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000012')).toBe(false)
+  })
+
+  it('recovers a contact update after Feishu succeeds but identity commit is unknown', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await repository.createCustomer('MENTOR-1', input('d22-update-recovery-create', { wechat: 'd22_original_wechat' }), '', { compactResponse: true })
+    guard.failNextCommit()
+    const payload = { operationId: 'd22-update-recovery', nickname: 'P0 合成客户', phone: '13900000021', wechat: 'd22_original_wechat', situation: '' }
+
+    await expect(repository.updateCustomer('MENTOR-1', created.createdCustomerId, payload, { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_IDENTITY_STORE_UNAVAILABLE' })
+    expect(rowFields(rowFor(created.createdCustomerId))['手机号']).toBe('13900000021')
+    expect(mutationOf(rowFor(created.createdCustomerId), payload.operationId)).toMatchObject({ identityPhase: 'IDENTITY_COMMIT_PENDING', identityTargetKeys: expect.arrayContaining([{ type: 'phone', hash: 'phone:13900000021' }]) })
+    await expect(repository.customerSaveStatus('MENTOR-1', created.createdCustomerId, payload.operationId)).resolves.toMatchObject({ status: 'COMMITTED' })
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000021' && row.status === 'COMMITTED')).toBe(true)
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000001')).toBe(false)
+    await expect(repository.updateCustomer('MENTOR-1', created.createdCustomerId, payload, { compactResponse: true })).resolves.toMatchObject({ customer: { id: created.createdCustomerId, phone: '13900000021' } })
+    expect(customerRows()).toHaveLength(1)
+  })
+
+  it('keeps an unmodified wechat identity and makes the released phone reusable', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await repository.createCustomer('MENTOR-1', input('d22-partial-update-create', { wechat: 'd22_keep_wechat' }), '', { compactResponse: true })
+    await repository.updateCustomer('MENTOR-1', created.createdCustomerId, { operationId: 'd22-partial-update', nickname: 'P0 合成客户', phone: '13900000022', wechat: 'd22_keep_wechat', situation: '' }, { compactResponse: true })
+    expect([...guard.rows.values()]).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'wechat', hash: 'wechat:d22_keep_wechat', status: 'COMMITTED' })]))
+    await expect(repository.createCustomer('MENTOR-1', input('d22-reuse-old-phone', { nickname: '旧号新客户', phone: '13900000001' }), '', { compactResponse: true })).resolves.toMatchObject({ customerCreated: true })
+  })
+
+  it('does not release a reserved identity when the customer was reassigned away', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await repository.createCustomer('MENTOR-1', input('d22-forbidden-create'), '', { compactResponse: true })
+    await guard.claim({ operationId: 'd22-forbidden-update', customerId: created.createdCustomerId, actorId: 'MENTOR-1', phone: '13900000023', wechat: '' })
+    rowFor(created.createdCustomerId).fields['当前导师ID'] = 'MENTOR-2'
+    await expect(repository.customerSaveStatus('MENTOR-1', created.createdCustomerId, 'd22-forbidden-update')).resolves.toMatchObject({ status: 'FORBIDDEN', customer: null })
+    expect([...guard.rows.values()].some((row) => row.operationId === 'd22-forbidden-update' && row.status === 'RESERVED')).toBe(true)
+  })
+
+  it('retains operation credentials after release and rejects reuse with another actor or contact set', async () => {
+    const guard = createSyntheticIdentityGuard()
+    await guard.claim({ operationId: 'd22-released-op', customerId: 'CUS-D22', actorId: 'MENTOR-1', phone: '13900000024', wechat: '' })
+    await guard.release({ operationId: 'd22-released-op', customerId: 'CUS-D22', actorId: 'MENTOR-1', keys: [{ type: 'phone', hash: 'phone:13900000024' }] })
+    await expect(guard.claim({ operationId: 'd22-released-op', customerId: 'CUS-D22', actorId: 'MENTOR-1', phone: '13900000025', wechat: '' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+    await expect(guard.claim({ operationId: 'd22-released-op', customerId: 'CUS-D22', actorId: 'MENTOR-2', phone: '13900000024', wechat: '' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+    await expect(guard.claim({ operationId: 'd22-released-op', customerId: 'CUS-D22', actorId: 'MENTOR-1', phone: '13900000024', wechat: '' })).resolves.toMatchObject({ status: 'CLAIMED' })
   })
 
   it('serializes create and update contention through the shared identity guard', async () => {
@@ -684,7 +743,7 @@ describe('customer save P0 recovery path', () => {
     const payload = input('p0-status-guard', { nickname: '指纹校验客户', phone: '13900000007' })
     const created = await repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })
 
-    await expect(repository.customerSaveStatus('MENTOR-2', created.createdCustomerId, payload.operationId)).rejects.toMatchObject({ code: 'CUSTOMER_NOT_FOUND', status: 404 })
+    await expect(repository.customerSaveStatus('MENTOR-2', created.createdCustomerId, payload.operationId)).resolves.toMatchObject({ status: 'FORBIDDEN', customer: null })
     const unknownOperation = await repository.customerSaveStatus('MENTOR-1', created.createdCustomerId, 'p0-other-operation')
     expect(unknownOperation).toMatchObject({ status: 'UNKNOWN', customer: null })
 

@@ -29,6 +29,7 @@ real('Real PostgreSQL customer identity guard', () => {
 
   beforeEach(async () => {
     await pool.query('DELETE FROM public.asva_customer_identity_v1')
+    await pool.query('DELETE FROM public.asva_customer_identity_operation_v1')
   })
 
   it('allows only one concurrent claim for one identity key', async () => {
@@ -52,5 +53,28 @@ real('Real PostgreSQL customer identity guard', () => {
     await rpc('commit', { operationId: 'pg-update', customerId: 'pg-customer', actorId: 'pg-actor', retainKeys: [{ type: 'phone', hash: 'pg-phone-new' }], releaseCustomerContacts: true, now: '2026-12-08T00:00:03Z' })
     const rows = await pool.query('SELECT identity_hash, status FROM public.asva_customer_identity_v1 WHERE customer_id = $1 ORDER BY identity_hash', ['pg-customer'])
     expect(rows.rows).toEqual([{ identity_hash: 'pg-phone-new', status: 'COMMITTED' }])
+  })
+
+  it('returns operation keys separately from the customer committed key set', async () => {
+    await rpc('claim', { operationId: 'pg-split-create', customerId: 'pg-split-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-split-old' }], now: '2026-12-08T00:00:00Z' })
+    await rpc('commit', { operationId: 'pg-split-create', customerId: 'pg-split-customer', actorId: 'pg-actor', retainKeys: [{ type: 'phone', hash: 'pg-split-old' }], now: '2026-12-08T00:00:01Z' })
+    await rpc('claim', { operationId: 'pg-split-update', customerId: 'pg-split-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-split-new' }], now: '2026-12-08T00:00:02Z' })
+    const status = await rpc('status', { operationId: 'pg-split-update', customerId: 'pg-split-customer', actorId: 'pg-actor', now: '2026-12-08T00:00:03Z' })
+    expect(status.operationKeys).toEqual([{ type: 'phone', hash: 'pg-split-new' }])
+    expect(status.committedCustomerKeys).toEqual([{ type: 'phone', hash: 'pg-split-old' }])
+  })
+
+  it('retains an operation credential after release and rejects changed reuse', async () => {
+    await expect(rpc('claim', { operationId: 'pg-released-op', customerId: 'pg-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-release-phone' }], now: '2026-12-08T00:00:00Z' })).resolves.toMatchObject({ status: 'CLAIMED' })
+    await expect(rpc('release', { operationId: 'pg-released-op', customerId: 'pg-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-release-phone' }], now: '2026-12-08T00:00:01Z' })).resolves.toMatchObject({ status: 'RELEASED' })
+    await expect(rpc('claim', { operationId: 'pg-released-op', customerId: 'pg-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-other-phone' }], now: '2026-12-08T00:00:02Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+    await expect(rpc('claim', { operationId: 'pg-released-op', customerId: 'pg-customer', actorId: 'other-actor', keys: [{ type: 'phone', hash: 'pg-release-phone' }], now: '2026-12-08T00:00:03Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+    await expect(rpc('claim', { operationId: 'pg-released-op', customerId: 'pg-customer', actorId: 'pg-actor', keys: [{ type: 'phone', hash: 'pg-release-phone' }], now: '2026-12-08T00:00:04Z' })).resolves.toMatchObject({ status: 'CLAIMED' })
+  })
+
+  it('rejects operation status and commit for a different actor or customer', async () => {
+    await rpc('claim', { operationId: 'pg-owner-op', customerId: 'pg-owner', actorId: 'pg-owner-actor', keys: [{ type: 'phone', hash: 'pg-owner-phone' }], now: '2026-12-08T00:00:00Z' })
+    await expect(rpc('status', { operationId: 'pg-owner-op', customerId: 'pg-other', actorId: 'pg-owner-actor', now: '2026-12-08T00:00:01Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+    await expect(rpc('commit', { operationId: 'pg-owner-op', customerId: 'pg-owner', actorId: 'pg-other-actor', now: '2026-12-08T00:00:02Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
   })
 })

@@ -195,6 +195,11 @@ export const sanitizeMutationStates = (value) => {
     enrollmentRetryCount: Number.isFinite(state.enrollmentRetryCount) ? state.enrollmentRetryCount : 0,
     enrollmentLastAttemptAt: typeof state.enrollmentLastAttemptAt === 'string' ? state.enrollmentLastAttemptAt : null,
     enrollmentNextRetryAt: typeof state.enrollmentNextRetryAt === 'string' ? state.enrollmentNextRetryAt : null,
+    actorId: typeof state.actorId === 'string' ? state.actorId : '',
+    identityOperationId: typeof state.identityOperationId === 'string' ? state.identityOperationId : '',
+    identityPhase: ['CONTACT_WRITE_PENDING', 'CONTACT_PERSISTED', 'IDENTITY_COMMIT_PENDING', 'IDENTITY_COMMITTED', 'IDENTITY_RELEASED', 'IDENTITY_UNKNOWN'].includes(state.identityPhase) ? state.identityPhase : null,
+    identityPreviousKeys: Array.isArray(state.identityPreviousKeys) ? state.identityPreviousKeys.filter((key) => key && ['phone', 'wechat'].includes(key.type) && typeof key.hash === 'string' && key.hash).map(({ type, hash }) => ({ type, hash })) : [],
+    identityTargetKeys: Array.isArray(state.identityTargetKeys) ? state.identityTargetKeys.filter((key) => key && ['phone', 'wechat'].includes(key.type) && typeof key.hash === 'string' && key.hash).map(({ type, hash }) => ({ type, hash })) : [],
     updatedAt: typeof state.updatedAt === 'string' ? state.updatedAt : null,
   }])
   // PENDING states with enrollment drafts must not be pruned: they are the
@@ -657,8 +662,8 @@ function normalizeProfileUpdates(updates, profileRecord, confirmed = false) {
   }).filter((item) => item.value !== null)
 }
 
-function profileFieldsForWrite(customerRecord, updates, { suppressLegacyAppointmentMirrors = false, clearSupplementaryInfo = false } = {}) {
-  const values = { profile_field_meta_json: serializeCustomerDerivedMeta(customerRecord), profile_schema_version: customerRecord.profileSchemaVersion || CUSTOMER_PROFILE_SCHEMA_VERSION, profile_updated_at: customerRecord.profileUpdatedAt || now() }
+function profileFieldsForWrite(customerRecord, updates, { suppressLegacyAppointmentMirrors = false, clearSupplementaryInfo = false, mutationStates } = {}) {
+  const values = { profile_field_meta_json: serializeCustomerDerivedMeta(customerRecord, mutationStates === undefined ? {} : { mutationStates }), profile_schema_version: customerRecord.profileSchemaVersion || CUSTOMER_PROFILE_SCHEMA_VERSION, profile_updated_at: customerRecord.profileUpdatedAt || now() }
   for (const update of updates) {
     if (['paid', 'grade', 'mentor_id', 'current_mentor_id', 'intended_course'].includes(update.field)) continue
     values[update.field] = Array.isArray(update.value) ? JSON.stringify(update.value) : typeof update.value === 'number' || typeof update.value === 'boolean' ? String(update.value) : update.value ?? ''
@@ -864,8 +869,18 @@ async function persistCustomerProfile(database, customerId, updates, serviceReco
   if (changed.length) customerRecord.safetyMeta = { ...(customerRecord.safetyMeta || {}), status: 'STALE', inputFingerprint: '', updatedAt }
   customerRecord.profileUpdatedAt = updatedAt
   customerRecord.profileSchemaVersion = CUSTOMER_PROFILE_SCHEMA_VERSION
-  if (!changed.length) return { customerRecord, writeResult: null, changes: [] }
-  const writeResult = await updateRecord(config.feishu.tables.customers, row.record_id, profileFieldsForWrite(customerRecord, changed, { suppressLegacyAppointmentMirrors: provenanceContext.suppressLegacyAppointmentMirrors === true }))
+  const mutationState = provenanceContext.mutationState && typeof provenanceContext.mutationState === 'object'
+    ? provenanceContext.mutationState
+    : null
+  if (!changed.length && !mutationState) return { customerRecord, writeResult: null, changes: [] }
+  const mutationStates = mutationState?.operationId
+    ? { ...sanitizeMutationStates(customerRecord.mutationStates), [mutationState.operationId]: mutationState }
+    : undefined
+  const writeResult = await updateRecord(config.feishu.tables.customers, row.record_id, profileFieldsForWrite(customerRecord, changed, {
+    suppressLegacyAppointmentMirrors: provenanceContext.suppressLegacyAppointmentMirrors === true,
+    ...(mutationStates ? { mutationStates } : {}),
+  }))
+  if (mutationStates) customerRecord.mutationStates = sanitizeMutationStates(mutationStates)
   const persistedChanges = []
   for (const change of changed.filter((item) => customerHistoryPolicy(item.field) === 'TRACK' || (item.field === 'age' && !customerRecord.profileFields.birth_date))) {
     const changeContext = change.provenanceContext || provenanceContext
@@ -2680,11 +2695,13 @@ export class FeishuRepository {
   }
   customerSaveStatusFromDatabase(database, actorId, customerId, normalizedOperationId) {
     const visible = scope(database, actorId)
+    const rawCustomer = customerId ? database.customers.find((item) => item.id === customerId) : null
     const customerRecord = customerId
       ? visible.customers.find((item) => item.id === customerId)
       : visible.customers.find((item) => item.mutationStates?.[normalizedOperationId]) || visible.customers.find((item) => item.id === customerIdForOperation(normalizedOperationId))
     const resolvedCustomerId = customerRecord?.id || customerId || customerIdForOperation(normalizedOperationId)
     if (!customerRecord) {
+      if (rawCustomer) return { operationId: normalizedOperationId, status: 'FORBIDDEN', customer: null }
       if (!customerId) return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
       throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
     }
@@ -2705,30 +2722,37 @@ export class FeishuRepository {
     // table directly and never trust the directory snapshot.
     const customerRows = config.feishu.tables.customers ? await listRecords(config.feishu.tables.customers) : []
     const row = customerRows.find((item) => text(get('customers', item.fields, 'customer_id')) === customerId)
-    if (!row) return null
+    if (!row) return { status: 'NOT_FOUND', row: null, customer: null, staff: await this.loadStaffRecords() }
     const staffRecords = await this.loadStaffRecords()
     const parsed = customer(row)
     const database = { staff: staffRecords, customers: [parsed], appointments: [], sessions: [], followups: [], products: [], enrollments: [], profileChanges: [], sourceRecords: [], evidenceItems: [], profileUpdateProposals: [], evidenceConflicts: [], _rows: { customers: [row] } }
     const visible = scope(database, actorId)
-    if (!visible.customers.some((item) => item.id === customerId)) return null
-    return { row, customer: parsed, staff: staffRecords }
+    if (!visible.customers.some((item) => item.id === customerId)) return { status: 'FORBIDDEN', row: null, customer: null, staff: staffRecords }
+    return { status: 'FOUND', row, customer: parsed, staff: staffRecords }
   }
-  async reconcileCustomerIdentity(actorId, customerId, operationId, customer, { phone = '', wechat = '', releaseCustomerContacts = false } = {}) {
+  async reconcileCustomerIdentity(actorId, customerId, operationId, customer, { phone = '', wechat = '', previousKeys = [], targetKeys = [], releaseCustomerContacts = false } = {}) {
     if (!this.customerIdentityGuard?.configured?.() || !operationId || !customerId) return { status: 'DISABLED' }
     const identityStatus = await this.customerIdentityGuard.status({ operationId, customerId, actorId })
     if (identityStatus.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的客户或联系方式不一致，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
     if (identityStatus.status === 'NOT_FOUND') return identityStatus
-    if (identityStatus.reservationStatus === 'COMMITTED') return identityStatus
-    const expectedKeys = this.customerIdentityGuard.identityKeys?.({ phone, wechat }) || []
-    const reservedKeys = identityStatus.keys || []
-    const sameKeys = expectedKeys.length === reservedKeys.length && expectedKeys.every((key) => reservedKeys.some((reserved) => reserved.type === key.type && reserved.hash === key.hash))
-    if (customer && sameKeys) {
+    const sameKeys = (left = [], right = []) => left.length === right.length && left.every((key) => right.some((other) => other.type === key.type && other.hash === key.hash))
+    const operationKeys = identityStatus.operationKeys || identityStatus.keys || []
+    const expectedKeys = targetKeys.length ? targetKeys : this.customerIdentityGuard.identityKeys?.({ phone, wechat }) || []
+    const currentKeys = customer ? this.customerIdentityGuard.identityKeys?.({ phone: customer.phone, wechat: customer.wechat }) || [] : []
+    const priorKeys = previousKeys.length ? previousKeys : []
+    if (identityStatus.operationStatus === 'COMMITTED' || identityStatus.reservationStatus === 'COMMITTED') return { ...identityStatus, status: 'COMMITTED' }
+    if ((customer || expectedKeys.length > 0) && !sameKeys(expectedKeys, operationKeys)) throw Object.assign(new Error('同一操作编号对应的联系方式已变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
+    if (customer && sameKeys(currentKeys, expectedKeys)) {
       return this.customerIdentityGuard.commit({ operationId, customerId, actorId, retainKeys: expectedKeys, releaseCustomerContacts })
+    }
+    if (customer && sameKeys(currentKeys, priorKeys)) {
+      await this.customerIdentityGuard.release({ operationId, customerId, actorId, keys: operationKeys })
+      return { status: 'RELEASED', recovered: false }
     }
     if (!customer) {
       const expiresAt = Date.parse(identityStatus.expiresAt || '')
       if (!Number.isFinite(expiresAt) || expiresAt > Date.now()) return { status: 'RESERVED', recoverable: true, expiresAt: identityStatus.expiresAt || null }
-      await this.customerIdentityGuard.release({ operationId, customerId, actorId, keys: reservedKeys, reclaimExpired: true, verifiedAbsent: true })
+      await this.customerIdentityGuard.release({ operationId, customerId, actorId, keys: operationKeys, reclaimExpired: true, verifiedAbsent: true })
       return { status: 'RELEASED' }
     }
     return { status: 'RESERVED', recoverable: false }
@@ -2758,22 +2782,31 @@ export class FeishuRepository {
     const requestedCustomerId = text(customerId).trim()
     const resolvedCustomerId = requestedCustomerId || customerIdForOperation(normalizedOperationId)
     const context = await this.loadCustomerSaveStatusContext(actorId, resolvedCustomerId)
-    const identityRecovery = await this.reconcileCustomerIdentity(actorId, resolvedCustomerId, normalizedOperationId, context?.customer, {
-      phone: context?.customer?.phone || '',
-      wechat: context?.customer?.wechat || '',
-      releaseCustomerContacts: context?.customer?.id !== customerIdForOperation(normalizedOperationId),
+    if (context.status === 'FORBIDDEN') return { operationId: normalizedOperationId, status: 'FORBIDDEN', customer: null }
+    let state = context.customer?.mutationStates?.[normalizedOperationId]
+    const identityRecovery = await this.reconcileCustomerIdentity(actorId, resolvedCustomerId, normalizedOperationId, context.customer, {
+      phone: state?.identityTargetKeys?.length ? '' : context.customer?.phone || '',
+      wechat: state?.identityTargetKeys?.length ? '' : context.customer?.wechat || '',
+      previousKeys: state?.identityPreviousKeys || [],
+      targetKeys: state?.identityTargetKeys || [],
+      releaseCustomerContacts: state?.kind === 'UPDATE' || context.customer?.id !== customerIdForOperation(normalizedOperationId),
     })
-    if (!context) {
+    if (context.status === 'NOT_FOUND') {
       if (!requestedCustomerId) return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
-      throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
+      return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: identityRecovery.status === 'RELEASED' ? 'RELEASED' : 'NOT_FOUND', customer: null }
     }
-    const state = context.customer.mutationStates?.[normalizedOperationId]
     if (!state || state.customerId !== resolvedCustomerId) {
       if (identityRecovery.status === 'COMMITTED') {
         const database = { staff: context.staff, customers: [context.customer], appointments: [], sessions: [], followups: [], products: [], enrollments: [], profileChanges: [], sourceRecords: [], evidenceItems: [], profileUpdateProposals: [], evidenceConflicts: [], _rows: { customers: [context.row] } }
         return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'COMMITTED', ...publicCustomerMutationDto(database, actorId, resolvedCustomerId, resolvedCustomerId === customerIdForOperation(normalizedOperationId), normalizedOperationId), resultSnapshotAvailable: true }
       }
       return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
+    }
+    if (identityRecovery.status === 'COMMITTED' && state.status !== 'COMMITTED') {
+      const database = { staff: context.staff, customers: [context.customer], appointments: [], sessions: [], followups: [], products: [], enrollments: [], profileChanges: [], sourceRecords: [], evidenceItems: [], profileUpdateProposals: [], evidenceConflicts: [], _rows: { customers: [context.row] } }
+      const mutationWrite = await this.persistCustomerMutationState(database, resolvedCustomerId, normalizedOperationId, { ...state, status: 'COMMITTED', identityPhase: 'IDENTITY_COMMITTED', updatedAt: now() })
+      if (mutationWrite?.record) context.customer = customer(mutationWrite.record)
+      state = { ...state, status: 'COMMITTED', identityPhase: 'IDENTITY_COMMITTED', resultFingerprint: customerResultFingerprint(context.customer) }
     }
     const response = { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: state.status, updatedAt: state.updatedAt || null, customer: null }
     if (state.status !== 'PERSISTED' && state.status !== 'COMMITTED') return response
@@ -3058,6 +3091,7 @@ export class FeishuRepository {
     const operationId = text(input?.operationId).trim()
     const inputHash = mutationPayloadHash(input)
     const previousMutation = operationId ? current.mutationStates?.[operationId] : null
+    let recoveredPreviousMutation = false
     const phoneProvided = Object.prototype.hasOwnProperty.call(input || {}, 'phone')
     const wechatProvided = Object.prototype.hasOwnProperty.call(input || {}, 'wechat')
     const requestedPhone = phoneProvided ? normalizePhone(input.phone) : normalizePhone(current.phone)
@@ -3067,17 +3101,25 @@ export class FeishuRepository {
       if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
       if (previousMutation.status === 'FAILED') throw confirmedMutationFailureError()
       if (previousMutation.status !== 'COMMITTED') {
-        if (previousMutation.status === 'PERSISTED' && contactChangeRequested && this.customerIdentityGuard?.configured?.()) {
-          const identityRecovery = await this.reconcileCustomerIdentity(actorId, customerId, operationId, current, { phone: requestedPhone, wechat: requestedWechat, releaseCustomerContacts: true })
+        if (previousMutation.status === 'PERSISTED' && (contactChangeRequested || previousMutation.identityTargetKeys?.length) && this.customerIdentityGuard?.configured?.()) {
+          const identityRecovery = await this.reconcileCustomerIdentity(actorId, customerId, operationId, current, {
+            phone: requestedPhone,
+            wechat: requestedWechat,
+            previousKeys: previousMutation.identityPreviousKeys || [],
+            targetKeys: previousMutation.identityTargetKeys || [],
+            releaseCustomerContacts: true,
+          })
           if (identityRecovery.status === 'COMMITTED') {
-            const mutationWrite = await this.persistCustomerMutationState(database, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, updatedAt: now() })
-            const recovered = mutationWrite ? await this.loadCustomerAfterWrite(mutationWrite, customerId, database) : database
-            return compactResponse ? publicCustomerMutationDto(recovered, actorId, customerId, false, operationId) : scope(recovered, actorId)
+            const mutationWrite = await this.persistCustomerMutationState(database, customerId, operationId, { ...previousMutation, kind: 'UPDATE', status: 'COMMITTED', identityPhase: 'IDENTITY_COMMITTED', payloadHash: inputHash, updatedAt: now() })
+            recoveredPreviousMutation = true
+          } else if (identityRecovery.status === 'RELEASED') {
+            await this.persistCustomerMutationState(database, customerId, operationId, { ...previousMutation, identityPhase: 'IDENTITY_RELEASED', updatedAt: now() })
+            recoveredPreviousMutation = true
           }
         }
-        throw incompleteMutationError(previousMutation)
+        if (!recoveredPreviousMutation) throw incompleteMutationError(previousMutation)
       }
-      return compactResponse ? publicCustomerMutationDto(database, actorId, customerId, false, operationId) : scope(database, actorId)
+      if (!recoveredPreviousMutation) return compactResponse ? publicCustomerMutationDto(database, actorId, customerId, false, operationId) : scope(database, actorId)
     }
     assertMentorAssignmentAuthority(database, actorId, input.profileUpdates)
     validateEnrollmentDrafts(database, input.enrollments)
@@ -3102,7 +3144,26 @@ export class FeishuRepository {
     if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT' })
     if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已绑定其他客户，不能覆盖。'), { status: 409, code: 'CUSTOMER_DUPLICATE' })
     let identityClaim = null
-    const identityOperationId = operationId || (phoneChanged || wechatChanged ? stableOperationId(`${customerId}:${normalized.phone}:${normalizeWechat(normalized.wechat)}`, 'CUS-CONTACT') : '')
+    const stableContactOperationId = stableOperationId(`${customerId}:${normalized.phone}:${normalizeWechat(normalized.wechat)}`, 'CUS-CONTACT')
+    const identityOperationId = operationId || stableContactOperationId
+    const targetKeys = this.customerIdentityGuard?.identityKeys?.({ phone: normalized.phone, wechat: normalized.wechat }) || []
+    const previousKeys = this.customerIdentityGuard?.identityKeys?.({ phone: current.phone, wechat: current.wechat }) || []
+    const mutationStateOperationId = operationId || (phoneChanged || wechatChanged || current.mutationStates?.[stableContactOperationId] ? identityOperationId : '')
+    const previousIdentityMutation = current.mutationStates?.[identityOperationId]
+    let recoveredIdentityMutation = false
+    if (!operationId && previousIdentityMutation?.status === 'PERSISTED' && previousIdentityMutation.identityTargetKeys?.length && this.customerIdentityGuard?.configured?.()) {
+      if (previousIdentityMutation.payloadHash && previousIdentityMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一联系方式恢复操作对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
+      const identityRecovery = await this.reconcileCustomerIdentity(actorId, customerId, identityOperationId, current, {
+        previousKeys: previousIdentityMutation.identityPreviousKeys || [],
+        targetKeys: previousIdentityMutation.identityTargetKeys,
+        releaseCustomerContacts: true,
+      })
+      if (identityRecovery.status === 'COMMITTED') {
+        await this.persistCustomerMutationState(database, customerId, identityOperationId, { ...previousIdentityMutation, status: 'COMMITTED', identityPhase: 'IDENTITY_COMMITTED', updatedAt: now() })
+        recoveredIdentityMutation = true
+      }
+      if (!recoveredIdentityMutation) throw incompleteMutationError(previousIdentityMutation)
+    }
     if (phoneChanged || wechatChanged) {
       if (['production', 'staging'].includes(config.appEnv) && !this.customerIdentityGuard?.configured?.()) throw Object.assign(new Error('客户联系方式唯一性存储尚未配置，已停止修改。'), { status: 503, code: 'CUSTOMER_IDENTITY_STORE_UNCONFIGURED' })
       if (this.customerIdentityGuard?.configured?.()) {
@@ -3115,10 +3176,16 @@ export class FeishuRepository {
     const identityUpdates = []
     if (normalizePhone(current.phone) !== normalized.phone) identityUpdates.push({ field: 'phone', value: normalized.phone, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
     if (normalizeWechat(current.wechat) !== normalizeWechat(normalized.wechat)) identityUpdates.push({ field: 'wechat', value: normalized.wechat, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
+    const identityMutationState = identityClaim && identityUpdates.length
+      ? { operationId: mutationStateOperationId, kind: 'UPDATE', customerId, actorId, status: 'PERSISTED', payloadHash: inputHash, identityOperationId, identityPhase: 'CONTACT_WRITE_PENDING', identityPreviousKeys: previousKeys, identityTargetKeys: targetKeys, updatedAt: now() }
+      : null
     try {
-      if (identityUpdates.length) await persistCustomerProfile(database, customerId, normalizeProfileUpdates(identityUpdates, current, true), undefined, actorId)
+      if (identityUpdates.length) {
+        await persistCustomerProfile(database, customerId, normalizeProfileUpdates(identityUpdates, current, true), undefined, actorId, identityMutationState ? { mutationState: identityMutationState } : {})
+        if (identityMutationState) await this.persistCustomerMutationState(database, customerId, mutationStateOperationId, { ...identityMutationState, identityPhase: 'IDENTITY_COMMIT_PENDING', updatedAt: now() })
+      }
       if (identityClaim) {
-        const retainKeys = identityClaim.keys || this.customerIdentityGuard.identityKeys?.({ phone: normalized.phone, wechat: normalized.wechat }) || []
+        const retainKeys = identityClaim.keys || targetKeys
         const committed = await this.customerIdentityGuard.commit({ operationId: identityOperationId, customerId, actorId, retainKeys, releaseCustomerContacts: true })
         if (committed?.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的联系方式已变化，请使用新的操作编号。'), { status: 409, code: 'CUSTOMER_SAVE_OPERATION_CONFLICT' })
       }
@@ -3136,17 +3203,17 @@ export class FeishuRepository {
     const requestedSource = text(input.source).trim()
     if (requestedSource && requestedSource !== current.source) customerValues.source = requestedSource
     if (introducerChanged) customerValues.referrer_name = normalized.introducer
-    const persistedState = operationId ? { operationId, kind: 'UPDATE', customerId, status: 'PERSISTED', payloadHash: inputHash, updatedAt: now() } : null
+    const persistedState = mutationStateOperationId ? { operationId: mutationStateOperationId, kind: 'UPDATE', customerId, actorId, status: 'PERSISTED', payloadHash: inputHash, identityOperationId: identityMutationState?.identityOperationId || '', identityPhase: identityMutationState?.identityPhase || null, identityPreviousKeys: identityMutationState?.identityPreviousKeys || [], identityTargetKeys: identityMutationState?.identityTargetKeys || [], updatedAt: now() } : null
     let customerWriteResult = null
     if (Object.keys(customerValues).length) {
-      if (operationId) {
+      if (mutationStateOperationId) {
         const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
           ...customerValues,
           profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, {
             ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') } : {}),
-            mutationStates: { ...latestCustomer.mutationStates, [operationId]: persistedState },
+            mutationStates: { ...latestCustomer.mutationStates, [mutationStateOperationId]: persistedState },
           }),
-        }), (latestCustomer) => latestCustomer.mutationStates?.[operationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[operationId]?.payloadHash === inputHash)
+        }), (latestCustomer) => latestCustomer.mutationStates?.[mutationStateOperationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[mutationStateOperationId]?.payloadHash === inputHash)
         customerWriteResult = { record: safeWrite.row, record_id: safeWrite.row.record_id }
       } else {
         const values = automaticProfileArchivingAllowedForCustomer(customerId) && automaticText
@@ -3154,13 +3221,13 @@ export class FeishuRepository {
           : customerValues
         customerWriteResult = await updateRecord(config.feishu.tables.customers, row.record_id, mapFields('customers', values))
       }
-    } else if (operationId) {
+    } else if (mutationStateOperationId) {
       const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
         profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, {
           ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') } : {}),
-          mutationStates: { ...latestCustomer.mutationStates, [operationId]: persistedState },
+          mutationStates: { ...latestCustomer.mutationStates, [mutationStateOperationId]: persistedState },
         }),
-      }), (latestCustomer) => latestCustomer.mutationStates?.[operationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[operationId]?.payloadHash === inputHash)
+      }), (latestCustomer) => latestCustomer.mutationStates?.[mutationStateOperationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[mutationStateOperationId]?.payloadHash === inputHash)
       customerWriteResult = { record: safeWrite.row, record_id: safeWrite.row.record_id }
     } else if (automaticProfileArchivingAllowedForCustomer(customerId) && automaticText) {
       const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
@@ -3191,8 +3258,8 @@ export class FeishuRepository {
     const automaticProfile = automaticText && automaticProfileArchivingAllowedForCustomer(customerId)
       ? { status: 'PENDING', reason: 'CUSTOMER_UPDATE', contentHash: contentHash(normalizeSourceRawText(automaticText)) }
       : { status: automaticText ? 'DISABLED' : 'NOT_REQUIRED' }
-    if (operationId) {
-      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, updatedAt: now() })
+    if (mutationStateOperationId) {
+      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, mutationStateOperationId, { ...(persistedState || {}), kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, identityPhase: identityClaim ? 'IDENTITY_COMMITTED' : (persistedState?.identityPhase || null), updatedAt: now() })
       if (mutationWrite) latest = await this.loadCustomerAfterWrite(mutationWrite, customerId, latest)
     }
     const response = compactResponse ? publicCustomerMutationDto(latest, actorId, customerId, false, operationId) : scope(latest, actorId)
