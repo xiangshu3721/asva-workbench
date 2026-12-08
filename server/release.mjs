@@ -44,6 +44,11 @@ export function featureFlags() {
     onDemandAiBudgetStoreConfigured: Boolean(String(process.env.ON_DEMAND_AI_BUDGET_COLLECTION || '').trim() && String(process.env.ON_DEMAND_AI_BUDGET_RPC_BASE_URL || '').trim() && String(process.env.CLOUDBASE_APIKEY || '').trim()),
     // Expose only the boolean. Whitelist identifiers stay server-side.
     onDemandAiTestScopeEnabled: process.env.ON_DEMAND_AI_TEST_SCOPE_ENABLED === 'true',
+    automaticProfileArchiving: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true',
+    automaticProfileArchivingMode: String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || 'off').toLowerCase(),
+    automaticProfileArchivingCanary: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_CANARY === 'true',
+    automaticProfileArchivingEnabledAtConfigured: Boolean(String(process.env.AUTOMATIC_PROFILE_ARCHIVING_ENABLED_AT || '').trim()),
+    automaticProfileRuntimeConfigComplete: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true' && ['canary', 'production'].includes(String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || '').toLowerCase()),
     // Do not expose customer or mentor identifiers through public health.
     // R048.17: Canary whitelist removed — AUTO is available to all authorized mentors.
   }

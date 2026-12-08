@@ -23,6 +23,11 @@ export const operationIdForUnderstanding = ({ customerId = '', inputFingerprint 
   return `understanding:${crypto.createHash('sha256').update(value).digest('hex')}`
 }
 
+export const operationIdForOneLineUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '' } = {}) => {
+  const value = `${customerId}:${promptVersion}:${inputFingerprint}`
+  return `one-line-understanding:${crypto.createHash('sha256').update(value).digest('hex')}`
+}
+
 export const operationIdForSalesUnderstanding = ({ customerId = '', inputFingerprint = '', promptVersion = '' } = {}) => {
   const value = `${customerId}:${promptVersion}:${inputFingerprint}`
   return `sales-understanding:${crypto.createHash('sha256').update(value).digest('hex')}`

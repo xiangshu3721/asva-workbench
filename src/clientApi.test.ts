@@ -4,6 +4,29 @@ import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('HTTP environment diagnostics', () => {
+  it('exposes independent one-line and admin AI control endpoints', async () => {
+    const payloads: unknown[] = [
+      { customerId: 'CUS-1', status: 'FRESH', oneLineUnderstanding: { text: '摘要', evidence_ids: [] }, meta: {}, evidence_refs: [] },
+      { mode: 'PAUSED' },
+      { day: '2026-12-08', used: 2, dailyLimit: 100, activeCount: 1, successCount: 1, failCount: 1, totalInputTokens: 10, totalOutputTokens: 20, estimatedCostUsd: 0.01 },
+      { stats: null, anomalies: [] },
+    ]
+    let responseIndex = 0
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(payloads[responseIndex++] || {}), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = createHttpApi('http://127.0.0.1:8788')
+    await api.getCustomerOneLineUnderstanding('STAFF-1', 'CUS-1')
+    await api.getAiProcessingControl('ADMIN-1')
+    await api.getAiProcessingDailyStats('ADMIN-1')
+    await api.getAiProcessingAnomalyCheck('ADMIN-1')
+    expect(fetchMock.mock.calls.map((call) => String((call as unknown as [string, RequestInit])[0]))).toEqual([
+      'http://127.0.0.1:8788/api/customers/CUS-1/one-line-understanding',
+      'http://127.0.0.1:8788/api/admin/ai-processing/control',
+      'http://127.0.0.1:8788/api/admin/ai-processing/daily-stats',
+      'http://127.0.0.1:8788/api/admin/ai-processing/anomaly-check',
+    ])
+  })
+
   it('reads the operations.v1 contract through the ASVA session proxy', async () => {
     const payload = { schema_version: 'operations.v1', generated_at: '2026-12-03T00:00:00.000Z', timezone: 'Asia/Shanghai', range: { key: '7d', timezone: 'Asia/Shanghai', start_at: '2026-11-26T00:00:00+08:00', end_at: '2026-12-04T00:00:00+08:00' }, metrics: { active_anonymous_visitors: 4, valid_chat_sessions: 5, average_effective_turns: 2.4, average_effective_interaction_seconds: 96, successful_booking_visitors: 2, chat_attributed_booking_visitors: 1, human_booking_conversion_rate: 25 }, profiles: { first_use_visitors: 3, returning_visitors: 1, primary_concern_categories: [{ code: 'CAREER', sessions: 3, share: 60 }] } }
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }))

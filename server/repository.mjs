@@ -28,7 +28,7 @@ import { processingErrorMessage } from '../shared/source-processing-state.mjs'
 import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
-import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
+import { AiBudgetGuardError, createAiBudgetGuard, operationIdForOneLineUnderstanding, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
 import { createCustomerIdentityGuard } from './customer-identity-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
@@ -54,6 +54,15 @@ export const customerIdForOperation = (operationId) => stableOperationId(operati
 export const partialEnrollmentFailureMessage = () => '客户已保存，但课程报名保存未完成，请重试。'
 const CUSTOMER_MUTATION_STATE_LIMIT = 20
 const CUSTOMER_MUTATION_STATUSES = new Set(['PROCESSING', 'PERSISTED', 'COMMITTED', 'UNKNOWN', 'FAILED'])
+const AI_BUDGET_QUEUE_DELAYS_MS = [250, 500, 1000, 2000]
+async function reserveAiBudgetWithQueue(aiBudgetGuard, payload) {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await aiBudgetGuard.reserve(payload) } catch (error) {
+      if (error?.code !== 'ON_DEMAND_AI_CONCURRENCY_REACHED' || attempt >= AI_BUDGET_QUEUE_DELAYS_MS.length) throw error
+      await new Promise((resolve) => setTimeout(resolve, AI_BUDGET_QUEUE_DELAYS_MS[attempt]))
+    }
+  }
+}
 // CloudBase allows 60s. End the synchronous refresh at 45s so the browser's
 // 50s request budget can receive a clear result instead of a platform timeout.
 export const CUSTOMER_UNDERSTANDING_REFRESH_BUDGET_MS = 45_000
@@ -2101,8 +2110,8 @@ export class FeishuRepository {
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION) {
       return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
     }
-    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
+    const operationId = operationIdForOneLineUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
+    const reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
       operationId,
       sourceId: `customer:${customerId}:one-line`,
       sourceVersion: inputFingerprint,
@@ -2345,7 +2354,7 @@ export class FeishuRepository {
     let reservationResult
     try {
       diagnostic.stage = 'BUDGET_GUARD'
-      reservationResult = await this.aiBudgetGuard.reserve({
+      reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
         operationId,
         sourceId: `customer:${customerId}`,
         sourceVersion: inputFingerprint,
@@ -2533,7 +2542,7 @@ export class FeishuRepository {
     if (!force && currentMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
     const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
+    const reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
       operationId,
       sourceId: `customer:${customerId}:sales`,
       sourceVersion: inputFingerprint,
@@ -3602,7 +3611,8 @@ export class FeishuRepository {
     return result
   }
   async onDemandAiControl(actorId) {
-    await this.staff(actorId)
+    const account = await this.staff(actorId)
+    if (account.permissionRole !== 'ADMIN') throw Object.assign(new Error('只有 ADMIN 可以查看 AI 管理状态'), { code: 'ADMIN_REQUIRED', status: 403 })
     return this.aiBudgetGuard.control()
   }
   async setOnDemandAiControl(actorId, mode) {
@@ -3611,8 +3621,10 @@ export class FeishuRepository {
     return this.aiBudgetGuard.setControl({ mode, actorId })
   }
   async onDemandAiDailyStats(actorId, day) {
-    await this.staff(actorId)
-    return this.aiBudgetGuard.dailyStats(day)
+    const account = await this.staff(actorId)
+    if (account.permissionRole !== 'ADMIN') throw Object.assign(new Error('只有 ADMIN 可以查看 AI 使用统计'), { code: 'ADMIN_REQUIRED', status: 403 })
+    const [stats, control] = await Promise.all([this.aiBudgetGuard.dailyStats(day), this.aiBudgetGuard.control()])
+    return { ...stats, dailyLimit: config.features.onDemandAiDailyLimit, maxConcurrent: config.features.onDemandAiMaxConcurrent, activeCount: Number(control?.active || 0) }
   }
   async onDemandAiAnomalyCheck(actorId, day) {
     const account = await this.staff(actorId)
