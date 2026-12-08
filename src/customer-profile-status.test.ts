@@ -5,6 +5,7 @@ import {
   countProfileVerificationItems,
   customerProfileCoverageLabel,
   isAutomaticProfileInProgress,
+  shouldOfferManualProfileArchive,
 } from './customer-profile-status'
 
 describe('customer profile archive status', () => {
@@ -22,6 +23,14 @@ describe('customer profile archive status', () => {
     expect(isAutomaticProfileInProgress('FAILED', false, false)).toBe(false)
     expect(isAutomaticProfileInProgress('REVIEW_REQUIRED', true)).toBe(false)
     expect(isAutomaticProfileInProgress('COMPLETED', true)).toBe(false)
+  })
+
+  it('keeps manual archive available for raw-only profiles and failed automatic archives', () => {
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: false })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'FAILED' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'NO_USABLE_OUTPUT' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'COMPLETED' })).toBe(false)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '   ', hasStructuredContent: false })).toBe(false)
   })
 
   it('counts visible items that need verification and deduplicates the same evidence', () => {
