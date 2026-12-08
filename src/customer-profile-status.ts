@@ -19,6 +19,21 @@ export function isAutomaticProfileInProgress(
   return false
 }
 
+
+/**
+ * Keep a manual recovery path visible for any customer whose raw notes have
+ * not yet been archived, or whose automatic archive ended in a recoverable
+ * failure. Completed profiles do not show a redundant action.
+ */
+export function shouldOfferManualProfileArchive(state: {
+  rawNotes?: string | null
+  hasStructuredContent: boolean
+  status?: AutomaticProfileStatus
+}): boolean {
+  if (!String(state.rawNotes || '').trim()) return false
+  return !state.hasStructuredContent || state.status === 'FAILED' || state.status === 'NO_USABLE_OUTPUT'
+}
+
 export function countProfileVerificationItems(
   materialization?: Pick<ProfileMaterialization, 'sections' | 'provisionalItems'>,
 ): number {
