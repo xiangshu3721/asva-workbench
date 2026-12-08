@@ -6,7 +6,8 @@ describe('customer identity guard', () => {
     const requests = []
     const fetchImpl = vi.fn(async (_url, options) => {
       requests.push(JSON.parse(options.body))
-      return { ok: true, status: 200, json: async () => ({ data: { status: 'CLAIMED' } }) }
+      const action = JSON.parse(options.body).request.action
+      return { ok: true, status: 200, json: async () => ({ data: { status: action === 'commit' ? 'COMMITTED' : action === 'release' ? 'RELEASED' : action === 'status' ? 'FOUND' : 'CLAIMED', reservationStatus: 'RESERVED', keys: [{ type: 'phone', hash: 'hash' }] } }) }
     })
     const guard = new CloudBaseCustomerIdentityGuard({
       collection: 'asva_customer_identity_v1',
@@ -26,8 +27,10 @@ describe('customer identity guard', () => {
     expect(JSON.stringify(request)).not.toContain('13800000001')
     expect(JSON.stringify(request)).not.toContain('wx_abc123')
 
-    await expect(guard.commit({ operationId: 'op-1', customerId: 'CUS-1' })).resolves.toMatchObject({ status: 'CLAIMED' })
-    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    await expect(guard.commit({ operationId: 'op-1', customerId: 'CUS-1', actorId: 'MENTOR-1', retainKeys: [{ type: 'phone', hash: 'hash' }] })).resolves.toMatchObject({ status: 'COMMITTED' })
+    await expect(guard.status({ operationId: 'op-1', customerId: 'CUS-1', actorId: 'MENTOR-1' })).resolves.toMatchObject({ status: 'FOUND' })
+    await expect(guard.release({ operationId: 'op-1', customerId: 'CUS-1', actorId: 'MENTOR-1', keys: [{ type: 'phone', hash: 'hash' }] })).resolves.toMatchObject({ status: 'RELEASED' })
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
   })
 
   it('fails closed when production identity storage is not configured', async () => {

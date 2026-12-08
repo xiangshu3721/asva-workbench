@@ -48,6 +48,13 @@ export class CloudBaseCustomerIdentityGuard {
     return normalized ? crypto.createHmac('sha256', this.hashSecret).update(`${type}:${normalized}`).digest('hex') : ''
   }
 
+  identityKeys({ phone = '', wechat = '' } = {}) {
+    return [
+      ['phone', this.identityKey('phone', phone)],
+      ['wechat', this.identityKey('wechat', wechat)],
+    ].filter(([, hash]) => hash).map(([type, hash]) => ({ type, hash }))
+  }
+
   async rpc(action, payload = {}) {
     if (!this.configured()) throw new CustomerIdentityGuardError('客户联系方式唯一性存储尚未完成服务端配置。', 'CUSTOMER_IDENTITY_STORE_UNCONFIGURED', 409)
     const url = `${this.rpcBaseUrl}/${encodeURIComponent(this.rpcFunction)}`
@@ -75,26 +82,40 @@ export class CloudBaseCustomerIdentityGuard {
 
   async claim({ operationId, customerId, actorId, phone = '', wechat = '' }) {
     if (!operationId || !customerId || !actorId) throw new CustomerIdentityGuardError('客户联系方式唯一性占用参数无效。', 'CUSTOMER_IDENTITY_CLAIM_INVALID', 400)
-    const keys = [
-      ['phone', this.identityKey('phone', phone)],
-      ['wechat', this.identityKey('wechat', wechat)],
-    ].filter(([, hash]) => hash).map(([type, hash]) => ({ type, hash }))
+    const keys = this.identityKeys({ phone, wechat })
     if (!keys.length) throw new CustomerIdentityGuardError('至少需要一个联系方式。', 'CUSTOMER_IDENTITY_CLAIM_INVALID', 400)
     try {
       const result = await this.rpc('claim', { operationId, customerId, actorId, keys, now: this.clock().toISOString() })
-      if (!['CLAIMED', 'IDEMPOTENT', 'DUPLICATE', 'CONFLICT'].includes(result?.status)) throw new CustomerIdentityGuardError('客户联系方式占用结果无法确认。', 'CUSTOMER_IDENTITY_CLAIM_UNKNOWN', 503)
+      if (!['CLAIMED', 'IDEMPOTENT', 'DUPLICATE', 'CONFLICT', 'OPERATION_CONFLICT'].includes(result?.status)) throw new CustomerIdentityGuardError('客户联系方式占用结果无法确认。', 'CUSTOMER_IDENTITY_CLAIM_UNKNOWN', 503)
+      return { ...result, keys, operationId, customerId }
+    } catch (error) { throw unavailable(error) }
+  }
+
+  async status({ operationId, customerId, actorId }) {
+    if (!operationId || !customerId || !actorId) throw new CustomerIdentityGuardError('客户联系方式状态查询参数无效。', 'CUSTOMER_IDENTITY_STATUS_INVALID', 400)
+    try {
+      const result = await this.rpc('status', { operationId, customerId, actorId, now: this.clock().toISOString() })
+      if (!['FOUND', 'NOT_FOUND', 'OPERATION_CONFLICT'].includes(result?.status)) throw new CustomerIdentityGuardError('客户联系方式状态无法确认。', 'CUSTOMER_IDENTITY_STATUS_UNKNOWN', 503)
       return result
     } catch (error) { throw unavailable(error) }
   }
 
-  async commit({ operationId, customerId }) {
+  async commit({ operationId, customerId, actorId = '', retainKeys = [], releaseCustomerContacts = false }) {
     if (!operationId || !customerId) throw new CustomerIdentityGuardError('客户联系方式提交参数无效。', 'CUSTOMER_IDENTITY_COMMIT_INVALID', 400)
-    try { return await this.rpc('commit', { operationId, customerId, now: this.clock().toISOString() }) } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('commit', { operationId, customerId, actorId, retainKeys, releaseCustomerContacts, now: this.clock().toISOString() })
+      if (!['COMMITTED', 'OPERATION_CONFLICT'].includes(result?.status)) throw new CustomerIdentityGuardError('客户联系方式提交结果无法确认。', 'CUSTOMER_IDENTITY_COMMIT_UNKNOWN', 503)
+      return result
+    } catch (error) { throw unavailable(error) }
   }
 
-  async release({ operationId, customerId }) {
+  async release({ operationId, customerId, actorId = '', keys = [], reclaimExpired = false, verifiedAbsent = false }) {
     if (!operationId || !customerId) throw new CustomerIdentityGuardError('客户联系方式释放参数无效。', 'CUSTOMER_IDENTITY_RELEASE_INVALID', 400)
-    try { return await this.rpc('release', { operationId, customerId, now: this.clock().toISOString() }) } catch (error) { throw unavailable(error) }
+    try {
+      const result = await this.rpc('release', { operationId, customerId, actorId, keys, reclaimExpired, verifiedAbsent, now: this.clock().toISOString() })
+      if (result?.status !== 'RELEASED') throw new CustomerIdentityGuardError('客户联系方式释放结果无法确认。', 'CUSTOMER_IDENTITY_RELEASE_UNKNOWN', 503)
+      return result
+    } catch (error) { throw unavailable(error) }
   }
 }
 

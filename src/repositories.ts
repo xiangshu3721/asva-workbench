@@ -318,9 +318,9 @@ export function createLocalRepository(): AsvaRepository {
       assertCustomerManager(actor)
       validateManualCustomer(input)
       const draft = input.situation.trim() ? extractLocalProfile(input.situation, emptyProfile('preview')) : { updates: [] }
-      const identity = resolveCustomerIdentity(database.customers, input)
       const visible = scopedDatabase(database, actor)
-      return { duplicates: customerDuplicates(visible, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: draft.updates }
+      const visibleIdentity = resolveCustomerIdentity(visible.customers, input)
+      return { duplicates: customerDuplicates(visible, input), identity: { result: visibleIdentity.result, matched_customer_id: visibleIdentity.matched_customer_id, match_reasons: visibleIdentity.match_reasons, confidence: visibleIdentity.confidence }, updates: draft.updates }
     },
     createCustomer(actorId, input) {
       const database = readDatabase()

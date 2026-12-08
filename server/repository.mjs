@@ -2653,10 +2653,9 @@ export class FeishuRepository {
     const database = await this.loadCustomerSaveContext()
     const visibleDatabase = scope(database, actorId)
     const normalized = validateManualCustomer(input)
-    const identity = resolveCustomerIdentity(database.customers, normalized)
     const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
     // Preview only resolves identity and duplicates. AI extraction must stay outside the customer save critical path.
-    const response = { duplicates: duplicateMatches(visibleDatabase, input), identity: { result: identity.result, matched_customer_id: visibleIdentity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: [] }
+    const response = { duplicates: duplicateMatches(visibleDatabase, input), identity: { result: visibleIdentity.result, matched_customer_id: visibleIdentity.matched_customer_id, match_reasons: visibleIdentity.match_reasons, confidence: visibleIdentity.confidence }, updates: [] }
     console.info('[ASVA_CUSTOMER_SAVE]', JSON.stringify({ operation: 'customer.preview', operation_id: text(input?.operationId).trim() || undefined, preview_ms: Date.now() - startedAt, result: 'SUCCESS' }))
     return response
   }
@@ -2714,6 +2713,32 @@ export class FeishuRepository {
     if (!visible.customers.some((item) => item.id === customerId)) return null
     return { row, customer: parsed, staff: staffRecords }
   }
+  async reconcileCustomerIdentity(actorId, customerId, operationId, customer, { phone = '', wechat = '', releaseCustomerContacts = false } = {}) {
+    if (!this.customerIdentityGuard?.configured?.() || !operationId || !customerId) return { status: 'DISABLED' }
+    const identityStatus = await this.customerIdentityGuard.status({ operationId, customerId, actorId })
+    if (identityStatus.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的客户或联系方式不一致，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
+    if (identityStatus.status === 'NOT_FOUND') return identityStatus
+    if (identityStatus.reservationStatus === 'COMMITTED') return identityStatus
+    const expectedKeys = this.customerIdentityGuard.identityKeys?.({ phone, wechat }) || []
+    const reservedKeys = identityStatus.keys || []
+    const sameKeys = expectedKeys.length === reservedKeys.length && expectedKeys.every((key) => reservedKeys.some((reserved) => reserved.type === key.type && reserved.hash === key.hash))
+    if (customer && sameKeys) {
+      return this.customerIdentityGuard.commit({ operationId, customerId, actorId, retainKeys: expectedKeys, releaseCustomerContacts })
+    }
+    if (!customer) {
+      const expiresAt = Date.parse(identityStatus.expiresAt || '')
+      if (!Number.isFinite(expiresAt) || expiresAt > Date.now()) return { status: 'RESERVED', recoverable: true, expiresAt: identityStatus.expiresAt || null }
+      await this.customerIdentityGuard.release({ operationId, customerId, actorId, keys: reservedKeys, reclaimExpired: true, verifiedAbsent: true })
+      return { status: 'RELEASED' }
+    }
+    return { status: 'RESERVED', recoverable: false }
+  }
+  async releaseUnstartedCustomerIdentity(claim, actorId) {
+    if (!claim || !this.customerIdentityGuard?.configured?.()) return
+    await this.customerIdentityGuard.release({ operationId: claim.operationId, customerId: claim.customerId, actorId, keys: claim.keys || [] }).catch((error) => {
+      this.audit('RELEASE_CUSTOMER_IDENTITY', claim.customerId, actorId, 'UNKNOWN', error?.code || 'CUSTOMER_IDENTITY_RELEASE_FAILED')
+    })
+  }
   async loadCustomerMutationCollections(customerId) {
     const [enrollmentRows, profileChangeRows] = await Promise.all([
       config.feishu.tables.enrollments ? listRecords(config.feishu.tables.enrollments) : [],
@@ -2733,12 +2758,23 @@ export class FeishuRepository {
     const requestedCustomerId = text(customerId).trim()
     const resolvedCustomerId = requestedCustomerId || customerIdForOperation(normalizedOperationId)
     const context = await this.loadCustomerSaveStatusContext(actorId, resolvedCustomerId)
+    const identityRecovery = await this.reconcileCustomerIdentity(actorId, resolvedCustomerId, normalizedOperationId, context?.customer, {
+      phone: context?.customer?.phone || '',
+      wechat: context?.customer?.wechat || '',
+      releaseCustomerContacts: context?.customer?.id !== customerIdForOperation(normalizedOperationId),
+    })
     if (!context) {
       if (!requestedCustomerId) return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
       throw Object.assign(new Error('客户不存在或无权访问'), { code: 'CUSTOMER_NOT_FOUND', status: 404 })
     }
     const state = context.customer.mutationStates?.[normalizedOperationId]
-    if (!state || state.customerId !== resolvedCustomerId) return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
+    if (!state || state.customerId !== resolvedCustomerId) {
+      if (identityRecovery.status === 'COMMITTED') {
+        const database = { staff: context.staff, customers: [context.customer], appointments: [], sessions: [], followups: [], products: [], enrollments: [], profileChanges: [], sourceRecords: [], evidenceItems: [], profileUpdateProposals: [], evidenceConflicts: [], _rows: { customers: [context.row] } }
+        return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'COMMITTED', ...publicCustomerMutationDto(database, actorId, resolvedCustomerId, resolvedCustomerId === customerIdForOperation(normalizedOperationId), normalizedOperationId), resultSnapshotAvailable: true }
+      }
+      return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
+    }
     const response = { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: state.status, updatedAt: state.updatedAt || null, customer: null }
     if (state.status !== 'PERSISTED' && state.status !== 'COMMITTED') return response
     if (state.status === 'COMMITTED') {
@@ -2806,6 +2842,7 @@ export class FeishuRepository {
     let phase = 'CONTEXT'
     let writeStarted = false
     let commitMode = 'NONE'
+    let identityClaim = null
     try {
       const identityStartedAt = Date.now()
       // Customer creation must see recent writes: a retry after a lost response
@@ -2818,6 +2855,19 @@ export class FeishuRepository {
       const inputHash = mutationPayloadHash(input)
       if (existing && operationId) {
         const previousMutation = existing.mutationStates?.[operationId]
+        if (this.customerIdentityGuard?.configured?.()) {
+          const identityRecovery = await this.reconcileCustomerIdentity(actorId, existing.id, operationId, existing, { phone: normalized.phone, wechat: normalized.wechat })
+          if (identityRecovery.status === 'COMMITTED' && (!previousMutation || previousMutation.status !== 'COMMITTED')) {
+            const mutationWrite = await this.persistCustomerMutationState(database, existing.id, operationId, {
+              kind: 'CREATE', status: 'COMMITTED', payloadHash: inputHash, enrollmentStatus: 'COMPLETED', enrollmentDrafts: [], enrollmentErrorCode: '', updatedAt: now(),
+            })
+            const recovered = mutationWrite ? await this.loadCustomerAfterWrite(mutationWrite, existing.id, database) : database
+            result = 'RECOVERED_IDENTITY_COMMIT'
+            return compactResponse
+              ? publicCustomerMutationDto(recovered, actorId, existing.id, false, operationId)
+              : Object.assign(scope(recovered, actorId), { createdCustomerId: existing.id, customerCreated: false })
+          }
+        }
         if (!previousMutation) throw Object.assign(new Error('保存结果暂时无法确认，请查询原操作状态后再继续。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409 })
         if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
         if (previousMutation.status === 'FAILED') throw confirmedMutationFailureError()
@@ -2875,6 +2925,7 @@ export class FeishuRepository {
         if (['production', 'staging'].includes(config.appEnv) && !this.customerIdentityGuard?.configured?.()) throw Object.assign(new Error('客户联系方式唯一性存储尚未配置，已停止保存。'), { status: 503, code: 'CUSTOMER_IDENTITY_STORE_UNCONFIGURED' })
         if (this.customerIdentityGuard?.configured?.()) {
           const claim = await this.customerIdentityGuard.claim({ operationId: operationId || traceOperationId, customerId, actorId, phone: normalized.phone, wechat: normalized.wechat })
+          if (claim.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的联系方式已变化，请使用新的操作编号。'), { status: 409, code: 'CUSTOMER_SAVE_OPERATION_CONFLICT' })
           if (claim.status === 'DUPLICATE' || claim.status === 'CONFLICT') {
             const claimMatches = duplicateMatches(visibleDatabase, input, { contactOnly: true })
             const matchedBy = new Set(claimMatches.map((item) => item.matchedBy))
@@ -2885,7 +2936,7 @@ export class FeishuRepository {
                     : '联系方式已被系统占用，无法查看已有客户。'
             throw Object.assign(new Error(message), { status: 409, code: claim.status === 'CONFLICT' ? 'IDENTITY_CONFLICT' : 'CUSTOMER_DUPLICATE', matches: claimMatches, identity: { result: claim.status === 'CONFLICT' ? 'CONFLICT' : 'EXACT_MATCH', match_reasons: claim.status === 'CONFLICT' ? ['PHONE_WECHAT_CONFLICT'] : ['CONTACT_RESERVED'], confidence: 1 } })
           }
-          if (claim.status === 'IDEMPOTENT') throw Object.assign(new Error('保存结果暂时无法确认，请查询原操作状态后再继续。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409 })
+          identityClaim = claim
         }
         const mutationStates = operationId ? { [operationId]: { operationId, kind: 'CREATE', customerId, status: 'PERSISTED', payloadHash: inputHash, enrollmentStatus: hasEnrollments ? 'PENDING' : 'COMPLETED', enrollmentDrafts: normalizeMutationEnrollments(input.enrollments).items, updatedAt: createdAt } } : {}
         automaticProfilePending = automaticProfile.status === 'PENDING' ? automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_SAVE') : null
@@ -2916,7 +2967,7 @@ export class FeishuRepository {
         timings.customer_write_ms = timings.write_ack_ms + timings.readback_ms
         if (this.customerIdentityGuard?.configured?.()) {
           try {
-            await this.customerIdentityGuard.commit({ operationId: operationId || traceOperationId, customerId })
+            await this.customerIdentityGuard.commit({ operationId: operationId || traceOperationId, customerId, actorId })
           } catch (error) {
             throw Object.assign(new Error('客户已写入，但联系方式唯一性提交结果暂时无法确认，请稍后查询或重试。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409, cause: error })
           }
@@ -2970,6 +3021,7 @@ export class FeishuRepository {
         : Object.assign(scope(latest, actorId), { createdCustomerId: customerId, customerCreated: !existing })
       return { ...response, automaticProfile, ...(hasEnrollments ? { enrollmentStatus: 'PENDING', enrollmentMessage: '客户已保存，课程正在同步' } : {}) }
     } catch (error) {
+      if (identityClaim && error?.writeDispatched === false) await this.releaseUnstartedCustomerIdentity(identityClaim, actorId)
       if (!writeStarted && error instanceof FeishuUnavailableError && error.writeDispatched !== true) {
         // Only failures raised before the write request left the process are
         // definitively "not started". Timeouts or lost responses after the
@@ -3006,18 +3058,31 @@ export class FeishuRepository {
     const operationId = text(input?.operationId).trim()
     const inputHash = mutationPayloadHash(input)
     const previousMutation = operationId ? current.mutationStates?.[operationId] : null
+    const phoneProvided = Object.prototype.hasOwnProperty.call(input || {}, 'phone')
+    const wechatProvided = Object.prototype.hasOwnProperty.call(input || {}, 'wechat')
+    const requestedPhone = phoneProvided ? normalizePhone(input.phone) : normalizePhone(current.phone)
+    const requestedWechat = wechatProvided ? normalizeWechat(input.wechat) : normalizeWechat(current.wechat)
+    const contactChangeRequested = (phoneProvided && requestedPhone !== normalizePhone(current.phone)) || (wechatProvided && requestedWechat !== normalizeWechat(current.wechat))
     if (previousMutation) {
       if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
       if (previousMutation.status === 'FAILED') throw confirmedMutationFailureError()
-      if (previousMutation.status !== 'COMMITTED') throw incompleteMutationError(previousMutation)
+      if (previousMutation.status !== 'COMMITTED') {
+        if (previousMutation.status === 'PERSISTED' && contactChangeRequested && this.customerIdentityGuard?.configured?.()) {
+          const identityRecovery = await this.reconcileCustomerIdentity(actorId, customerId, operationId, current, { phone: requestedPhone, wechat: requestedWechat, releaseCustomerContacts: true })
+          if (identityRecovery.status === 'COMMITTED') {
+            const mutationWrite = await this.persistCustomerMutationState(database, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, updatedAt: now() })
+            const recovered = mutationWrite ? await this.loadCustomerAfterWrite(mutationWrite, customerId, database) : database
+            return compactResponse ? publicCustomerMutationDto(recovered, actorId, customerId, false, operationId) : scope(recovered, actorId)
+          }
+        }
+        throw incompleteMutationError(previousMutation)
+      }
       return compactResponse ? publicCustomerMutationDto(database, actorId, customerId, false, operationId) : scope(database, actorId)
     }
     assertMentorAssignmentAuthority(database, actorId, input.profileUpdates)
     validateEnrollmentDrafts(database, input.enrollments)
-    const phoneProvided = Object.prototype.hasOwnProperty.call(input || {}, 'phone')
-    const wechatProvided = Object.prototype.hasOwnProperty.call(input || {}, 'wechat')
-    const phoneChanged = phoneProvided && String(input.phone || '').trim() !== String(current.phone || '').trim()
-    const wechatChanged = wechatProvided && String(input.wechat || '').trim() !== String(current.wechat || '').trim()
+    const phoneChanged = phoneProvided && requestedPhone !== normalizePhone(current.phone)
+    const wechatChanged = wechatProvided && requestedWechat !== normalizeWechat(current.wechat)
     const nextPhone = phoneProvided ? input.phone : current.phone
     const nextWechat = wechatProvided ? input.wechat : current.wechat
     if (phoneChanged || wechatChanged) {
@@ -3036,10 +3101,31 @@ export class FeishuRepository {
     const identity = resolveCustomerIdentity(database.customers.filter((item) => item.id !== customerId), normalized)
     if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT' })
     if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已绑定其他客户，不能覆盖。'), { status: 409, code: 'CUSTOMER_DUPLICATE' })
+    let identityClaim = null
+    const identityOperationId = operationId || (phoneChanged || wechatChanged ? stableOperationId(`${customerId}:${normalized.phone}:${normalizeWechat(normalized.wechat)}`, 'CUS-CONTACT') : '')
+    if (phoneChanged || wechatChanged) {
+      if (['production', 'staging'].includes(config.appEnv) && !this.customerIdentityGuard?.configured?.()) throw Object.assign(new Error('客户联系方式唯一性存储尚未配置，已停止修改。'), { status: 503, code: 'CUSTOMER_IDENTITY_STORE_UNCONFIGURED' })
+      if (this.customerIdentityGuard?.configured?.()) {
+        const claim = await this.customerIdentityGuard.claim({ operationId: identityOperationId, customerId, actorId, phone: normalized.phone, wechat: normalized.wechat })
+        if (claim.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的联系方式已变化，请使用新的操作编号。'), { status: 409, code: 'CUSTOMER_SAVE_OPERATION_CONFLICT' })
+        if (claim.status === 'DUPLICATE' || claim.status === 'CONFLICT') throw Object.assign(new Error(claim.status === 'CONFLICT' ? '手机号和微信号分别匹配到了不同客户，请人工确认。' : '该联系方式已绑定其他客户，不能覆盖。'), { status: 409, code: claim.status === 'CONFLICT' ? 'IDENTITY_CONFLICT' : 'CUSTOMER_DUPLICATE' })
+        identityClaim = claim
+      }
+    }
     const identityUpdates = []
     if (normalizePhone(current.phone) !== normalized.phone) identityUpdates.push({ field: 'phone', value: normalized.phone, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
     if (normalizeWechat(current.wechat) !== normalizeWechat(normalized.wechat)) identityUpdates.push({ field: 'wechat', value: normalized.wechat, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
-    if (identityUpdates.length) await persistCustomerProfile(database, customerId, normalizeProfileUpdates(identityUpdates, current, true), undefined, actorId)
+    try {
+      if (identityUpdates.length) await persistCustomerProfile(database, customerId, normalizeProfileUpdates(identityUpdates, current, true), undefined, actorId)
+      if (identityClaim) {
+        const retainKeys = identityClaim.keys || this.customerIdentityGuard.identityKeys?.({ phone: normalized.phone, wechat: normalized.wechat }) || []
+        const committed = await this.customerIdentityGuard.commit({ operationId: identityOperationId, customerId, actorId, retainKeys, releaseCustomerContacts: true })
+        if (committed?.status === 'OPERATION_CONFLICT') throw Object.assign(new Error('同一操作编号对应的联系方式已变化，请使用新的操作编号。'), { status: 409, code: 'CUSTOMER_SAVE_OPERATION_CONFLICT' })
+      }
+    } catch (error) {
+      if (identityClaim && error?.writeDispatched === false) await this.releaseUnstartedCustomerIdentity(identityClaim, actorId)
+      throw error
+    }
     const nicknameChanged = normalized.nickname !== current.name
     const notesChanged = situationProvided && normalized.situation !== String(current.notes || '').trim()
     const previousIntroducer = current.referrerName || ''

@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   createAfterWriteFailure: null,
   readbackFailures: 0,
   commitUpdateFailures: 0,
+  updateFailure: null,
 }))
 
 const clone = (value) => typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value))
@@ -69,6 +70,7 @@ vi.mock('./feishu.mjs', async () => {
     },
     updateRecord: async (tableId, recordId, fields) => {
       state.updateCalls.push([tableId, recordId])
+      if (state.updateFailure) throw state.updateFailure
       // R048.11: 仅拦截 COMMITTED 状态写入,允许 PERSISTED 写入通过
       // 因为现在 PERSISTED 写入是同步的,必须成功
       if (state.commitUpdateFailures > 0) {
@@ -125,6 +127,7 @@ const seed = () => {
   state.createAfterWriteFailure = null
   state.readbackFailures = 0
   state.commitUpdateFailures = 0
+    state.updateFailure = null
   const put = (tableId, recordId, values) => table(tableId).set(recordId, { record_id: recordId, fields: fields(tableId === state.tableIds.customers ? 'customers' : tableId === state.tableIds.staff ? 'staff' : tableId === state.tableIds.products ? 'products' : tableId === state.tableIds.enrollments ? 'enrollments' : 'profileChanges', values) })
   put(state.tableIds.staff, 'rec-staff-1', { staff_id: 'MENTOR-1', nickname: 'P0 导师', permission_role: 'MENTOR', status: 'ACTIVE', login_enabled: true })
   put(state.tableIds.staff, 'rec-staff-2', { staff_id: 'MENTOR-2', nickname: 'P0 其他导师', permission_role: 'MENTOR', status: 'ACTIVE', login_enabled: true })
@@ -161,6 +164,50 @@ const input = (operationId, overrides = {}) => ({
   enrollments: [],
   ...overrides,
 })
+
+function createSyntheticIdentityGuard({ failCommit = false } = {}) {
+  const rows = new Map()
+  const keyFor = (type, value) => `${type}:${String(value || '').trim().toLowerCase()}`
+  const keysFor = ({ phone = '', wechat = '' } = {}) => [['phone', phone], ['wechat', wechat]].filter(([, value]) => value).map(([type, value]) => ({ type, hash: keyFor(type, value) }))
+  const sameKeys = (left, right) => left.length === right.length && left.every((key) => right.some((other) => other.type === key.type && other.hash === key.hash))
+  return {
+    rows,
+    configured: () => true,
+    identityKeys: keysFor,
+    async claim({ operationId, customerId, actorId, phone, wechat }) {
+      const keys = keysFor({ phone, wechat })
+      const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
+      if (operationRows.length) {
+        const operationKeys = [...new Map([...operationRows, ...[...rows.values()].filter((row) => row.customerId === customerId && row.status === 'COMMITTED')].map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
+        if (operationRows.some((row) => row.customerId !== customerId || row.actorId !== actorId) || !sameKeys(operationKeys, keys)) return { status: 'OPERATION_CONFLICT' }
+        return { status: 'IDEMPOTENT', reservationStatus: operationRows.every((row) => row.status === 'COMMITTED') ? 'COMMITTED' : 'RESERVED', operationId, customerId, keys }
+      }
+      const conflicts = keys.map((key) => [...rows.values()].find((row) => row.type === key.type && row.hash === key.hash && (row.customerId !== customerId || row.status === 'RESERVED'))).filter(Boolean)
+      if (conflicts.length) return { status: new Set(conflicts.map((row) => row.customerId)).size > 1 ? 'CONFLICT' : 'DUPLICATE', matches: conflicts.map((row) => ({ type: row.type, customerId: row.customerId })) }
+      for (const key of keys) if (![...rows.values()].some((row) => row.type === key.type && row.hash === key.hash)) rows.set(`${key.type}:${key.hash}`, { ...key, operationId, customerId, actorId, status: 'RESERVED' })
+      return { status: 'CLAIMED', operationId, customerId, keys }
+    },
+    async status({ operationId, customerId, actorId }) {
+      const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
+      if (operationRows.some((row) => row.customerId !== customerId || row.actorId !== actorId)) return { status: 'OPERATION_CONFLICT' }
+      if (!operationRows.length) return { status: 'NOT_FOUND' }
+      const keys = [...new Map([...operationRows, ...[...rows.values()].filter((row) => row.customerId === customerId && row.status === 'COMMITTED')].map((row) => [`${row.type}:${row.hash}`, { type: row.type, hash: row.hash }])).values()]
+      return { status: 'FOUND', reservationStatus: operationRows.every((row) => row.status === 'COMMITTED') ? 'COMMITTED' : 'RESERVED', keys }
+    },
+    async commit({ operationId, customerId, actorId, retainKeys = [], releaseCustomerContacts = false }) {
+      if (failCommit) { failCommit = false; throw Object.assign(new Error('synthetic commit unavailable'), { code: 'CUSTOMER_IDENTITY_STORE_UNAVAILABLE' }) }
+      const operationRows = [...rows.values()].filter((row) => row.operationId === operationId)
+      if (operationRows.some((row) => row.customerId !== customerId || row.actorId !== actorId)) return { status: 'OPERATION_CONFLICT' }
+      for (const row of operationRows) row.status = 'COMMITTED'
+      if (releaseCustomerContacts) for (const [id, row] of rows) if (row.customerId === customerId && row.status === 'COMMITTED' && !retainKeys.some((key) => key.type === row.type && key.hash === row.hash)) rows.delete(id)
+      return { status: 'COMMITTED' }
+    },
+    async release({ operationId, customerId, actorId, keys = [] }) {
+      for (const [id, row] of rows) if (row.operationId === operationId && row.customerId === customerId && row.actorId === actorId && row.status === 'RESERVED' && (!keys.length || keys.some((key) => key.type === row.type && key.hash === row.hash))) rows.delete(id)
+      return { status: 'RELEASED' }
+    },
+  }
+}
 
 beforeEach(seed)
 afterEach(settle)
@@ -246,6 +293,107 @@ describe('customer save P0 recovery path', () => {
     expect(customerRows()).toHaveLength(1)
   })
 
+  it('releases a reservation when the Customers write was definitely not dispatched', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    state.createFailure = new FeishuUnavailableError('模拟写入前失败', { code: 'FEISHU_NETWORK', retryable: true, writeDispatched: false })
+
+    await expect(repository.createCustomer('MENTOR-1', input('d21-release-before-write'), '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_SAVE_NOT_STARTED' })
+    expect([...guard.rows.values()]).toHaveLength(0)
+  })
+
+  it('keeps a reservation after an unknown write and safely retries the same operation', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const payload = input('d21-unknown-write')
+    state.createFailure = new FeishuUnavailableError('模拟响应未知', { code: 'FEISHU_TIMEOUT', retryable: true, writeDispatched: true })
+
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({ code: 'FEISHU_TIMEOUT' })
+    expect([...guard.rows.values()].every((row) => row.status === 'RESERVED')).toBe(true)
+    await expect(repository.customerSaveStatus('MENTOR-1', '', payload.operationId)).resolves.toMatchObject({ status: 'UNKNOWN', customer: null })
+    expect([...guard.rows.values()].every((row) => row.status === 'RESERVED')).toBe(true)
+    state.createFailure = null
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).resolves.toMatchObject({ createdCustomerId: customerIdForOperation(payload.operationId) })
+    expect([...guard.rows.values()].every((row) => row.status === 'COMMITTED')).toBe(true)
+    expect(customerRows()).toHaveLength(1)
+  })
+
+  it('compensates a Feishu write whose PostgreSQL commit failed', async () => {
+    const guard = createSyntheticIdentityGuard({ failCommit: true })
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const payload = input('d21-commit-retry')
+
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_SAVE_UNKNOWN' })
+    expect(customerRows()).toHaveLength(1)
+    expect([...guard.rows.values()].every((row) => row.status === 'RESERVED')).toBe(true)
+    await expect(repository.customerSaveStatus('MENTOR-1', customerIdForOperation(payload.operationId), payload.operationId)).resolves.toMatchObject({ status: 'PERSISTED', customer: { id: customerIdForOperation(payload.operationId) } })
+    expect([...guard.rows.values()].every((row) => row.status === 'COMMITTED')).toBe(true)
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).resolves.toMatchObject({ createdCustomerId: customerIdForOperation(payload.operationId) })
+    expect([...guard.rows.values()].every((row) => row.status === 'COMMITTED')).toBe(true)
+    expect(customerRows()).toHaveLength(1)
+  })
+
+  it('rejects a reused operationId when its contact set changes', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const payload = input('d21-operation-conflict')
+    state.createFailure = new FeishuUnavailableError('模拟响应未知', { code: 'FEISHU_TIMEOUT', retryable: true, writeDispatched: true })
+    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({ code: 'FEISHU_TIMEOUT' })
+    state.createFailure = null
+
+    await expect(repository.createCustomer('MENTOR-1', { ...payload, phone: '13900000099' }, '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_SAVE_OPERATION_CONFLICT' })
+    expect(customerRows()).toHaveLength(0)
+    expect([...guard.rows.values()].every((row) => row.status === 'RESERVED')).toBe(true)
+  })
+
+  it('reclaims only an expired reservation after a fresh Feishu absence check', async () => {
+    const release = vi.fn(async () => ({ status: 'RELEASED' }))
+    const guard = {
+      configured: () => true,
+      status: async () => ({ status: 'FOUND', reservationStatus: 'RESERVED', expiresAt: new Date(Date.now() - 1_000).toISOString(), keys: [{ type: 'phone', hash: 'phone:expired' }] }),
+      release,
+    }
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    await expect(repository.customerSaveStatus('MENTOR-1', '', 'd21-expired-reservation')).resolves.toMatchObject({ status: 'UNKNOWN', customer: null })
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ reclaimExpired: true, verifiedAbsent: true, keys: [{ type: 'phone', hash: 'phone:expired' }] }))
+  })
+
+  it('moves the durable identity index only after a successful contact update', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await repository.createCustomer('MENTOR-1', input('d21-update-index-create'), '', { compactResponse: true })
+    const oldPhone = '13900000001'
+
+    await repository.updateCustomer('MENTOR-1', created.createdCustomerId, { operationId: 'd21-update-index', nickname: 'P0 合成客户', phone: '13900000011', situation: '' }, { compactResponse: true })
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === `phone:${oldPhone}`)).toBe(false)
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000011' && row.status === 'COMMITTED')).toBe(true)
+  })
+
+  it('keeps the old durable identity when a contact update fails before dispatch', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const repository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await repository.createCustomer('MENTOR-1', input('d21-update-failure-create'), '', { compactResponse: true })
+    state.updateFailure = new FeishuUnavailableError('模拟联系方式更新前失败', { code: 'FEISHU_NETWORK', retryable: true, writeDispatched: false })
+
+    await expect(repository.updateCustomer('MENTOR-1', created.createdCustomerId, { operationId: 'd21-update-failure', nickname: 'P0 合成客户', phone: '13900000012', situation: '' }, { compactResponse: true })).rejects.toMatchObject({ code: 'FEISHU_NETWORK' })
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000001' && row.status === 'COMMITTED')).toBe(true)
+    expect([...guard.rows.values()].some((row) => row.type === 'phone' && row.hash === 'phone:13900000012')).toBe(false)
+  })
+
+  it('serializes create and update contention through the shared identity guard', async () => {
+    const guard = createSyntheticIdentityGuard()
+    const seedRepository = new FeishuRepository({ customerIdentityGuard: guard })
+    const created = await seedRepository.createCustomer('MENTOR-1', input('d21-contention-seed'), '', { compactResponse: true })
+    const updater = new FeishuRepository({ customerIdentityGuard: guard })
+    const creator = new FeishuRepository({ customerIdentityGuard: guard })
+    const results = await Promise.allSettled([
+      updater.updateCustomer('MENTOR-1', created.createdCustomerId, { operationId: 'd21-contention-update', nickname: 'P0 合成客户', phone: '13900000013', situation: '' }, { compactResponse: true }),
+      creator.createCustomer('MENTOR-1', input('d21-contention-create', { nickname: '争抢客户', phone: '13900000013' }), '', { compactResponse: true }),
+    ])
+    expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1)
+    expect(customerRows().filter((row) => String(rowFields(row)['手机号'] || '') === '13900000013')).toHaveLength(1)
+  })
+
   it('does not confuse a visible same-name customer with a hidden exact-contact duplicate', async () => {
     const visibleFields = fields('customers', {
       customer_id: 'CUS-VISIBLE-SAME-NAME',
@@ -275,7 +423,7 @@ describe('customer save P0 recovery path', () => {
     })
 
     const preview = await repository.previewCustomer('MENTOR-1', payload)
-    expect(preview.identity.result).toBe('EXACT_MATCH')
+    expect(preview.identity.result).toBe('POSSIBLE_MATCH')
     expect(preview.duplicates).toHaveLength(1)
     expect(preview.duplicates[0].customer.id).toBe('CUS-VISIBLE-SAME-NAME')
     expect(JSON.stringify(preview)).not.toContain('CUS-HIDDEN-CONTACT')

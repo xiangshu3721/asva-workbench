@@ -38,6 +38,15 @@ describe('Stage 1 Customer Foundation V1', () => {
     expect(database.appointments.some((item) => item.customerId === customer?.id)).toBe(false)
   })
 
+  it('does not expose a cross-mentor matched customer id during local preview', () => {
+    const api = createLocalApi(createLocalRepository())
+    api.createCustomer('staff-admin', { nickname: '跨导师客户', phone: '13900002107', mentorId: 'mentor-li', situation: '', needsFollowup: false })
+    const preview = api.previewCustomer('mentor-zhang', { nickname: '跨导师客户', phone: '13900002107', situation: '', needsFollowup: false })
+    expect(preview.duplicates).toHaveLength(0)
+    expect(preview.identity?.matched_customer_id).toBeNull()
+    expect(preview.identity?.match_reasons).toEqual([])
+  })
+
   it('increments Profile Version and keeps confirmed provenance in Profile Changes', () => {
     const api = createLocalApi(createLocalRepository())
     const created = api.createCustomer('staff-admin', { nickname: '档案客户', phone: '13900002104', situation: '', needsFollowup: false })
