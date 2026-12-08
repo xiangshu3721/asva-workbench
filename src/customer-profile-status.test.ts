@@ -29,6 +29,7 @@ describe('customer profile archive status', () => {
     expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: false })).toBe(true)
     expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'FAILED' })).toBe(true)
     expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'NO_USABLE_OUTPUT' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'DISABLED' })).toBe(true)
     expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'COMPLETED' })).toBe(false)
     expect(shouldOfferManualProfileArchive({ rawNotes: '   ', hasStructuredContent: false })).toBe(false)
   })
