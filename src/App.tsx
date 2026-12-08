@@ -1295,7 +1295,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
       customerId: customer.id,
       // The canonical source text may live in the profile materialization,
       // not in the legacy Customers.notes field.
-      rawText: profileResponse?.profileMaterialization?.rawNotes || customer.notes || '',
+      rawText: profileResponse?.profileMaterialization?.rawNotes || customer.profileMaterialization?.rawNotes || customer.notes || '',
       manualAvailable: props.onDemandAiManualAvailable,
       onSourceWorkspace: props.onSourceWorkspace,
       onCreateSource: props.onCreateSource,
