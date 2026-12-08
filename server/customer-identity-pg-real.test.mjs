@@ -12,9 +12,27 @@ const database = process.env.ASVA_IDENTITY_PG_DATABASE || 'asva_identity_test'
 const user = process.env.ASVA_IDENTITY_PG_USER || process.env.USER || 'postgres'
 let pool
 
-async function rpc(action, payload = {}) {
-  const result = await pool.query('SELECT public.asva_customer_identity_guard($1::jsonb)', [JSON.stringify({ action, table: 'asva_customer_identity_v1', ...payload })])
-  return result.rows[0].asva_customer_identity_guard
+const databaseRoles = new Set(['service_role', 'anon', 'authenticated'])
+const jwtRoles = new Set(['service_role', 'anon', 'authenticated', 'asva_api'])
+
+async function rpc(action, payload = {}, { databaseRole = 'service_role', jwtRole = databaseRole } = {}) {
+  if (!databaseRoles.has(databaseRole) || !jwtRoles.has(jwtRole)) {
+    throw new Error('Unsupported PostgreSQL integration-test role.')
+  }
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(`SET LOCAL ROLE ${databaseRole}`)
+    await client.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role: jwtRole })])
+    const result = await client.query('SELECT public.asva_customer_identity_guard($1::jsonb)', [JSON.stringify({ action, table: 'asva_customer_identity_v1', ...payload })])
+    await client.query('COMMIT')
+    return result.rows[0].asva_customer_identity_guard
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 real('Real PostgreSQL customer identity guard', () => {
@@ -76,5 +94,16 @@ real('Real PostgreSQL customer identity guard', () => {
     await rpc('claim', { operationId: 'pg-owner-op', customerId: 'pg-owner', actorId: 'pg-owner-actor', keys: [{ type: 'phone', hash: 'pg-owner-phone' }], now: '2026-12-08T00:00:00Z' })
     await expect(rpc('status', { operationId: 'pg-owner-op', customerId: 'pg-other', actorId: 'pg-owner-actor', now: '2026-12-08T00:00:01Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
     await expect(rpc('commit', { operationId: 'pg-owner-op', customerId: 'pg-owner', actorId: 'pg-other-actor', now: '2026-12-08T00:00:02Z' })).resolves.toMatchObject({ status: 'OPERATION_CONFLICT' })
+  })
+
+  it('denies RPC execution to anon and authenticated database roles', async () => {
+    const payload = { operationId: 'pg-denied-op', customerId: 'pg-denied-customer', actorId: 'pg-denied-actor', keys: [{ type: 'phone', hash: 'pg-denied-phone' }] }
+    await expect(rpc('claim', payload, { databaseRole: 'anon', jwtRole: 'anon' })).rejects.toMatchObject({ code: '42501' })
+    await expect(rpc('claim', payload, { databaseRole: 'authenticated', jwtRole: 'authenticated' })).rejects.toMatchObject({ code: '42501' })
+  })
+
+  it('rejects a service-role database session with a non-service JWT claim', async () => {
+    const payload = { operationId: 'pg-invalid-claim-op', customerId: 'pg-invalid-claim-customer', actorId: 'pg-invalid-claim-actor', keys: [{ type: 'phone', hash: 'pg-invalid-claim-phone' }] }
+    await expect(rpc('claim', payload, { databaseRole: 'service_role', jwtRole: 'anon' })).rejects.toMatchObject({ code: '42501' })
   })
 })
