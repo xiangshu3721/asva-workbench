@@ -48,7 +48,15 @@ export function featureFlags() {
     automaticProfileArchivingMode: String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || 'off').toLowerCase(),
     automaticProfileArchivingCanary: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_CANARY === 'true',
     automaticProfileArchivingEnabledAtConfigured: Boolean(String(process.env.AUTOMATIC_PROFILE_ARCHIVING_ENABLED_AT || '').trim()),
-    automaticProfileRuntimeConfigComplete: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true' && ['canary', 'production'].includes(String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || '').toLowerCase()),
+    automaticProfileEnvironmentConfigured: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true' && ['canary', 'production'].includes(String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || '').toLowerCase()) && Boolean(String(process.env.AUTOMATIC_PROFILE_ARCHIVING_ENABLED_AT || '').trim()),
+    automaticProfileFunctionEnabled: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true',
+    automaticProfileCanaryConfigValid: ['canary', 'production'].includes(String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || '').toLowerCase()),
+    automaticProfileWorkerStatus: 'UNVERIFIED',
+    automaticProfileCronStatus: 'UNVERIFIED',
+    // Configuration completeness is not proof that CloudBase has a running
+    // function or trigger. Runtime health is deliberately reported as
+    // UNVERIFIED unless a separate authenticated operator check supplies it.
+    automaticProfileRuntimeConfigComplete: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true' && ['canary', 'production'].includes(String(process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || '').toLowerCase()) && Boolean(String(process.env.AUTOMATIC_PROFILE_ARCHIVING_ENABLED_AT || '').trim()),
     // Do not expose customer or mentor identifiers through public health.
     // R048.17: Canary whitelist removed — AUTO is available to all authorized mentors.
   }
