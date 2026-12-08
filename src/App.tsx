@@ -1081,7 +1081,7 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, on
   return <section className="customer-detail-section customer-profile-renderer"><details className="record-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>客户档案</strong><small>{coverageLabel}</small></span><b>{showInitialLoading ? '读取中' : open ? '收起档案' : '展开档案'}</b></summary><div className="record-disclosure-body">{autoStatusMessage && <p className="profile-refresh-note">{autoStatusMessage}</p>}{manualArchiveNeeded && <>
         {hasRawOnly && !autoStatusMessage && <p className="profile-refresh-note">原始资料已保存，但尚未形成结构化客户档案。</p>}
         {manualArchiveAvailable && onArchiveOriginalNotes
-          ? <button className="secondary-button small" type="button" disabled={manualArchiveLoading} onClick={() => void runManualArchive()}>{manualArchiveLoading ? 'AI整理中…' : profile?.autoOrganizeStatus === 'FAILED' ? '手动重新归档' : 'AI整理原始资料'}</button>
+          ? <button className="secondary-button small" type="button" disabled={manualArchiveLoading} onClick={() => void runManualArchive()}>{manualArchiveLoading ? 'AI整理中…' : ['FAILED', 'NO_USABLE_OUTPUT', 'DISABLED'].includes(profile?.autoOrganizeStatus || '') ? '手动重新归档' : 'AI整理原始资料'}</button>
           : <p className="profile-refresh-note">AI手动整理暂未开启。</p>}
         {manualArchiveError && <p className="form-error">{manualArchiveError}</p>}
       </>}{profileContent}{profile && loading && <p className="profile-refresh-note">正在检查后台整理进度，当前档案内容仍可查看。</p>}{autoRefreshExhausted && automaticProfileInProgress && <p className="profile-refresh-note">后台仍在处理，原始资料已保存。稍后重新打开档案，可再次检查最新结果。</p>}{profile && error && <p className="profile-refresh-note">最新档案暂时无法更新，当前内容仍保留。</p>}</div></details></section>
