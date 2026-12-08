@@ -85,10 +85,8 @@ try {
   const phoneCustomer = phoneOnly.customers.find((item) => item.name === phoneOnlyInput.nickname)
   assert(phoneCustomer, 'phone-only Customer create did not read back')
 
-  const nicknamePossible = await call('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_POSSIBLE`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'nickname possible match' }) }, token)
-  assert(nicknamePossible.response.status === 409 && nicknamePossible.payload?.code === 'CUSTOMER_POSSIBLE_MATCH', 'nickname possible match was not surfaced')
-  const nicknameConfirmed = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_CONFIRMED`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'nickname confirmed different person', confirmedNotSame: true, source: prefix }) }, token)
-  assert(nicknameConfirmed.customers.filter((item) => item.name === phoneOnlyInput.nickname).length >= 2, 'nickname confirmation did not create the distinct Customer')
+  const nicknameCreated = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_DIFFERENT_CONTACT`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'same nickname different contact', source: prefix }) }, token)
+  assert(nicknameCreated.customers.filter((item) => item.name === phoneOnlyInput.nickname).length >= 2, 'same nickname with a different contact did not create the distinct Customer')
 
   const wechatOnlyInput = { operationId: `${prefix}_WECHAT`, nickname: `${prefix}_WECHAT_ONLY`, wechat: `${prefix}_WX`, situation: 'Stage 1 WeChat-only identity test', needsFollowup: false, source: prefix, confirmedNotSame: true }
   const wechatOnly = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify(wechatOnlyInput) }, token)

@@ -6,7 +6,7 @@ import { field as mapField, fields as mapFields, read as readField } from './fie
 import { parseDateFromFeishu, serializeDateForFeishu } from './date-contract.mjs'
 import crypto from 'node:crypto'
 import { LoginRateLimiter } from './login-rate-limit.mjs'
-import { contactRequired, normalizePhone as foundationNormalizePhone, normalizeWechat, provenance, resolveCustomerIdentity, validateCustomerContactField, validateCustomerContacts } from '../shared/customer-foundation.mjs'
+import { contactRequired, normalizeNickname, normalizePhone as foundationNormalizePhone, normalizeWechat, provenance, resolveCustomerIdentity, validateCustomerContactField, validateCustomerContacts } from '../shared/customer-foundation.mjs'
 import { customerHistoryPolicy } from './schema-contract.mjs'
 import { AuthCredentialStoreNotConfiguredError, FeishuAuthCredentialRepository, PASSWORD_POLICY_CODES, dummyPasswordHash, generateInitialPassword, hashPassword, validatePassword, verifyPassword } from './password-auth.mjs'
 import { documentFileRef, extractDocument, parseDocumentFileRef } from './document-extractor.mjs'
@@ -29,6 +29,7 @@ import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
 import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
+import { createCustomerIdentityGuard } from './customer-identity-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
 const statusMap = { 待分配: 'WAIT_ASSIGN', 已分配: 'WAIT_FOLLOW_UP', 已联系: 'WAIT_FOLLOW_UP', 待联系: 'WAIT_FOLLOW_UP', 待跟进: 'WAIT_FOLLOW_UP', 已接待: 'WAIT_FEEDBACK', 已完成: 'COMPLETED', FOLLOWING: 'WAIT_FOLLOW_UP' }
@@ -732,8 +733,14 @@ function validateManualCustomer(input) {
 
 function duplicateMatches(database, input, { contactOnly = false } = {}) {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const identity = resolveCustomerIdentity(database.customers, { nickname: contactOnly ? '' : nickname, phone, wechat })
-  return identity.matches.map((item) => ({ customer: item, matchedBy: identity.match_reasons.includes('PHONE_EXACT') ? 'phone' : identity.match_reasons.includes('WECHAT_EXACT') ? 'wechat' : identity.match_reasons.includes('NICKNAME_EXACT') ? 'nickname_exact' : 'nickname_fuzzy' }))
+  return database.customers.flatMap((customer) => {
+    const phoneMatched = Boolean(phone && normalizePhone(customer.phone) === phone)
+    const wechatMatched = Boolean(wechat && normalizeWechat(customer.wechat) === wechat)
+    const nicknameMatched = Boolean(!contactOnly && nickname && normalizeNickname(customer.name) === normalizeNickname(nickname))
+    if (!phoneMatched && !wechatMatched && !nicknameMatched) return []
+    const matchedBy = phoneMatched && wechatMatched ? 'phone_and_wechat' : phoneMatched ? 'phone' : wechatMatched ? 'wechat' : 'nickname_exact'
+    return [{ customer, matchedBy }]
+  })
 }
 
 function activeProduct(database, productId) {
@@ -1195,7 +1202,7 @@ function customerOneLineUnderstandingResponse({ customerId, customerRecord, cont
 }
 
 export class FeishuRepository {
-  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
+  constructor({ authRepository = new FeishuAuthCredentialRepository(), evidenceExtractor = createEvidenceCandidates, dialogueClassifier = classifyDialogue, backgroundArchiveWorker = false, archiveSearch = searchRecords, aiBudgetGuard = createAiBudgetGuard(config.features), customerIdentityGuard = createCustomerIdentityGuard(config.customerIdentity), assessmentStore = null } = {}) { this.queryLogs = []; this.auditLogs = []; this.saveTraces = []; this.evidenceTraces = []; this.sourceSaveTimes = new Map(); this.recentCustomerWrites = new Map(); this.recentSourceWrites = new Map(); this.sourceProcessingLocks = new Map(); this.conflictResolutionLocks = new Map(); this.automaticProfilePendingKeys = new Set(); this.lastKnownGood = null; this.lastKnownGoodByCustomer = new Map(); this.customerWriteQueue = new CustomerWriteQueue(); this.authRepository = authRepository; this.evidenceExtractor = evidenceExtractor; this.dialogueClassifier = dialogueClassifier; this.backgroundArchiveWorker = backgroundArchiveWorker; this.archiveSearch = archiveSearch; this.aiBudgetGuard = aiBudgetGuard; this.customerIdentityGuard = customerIdentityGuard; this.assessmentStore = assessmentStore; this.understandingRefreshInFlight = new Map(); this.oneLineUnderstandingRefreshInFlight = new Map(); this.salesUnderstandingRefreshInFlight = new Map(); this.autoProcessingRecoveryTimer = null; this.autoProcessingRecoveryRunning = false; this.autoRecoveryCircuit = { day: '', count: 0, paused: false }; this.databaseCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.directoryCache = { data: null, savedAt: 0, promise: null, generation: 0 }; this.staffCache = { data: null, savedAt: 0, promise: null, generation: 0 } }
   audit(operation, targetId, operatorId, result = 'SUCCESS', error = '') {
     const entry = { operation, target_id: targetId || '', operator_id: operatorId || '', result, error_code: error ? 'OPERATION_FAILED' : undefined, timestamp: now() }
     this.auditLogs.unshift(entry)
@@ -2644,11 +2651,12 @@ export class FeishuRepository {
   async previewCustomer(actorId, input) {
     const startedAt = Date.now()
     const database = await this.loadCustomerSaveContext()
-    scope(database, actorId)
+    const visibleDatabase = scope(database, actorId)
     const normalized = validateManualCustomer(input)
     const identity = resolveCustomerIdentity(database.customers, normalized)
+    const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
     // Preview only resolves identity and duplicates. AI extraction must stay outside the customer save critical path.
-    const response = { duplicates: duplicateMatches(database, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: [] }
+    const response = { duplicates: duplicateMatches(visibleDatabase, input), identity: { result: identity.result, matched_customer_id: visibleIdentity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: [] }
     console.info('[ASVA_CUSTOMER_SAVE]', JSON.stringify({ operation: 'customer.preview', operation_id: text(input?.operationId).trim() || undefined, preview_ms: Date.now() - startedAt, result: 'SUCCESS' }))
     return response
   }
@@ -2837,18 +2845,16 @@ export class FeishuRepository {
         // signal. Resolve soft matches inside the actor's visible scope so a
         // mentor cannot learn another mentor's customer identity or profile.
         const identity = resolveCustomerIdentity(database.customers, normalized)
-        const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
         const duplicates = duplicateMatches(visibleDatabase, input, { contactOnly: identity.result === 'EXACT_MATCH' || identity.result === 'CONFLICT' })
         const identitySummary = (resolved) => ({ result: resolved.result, match_reasons: resolved.match_reasons, confidence: resolved.confidence })
-        if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary(identity) })
+        if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别对应不同客户，请人工核对。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary(identity) })
         if (identity.result === 'EXACT_MATCH') {
-          const message = duplicates.length
-            ? '该联系方式已匹配到现有客户，请打开原档案更新。'
-            : '该手机号或微信号已被其他客户使用，请联系管理员核对。'
+          const matchedBy = new Set(duplicates.map((item) => item.matchedBy))
+          const message = matchedBy.has('phone_and_wechat') ? '手机号和微信号已对应已有客户。'
+            : matchedBy.has('phone') ? '手机号已被使用。'
+              : matchedBy.has('wechat') ? '微信号已被使用。'
+                : '联系方式已被系统占用，无法查看已有客户。'
           throw Object.assign(new Error(message), { status: 409, code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary(identity) })
-        }
-        if (visibleIdentity.result === 'POSSIBLE_MATCH' && !input.confirmedNotSame) {
-          throw Object.assign(new Error('检测到同名客户，请确认是否为同一人'), { status: 409, code: 'CUSTOMER_POSSIBLE_MATCH', matches: duplicates, identity: identitySummary(visibleIdentity) })
         }
       }
       validateEnrollmentDrafts(database, input.enrollments)
@@ -2866,6 +2872,21 @@ export class FeishuRepository {
         const actor = database.staff.find((item) => item.id === actorId)
         const assignedMentorId = actor?.permissionRole === 'MENTOR' ? actor.id : text(input?.mentorId).trim()
         if (assignedMentorId && !database.staff.some((item) => item.id === assignedMentorId && item.permissionRole === 'MENTOR' && item.status === 'ACTIVE')) throw Object.assign(new Error('所选导师不存在或已停用'), { status: 400, code: 'INVALID_MENTOR_ASSIGNMENT' })
+        if (['production', 'staging'].includes(config.appEnv) && !this.customerIdentityGuard?.configured?.()) throw Object.assign(new Error('客户联系方式唯一性存储尚未配置，已停止保存。'), { status: 503, code: 'CUSTOMER_IDENTITY_STORE_UNCONFIGURED' })
+        if (this.customerIdentityGuard?.configured?.()) {
+          const claim = await this.customerIdentityGuard.claim({ operationId: operationId || traceOperationId, customerId, actorId, phone: normalized.phone, wechat: normalized.wechat })
+          if (claim.status === 'DUPLICATE' || claim.status === 'CONFLICT') {
+            const claimMatches = duplicateMatches(visibleDatabase, input, { contactOnly: true })
+            const matchedBy = new Set(claimMatches.map((item) => item.matchedBy))
+            const message = claim.status === 'CONFLICT' ? '手机号和微信号分别对应不同客户，请人工核对。'
+              : matchedBy.has('phone_and_wechat') ? '手机号和微信号已对应已有客户。'
+                : matchedBy.has('phone') ? '手机号已被使用。'
+                  : matchedBy.has('wechat') ? '微信号已被使用。'
+                    : '联系方式已被系统占用，无法查看已有客户。'
+            throw Object.assign(new Error(message), { status: 409, code: claim.status === 'CONFLICT' ? 'IDENTITY_CONFLICT' : 'CUSTOMER_DUPLICATE', matches: claimMatches, identity: { result: claim.status === 'CONFLICT' ? 'CONFLICT' : 'EXACT_MATCH', match_reasons: claim.status === 'CONFLICT' ? ['PHONE_WECHAT_CONFLICT'] : ['CONTACT_RESERVED'], confidence: 1 } })
+          }
+          if (claim.status === 'IDEMPOTENT') throw Object.assign(new Error('保存结果暂时无法确认，请查询原操作状态后再继续。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409 })
+        }
         const mutationStates = operationId ? { [operationId]: { operationId, kind: 'CREATE', customerId, status: 'PERSISTED', payloadHash: inputHash, enrollmentStatus: hasEnrollments ? 'PENDING' : 'COMPLETED', enrollmentDrafts: normalizeMutationEnrollments(input.enrollments).items, updatedAt: createdAt } } : {}
         automaticProfilePending = automaticProfile.status === 'PENDING' ? automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_SAVE') : null
         const writeValues = { customer_id: customerId, nickname: normalized.nickname, created_by_staff_id: actorId, created_by_name: actor?.name || '', current_mentor_id: assignedMentorId, source: text(input.source).trim() || '管理员手动录入', notes: normalized.situation, current_issue: '', help_expectation: '', current_goal: '', sabc: 'C', is_paid: false, created_at: createdAt, profile_field_meta_json: JSON.stringify({ _profile_version: 1, _fields: initialFields, _automatic_profile_pending: automaticProfilePending, _mutation_states: sanitizeMutationStates(mutationStates) }), profile_schema_version: CUSTOMER_PROFILE_SCHEMA_VERSION, profile_updated_at: createdAt }
@@ -2893,6 +2914,13 @@ export class FeishuRepository {
         current = await this.loadCustomerAfterWrite(writeResult, customerId, current, { delays: [0, 500] })
         timings.readback_ms = Date.now() - readbackStartedAt
         timings.customer_write_ms = timings.write_ack_ms + timings.readback_ms
+        if (this.customerIdentityGuard?.configured?.()) {
+          try {
+            await this.customerIdentityGuard.commit({ operationId: operationId || traceOperationId, customerId })
+          } catch (error) {
+            throw Object.assign(new Error('客户已写入，但联系方式唯一性提交结果暂时无法确认，请稍后查询或重试。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409, cause: error })
+          }
+        }
       }
       if (input.profileUpdates?.length) {
         phase = 'PROFILE'

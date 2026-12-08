@@ -49,6 +49,11 @@ const onDemandAiBudgetCollection = value('ON_DEMAND_AI_BUDGET_COLLECTION')
 const onDemandAiBudgetApiKey = value('CLOUDBASE_APIKEY')
 const onDemandAiBudgetRpcBaseUrl = value('ON_DEMAND_AI_BUDGET_RPC_BASE_URL')
 const onDemandAiBudgetRpcFunction = value('ON_DEMAND_AI_BUDGET_RPC_FUNCTION', 'asva_ai_budget_guard')
+const customerIdentityCollection = value('CUSTOMER_IDENTITY_COLLECTION', 'asva_customer_identity_v1')
+const customerIdentityApiKey = value('CLOUDBASE_APIKEY')
+const customerIdentityHashSecret = value('CUSTOMER_IDENTITY_HASH_SECRET')
+const customerIdentityRpcBaseUrl = value('CUSTOMER_IDENTITY_RPC_BASE_URL')
+const customerIdentityRpcFunction = value('CUSTOMER_IDENTITY_RPC_FUNCTION', 'asva_customer_identity_guard')
 const idSet = (raw) => new Set(String(raw || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean))
 // Temporary acceptance isolation. When enabled, the manual endpoint only
 // accepts an exact ADMIN actor and an exact Source id, both evaluated on the
@@ -122,6 +127,13 @@ export const config = {
     onDemandAiTestScopeEnabled,
     onDemandAiTestAdminActorIds,
     onDemandAiTestSourceIds,
+  },
+  customerIdentity: {
+    collection: customerIdentityCollection,
+    apiKey: customerIdentityApiKey,
+    hashSecret: customerIdentityHashSecret,
+    rpcBaseUrl: customerIdentityRpcBaseUrl,
+    rpcFunction: customerIdentityRpcFunction,
   },
   deepseek: {
     apiKey: value('DEEPSEEK_API_KEY'),

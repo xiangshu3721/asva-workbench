@@ -24,16 +24,15 @@ describe('Stage 1 Customer Foundation V1', () => {
     const api = createLocalApi(createLocalRepository())
     api.createCustomer('staff-admin', { nickname: '手机号客户', phone: '13900002101', situation: '', needsFollowup: false })
     api.createCustomer('staff-admin', { nickname: '微信客户', wechat: 'stage1-wechat-02', situation: '', needsFollowup: false })
-    expect(() => api.createCustomer('staff-admin', { nickname: '新名字', phone: '13900002101', situation: '', needsFollowup: false })).toThrow('联系方式')
-    expect(() => api.createCustomer('staff-admin', { nickname: '另一个名字', phone: '13900002101', wechat: 'STAGE1-WECHAT-02', situation: '', needsFollowup: false })).toThrow('人工确认')
+    expect(() => api.createCustomer('staff-admin', { nickname: '新名字', phone: '13900002101', situation: '', needsFollowup: false })).toThrow('手机号')
+    expect(() => api.createCustomer('staff-admin', { nickname: '另一个名字', phone: '13900002101', wechat: 'STAGE1-WECHAT-02', situation: '', needsFollowup: false })).toThrow('人工核对')
   })
 
-  it('requires explicit confirmation for a same-nickname possible match and never opens an Appointment', () => {
+  it('allows a same-nickname customer with a different contact and never opens an Appointment', () => {
     const api = createLocalApi(createLocalRepository())
     const preview = api.previewCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })
     expect(preview.identity?.result).toBe('POSSIBLE_MATCH')
-    expect(() => api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })).toThrow('可能重复')
-    const database = api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false, confirmedNotSame: true })
+    const database = api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })
     const customer = database.customers.find((item) => item.phone === '13900002103')
     expect(customer).toBeDefined()
     expect(database.appointments.some((item) => item.customerId === customer?.id)).toBe(false)

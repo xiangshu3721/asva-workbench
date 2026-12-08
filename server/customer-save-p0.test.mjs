@@ -187,7 +187,7 @@ describe('customer save P0 recovery path', () => {
     }
   })
 
-  it('returns a confirmable possible-match result for same-name customers with different contacts', async () => {
+  it('creates a same-name customer when both contacts are different', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-SAME-NAME',
       nickname: '盼盼',
@@ -205,21 +205,45 @@ describe('customer save P0 recovery path', () => {
       wechat: 'panpan_new',
     })
 
-    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
-      code: 'CUSTOMER_POSSIBLE_MATCH',
-      status: 409,
-      identity: { result: 'POSSIBLE_MATCH' },
-      matches: [expect.objectContaining({
-        matchedBy: 'nickname_exact',
-        customer: expect.objectContaining({ id: 'CUS-SAME-NAME', name: '盼盼' }),
-      })],
-    })
-    expect(customerRows()).toHaveLength(1)
-
-    const confirmed = await repository.createCustomer('MENTOR-1', { ...payload, confirmedNotSame: true }, '', { compactResponse: true })
-    expect(confirmed.customerCreated).toBe(true)
-    expect(confirmed.createdCustomerId).not.toBe('CUS-SAME-NAME')
+    const created = await repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })
+    expect(created.customerCreated).toBe(true)
+    expect(created.createdCustomerId).not.toBe('CUS-SAME-NAME')
     expect(customerRows()).toHaveLength(2)
+  })
+
+  it('reports the exact contact field and exposes only visible matching profiles', async () => {
+    table(state.tableIds.customers).set('rec-phone', { record_id: 'rec-phone', fields: fields('customers', { customer_id: 'CUS-PHONE', nickname: '手机号客户', phone: '13800000004', current_mentor_id: 'MENTOR-1', created_by_staff_id: 'MENTOR-1' }) })
+    table(state.tableIds.customers).set('rec-wechat', { record_id: 'rec-wechat', fields: fields('customers', { customer_id: 'CUS-WECHAT', nickname: '微信客户', wechat: 'identity_wechat', current_mentor_id: 'MENTOR-1', created_by_staff_id: 'MENTOR-1' }) })
+    table(state.tableIds.customers).set('rec-both', { record_id: 'rec-both', fields: fields('customers', { customer_id: 'CUS-BOTH', nickname: '双联系方式客户', phone: '13800000007', wechat: 'both_identity', current_mentor_id: 'MENTOR-1', created_by_staff_id: 'MENTOR-1' }) })
+    const repository = new FeishuRepository()
+    await expect(repository.createCustomer('MENTOR-1', input('p0-phone-message', { nickname: '新客户', phone: '13800000004', wechat: 'new_wechat' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_DUPLICATE', message: '手机号已被使用。', matches: [expect.objectContaining({ matchedBy: 'phone', customer: expect.objectContaining({ id: 'CUS-PHONE' }) })] })
+    await expect(repository.createCustomer('MENTOR-1', input('p0-wechat-message', { nickname: '新客户', phone: '13800000005', wechat: 'identity_wechat' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_DUPLICATE', message: '微信号已被使用。', matches: [expect.objectContaining({ matchedBy: 'wechat', customer: expect.objectContaining({ id: 'CUS-WECHAT' }) })] })
+    await expect(repository.createCustomer('MENTOR-1', input('p0-conflict-message', { nickname: '新客户', phone: '13800000004', wechat: 'identity_wechat' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'IDENTITY_CONFLICT', message: '手机号和微信号分别对应不同客户，请人工核对。' })
+    await expect(repository.createCustomer('MENTOR-1', input('p0-both-message', { nickname: '新客户', phone: '13800000007', wechat: 'both_identity' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'CUSTOMER_DUPLICATE', message: '手机号和微信号已对应已有客户。', matches: [expect.objectContaining({ matchedBy: 'phone_and_wechat', customer: expect.objectContaining({ id: 'CUS-BOTH' }) })] })
+  })
+
+  it('uses a shared durable identity guard so concurrent instances cannot create two customers', async () => {
+    const reservations = new Map()
+    const guard = {
+      configured: () => true,
+      claim: async ({ operationId, customerId, phone, wechat }) => {
+        const keys = [['phone', phone], ['wechat', wechat]].filter(([, value]) => value)
+        const conflict = keys.find(([type, value]) => reservations.has(`${type}:${value}`))
+        if (conflict) return { status: 'DUPLICATE', matches: [{ type: conflict[0], customerId: reservations.get(`${conflict[0]}:${conflict[1]}`) }] }
+        for (const [type, value] of keys) reservations.set(`${type}:${value}`, customerId)
+        return { status: 'CLAIMED', operationId }
+      },
+      commit: async ({ operationId }) => ({ status: 'COMMITTED', operationId }),
+    }
+    const first = new FeishuRepository({ customerIdentityGuard: guard })
+    const second = new FeishuRepository({ customerIdentityGuard: guard })
+    const results = await Promise.allSettled([
+      first.createCustomer('MENTOR-1', input('p0-concurrent-a', { phone: '13800000006', wechat: 'concurrent_identity' }), '', { compactResponse: true }),
+      second.createCustomer('MENTOR-1', input('p0-concurrent-b', { phone: '13800000006', wechat: 'concurrent_identity' }), '', { compactResponse: true }),
+    ])
+    expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1)
+    expect(results.find((item) => item.status === 'rejected')?.reason).toMatchObject({ code: 'CUSTOMER_DUPLICATE' })
+    expect(customerRows()).toHaveLength(1)
   })
 
   it('does not confuse a visible same-name customer with a hidden exact-contact duplicate', async () => {
@@ -249,6 +273,12 @@ describe('customer save P0 recovery path', () => {
       phone: '13700000001',
       wechat: 'panpan_new',
     })
+
+    const preview = await repository.previewCustomer('MENTOR-1', payload)
+    expect(preview.identity.result).toBe('EXACT_MATCH')
+    expect(preview.duplicates).toHaveLength(1)
+    expect(preview.duplicates[0].customer.id).toBe('CUS-VISIBLE-SAME-NAME')
+    expect(JSON.stringify(preview)).not.toContain('CUS-HIDDEN-CONTACT')
 
     await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
       code: 'CUSTOMER_DUPLICATE',
