@@ -97,6 +97,8 @@ describe('customer profile archive status', () => {
   it('explains completed extraction separately from information still awaiting confirmation', () => {
     expect(automaticProfileStatusMessage('REVIEW_REQUIRED', 1)).toBe('AI整理已完成，档案已更新；另有 1 条信息待核实。')
     expect(automaticProfileStatusMessage('COMPLETED', 0)).toBe('AI整理完成，档案已更新。')
+    expect(automaticProfileStatusMessage('DISABLED', 0)).toContain('可使用手动整理')
+    expect(automaticProfileStatusMessage('NOT_REQUIRED', 0)).toBe('')
     expect(automaticProfileStatusMessage('NOT_STARTED', 0, true)).toContain('等待后台开始整理')
     expect(automaticProfileStatusMessage('FAILED', 0, false, false)).toContain('查看详情')
   })
