@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_sha:
-        description: Optional fixed release candidate SHA; only the approved task-one candidate is accepted.
+        description: Optional fixed release candidate SHA; only approved candidates are accepted.
         required: false
         default: ''
 
@@ -33,7 +33,10 @@ jobs:
       - name: Validate fixed release candidate
         if: inputs.candidate_sha != ''
         run: |
-          test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          case "${{ inputs.candidate_sha }}" in
+            76427a4978d603cf4cba9f182cb73737f3067467|511a53068d5c3645275a50bc3a9f78b4d0494735) ;;
+            *) exit 1 ;;
+          esac
           test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
       - name: Setup Node
         uses: actions/setup-node@v4
