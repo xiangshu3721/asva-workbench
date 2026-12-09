@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: asva-production-postgres-migrations
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   preview:
