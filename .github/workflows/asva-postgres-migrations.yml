@@ -1,6 +1,11 @@
 name: ASVA Production PostgreSQL Migrations (manual)
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/asva-postgres-migrations.yml'
+      - 'cloudbase/migrations/*.sql'
   workflow_dispatch:
     inputs:
       operation:
