@@ -46,6 +46,12 @@ jobs:
       - name: Log in to the fixed CloudBase environment
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
 
+      - name: Inspect remote PostgreSQL migration history
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
+
+      - name: Preview pending PostgreSQL migrations
+        run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json
+
       - name: Verify identity, production target, rollback baseline, and current health
         run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
 
@@ -56,6 +62,14 @@ jobs:
       - name: Require explicit deployment confirmation
         if: inputs.operation == 'deploy'
         run: test "${{ inputs.confirm }}" = "DEPLOY_ASVA_API"
+
+      - name: Apply pending PostgreSQL migrations before API deployment
+        if: inputs.operation == 'deploy'
+        run: tcb db pg migration up -e "$TCB_ENV_ID" --json
+
+      - name: Verify PostgreSQL migration history after apply
+        if: inputs.operation == 'deploy'
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
 
       - name: Deploy asva-api code only and verify health
         if: inputs.operation == 'deploy'
@@ -69,5 +83,6 @@ jobs:
             echo '- Operation: ${{ inputs.operation }}'
             echo '- Target: asva-api only'
             echo '- Environment: production'
+            echo '- Pending PostgreSQL migrations: previewed; applied before API deployment only when operation=deploy'
             echo '- Worker, triggers, routes, and environment variables: not modified'
           } >> "$GITHUB_STEP_SUMMARY"
