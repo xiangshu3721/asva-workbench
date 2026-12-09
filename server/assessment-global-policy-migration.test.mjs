@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const migrationSql = readFileSync(new URL('../cloudbase/migrations/20261204200000_v151_global_assessment_ai_default.sql', import.meta.url), 'utf8')
+const migrationSql = readFileSync(new URL('../cloudbase/migrations/20261204200000_v_one_five_one_global_assessment_ai_default.sql', import.meta.url), 'utf8')
 
 describe('ASVA global assessment AI policy migration', () => {
   it('seeds one consultation-only policy for all customers', () => {

@@ -50,6 +50,8 @@ tcb login --cloudbase-api-key <key> -e <envId>
 
 CloudBase API 不会随合并自动发布。Pages 成功后，仍须在受保护的 `cloudbase-production` Environment 中按以下顺序人工运行 `Release ASVA API (manual)`：
 
+生产 API 发布前必须先通过 PostgreSQL 迁移审计：工作流使用 CloudBase CLI 3.8.1 的 `migration list`、系统目录只读审计和 `migration up --dry-run`，按真实远端历史与 schema 证据生成对账结果。任何未对账迁移、远端孤儿迁移、文件名冲突或 dry-run 不一致都会阻断 API 发布。API 发布工作流不执行 `migration up`；生产迁移和历史校准必须作为独立、经过审批的运维操作完成。
+
 1. 先以 `verify` 读取并验证现有 `asva-api`、回滚基线和健康检查；失败即停止。
 2. 确认本次 `master` SHA 与已审查的 PR 合并 SHA 一致，并保留上述关闭态配置与 `asva-ai-archive` 的暂停 Cron。
 3. 获得生产审批后，以 `deploy` 和确认文本 `DEPLOY_ASVA_API` 发布 **asva-api 代码**；它不会发布 Worker、恢复 Cron、变更触发器或环境变量。

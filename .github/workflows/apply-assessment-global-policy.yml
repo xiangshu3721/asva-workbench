@@ -70,7 +70,7 @@ jobs:
           NODE
 
       - name: Apply global assessment AI policy migration
-        run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat cloudbase/migrations/20261204200000_v151_global_assessment_ai_default.sql)" --json
+        run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat cloudbase/migrations/20261204200000_v_one_five_one_global_assessment_ai_default.sql)" --json
 
       - name: Verify global policy is active
         run: |

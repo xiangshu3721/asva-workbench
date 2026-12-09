@@ -8,7 +8,7 @@ import { getCurrentCallId, consumeCallUsage, recordCallUsage, extractTokensFromP
 describe('R048.14 final fixes', () => {
   describe('PG V2 migration CHECK constraint', () => {
     it('V2 migration SQL drops old CHECK and adds new constraint for counter semantics', () => {
-      const sql = readFileSync(new URL('../cloudbase/migrations/20261122160000_asva_ai_budget_v2_limits_and_monitoring.sql', import.meta.url), 'utf8')
+      const sql = readFileSync(new URL('../cloudbase/migrations/20261122160000_asva_ai_budget_v_two_limits_and_monitoring.sql', import.meta.url), 'utf8')
       // Must drop old constraint before adding new one
       expect(sql).toContain('DROP CONSTRAINT IF EXISTS asva_ai_budget_v1_active_check')
       // New constraint must allow 0..2 for counter semantics

@@ -34,98 +34,38 @@ jobs:
       - name: Install pinned CloudBase CLI
         run: npm install --global @cloudbase/cli@3.8.1
 
+      - name: Verify CloudBase CLI version
+        run: test "$(tcb --version | sed -n '1p')" = 'CloudBase CLI 3.8.1'
+
       - name: Log in to the fixed CloudBase production environment
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
 
       - name: Validate CloudBase migration filenames
-        shell: bash
-        run: |
-          shopt -s nullglob
-          files=(cloudbase/migrations/*.sql)
-          if [ "\${#files[@]}" -eq 0 ]; then
-            echo "No SQL migrations found" >&2
-            exit 1
-          fi
-          for file in "\${files[@]}"; do
-            name="$(basename "$file")"
-            if [[ ! "$name" =~ ^[0-9]{14}_[a-z_]+\.sql$ ]]; then
-              echo "Invalid CloudBase migration filename: $name" >&2
-              exit 1
-            fi
-          done
-          echo "Validated \${#files[@]} migration filenames."
+        run: node scripts/asva-migration-audit.mjs validate cloudbase/migrations/*.sql
 
       - name: Inspect remote migration history (read-only)
-        run: tcb db pg migration list -e "$TCB_ENV_ID" --remote-only --json
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --remote-only --json > "$RUNNER_TEMP/asva-remote-migration-history.json"
 
       - name: Compare local and remote migration history (read-only)
-        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json > "$RUNNER_TEMP/asva-migration-history.json"
 
       - name: Audit production schema (read-only SQL)
-        shell: bash
         run: |
-          AUDIT_SQL=$(cat <<'SQL'
-          SELECT jsonb_build_object(
-            'relations', (
-              SELECT COALESCE(jsonb_object_agg(name, to_regclass('public.' || name) IS NOT NULL), '{}'::jsonb)
-              FROM (VALUES
-                ('asva_ai_budget_v1'),
-                ('asva_assessment_bindings'),
-                ('asva_assessment_events'),
-                ('asva_assessment_customer_ai_consents'),
-                ('asva_assessment_customer_ai_consent_events'),
-                ('asva_assessment_global_ai_policy'),
-                ('asva_assessment_global_ai_policy_events'),
-                ('asva_customer_identity_v1'),
-                ('asva_customer_identity_operation_v1')
-              ) AS expected(name)
-            ),
-            'columns', (
-              SELECT COALESCE(jsonb_agg(jsonb_build_object(
-                'table', table_name, 'column', column_name, 'type', data_type
-              ) ORDER BY table_name, ordinal_position), '[]'::jsonb)
-              FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name IN (
-                  'asva_ai_budget_v1',
-                  'asva_assessment_bindings',
-                  'asva_assessment_events',
-                  'asva_assessment_customer_ai_consents',
-                  'asva_assessment_global_ai_policy',
-                  'asva_customer_identity_v1',
-                  'asva_customer_identity_operation_v1'
-                )
-            ),
-            'functions', (
-              SELECT COALESCE(jsonb_agg(jsonb_build_object(
-                'signature', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
-                'returns', pg_get_function_result(p.oid),
-                'markers', jsonb_build_object(
-                  'has_assessment_v142', strpos(pg_get_functiondef(p.oid), 'v1.4.2') > 0,
-                  'has_assessment_repair_preview', strpos(pg_get_functiondef(p.oid), 'repair_preview') > 0,
-                  'has_assessment_consent', strpos(pg_get_functiondef(p.oid), 'grant_consent') > 0,
-                  'has_global_ai_policy', strpos(pg_get_functiondef(p.oid), 'GLOBAL_POLICY_ACTIVATED') > 0,
-                  'has_identity_operation', strpos(pg_get_functiondef(p.oid), 'asva_customer_identity_operation_v1') > 0,
-                  'has_ai_budget_queue', strpos(pg_get_functiondef(p.oid), 'recover_expired') > 0
-                )
-              ) ORDER BY p.proname), '[]'::jsonb)
-              FROM pg_proc p
-              JOIN pg_namespace n ON n.oid = p.pronamespace
-              WHERE n.nspname = 'public'
-                AND p.proname IN (
-                  'asva_ai_budget_guard',
-                  'asva_ai_budget_guard_queue',
-                  'asva_customer_identity_guard',
-                  'asva_assessment_guard'
-                )
-            )
-          ) AS asva_production_schema_audit;
-          SQL
-          )
-          tcb db execute -e "$TCB_ENV_ID" --sql "$AUDIT_SQL" --json
+          tcb db execute -e "$TCB_ENV_ID" --sql "$(cat scripts/asva-production-schema-audit.sql)" --json > "$RUNNER_TEMP/asva-production-schema-audit.json"
 
       - name: Preview pending PostgreSQL migrations (read-only)
-        run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json
+        run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json > "$RUNNER_TEMP/asva-migration-preview.json"
+
+      - name: Build migration audit report
+        run: |
+          find cloudbase/migrations -maxdepth 1 -type f -name '*.sql' -print | sort > "$RUNNER_TEMP/asva-migration-files.txt"
+          node scripts/asva-migration-audit.mjs report \
+            --history-file "$RUNNER_TEMP/asva-migration-history.json" \
+            --remote-history-file "$RUNNER_TEMP/asva-remote-migration-history.json" \
+            --preview-file "$RUNNER_TEMP/asva-migration-preview.json" \
+            --schema-file "$RUNNER_TEMP/asva-production-schema-audit.json" \
+            --migration-list "$RUNNER_TEMP/asva-migration-files.txt" \
+            --output-file "$RUNNER_TEMP/asva-migration-report.json"
 
       - name: Publish audit summary
         if: always()
@@ -135,4 +75,14 @@ jobs:
             echo '- Operation: read-only migration history and schema inspection'
             echo '- No production migration was applied'
             echo '- No API code, Worker, Cron, routes, or environment variables were modified'
+            echo '- Evidence remains in runner temporary storage only; it is not uploaded'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce reconciled migration history for release safety
+        run: |
+          node scripts/asva-migration-audit.mjs gate \
+            --history-file "$RUNNER_TEMP/asva-migration-history.json" \
+            --remote-history-file "$RUNNER_TEMP/asva-remote-migration-history.json" \
+            --preview-file "$RUNNER_TEMP/asva-migration-preview.json" \
+            --schema-file "$RUNNER_TEMP/asva-production-schema-audit.json" \
+            --migration-list "$RUNNER_TEMP/asva-migration-files.txt"
