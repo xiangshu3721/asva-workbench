@@ -47,7 +47,22 @@ jobs:
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
 
       - name: Inspect remote PostgreSQL migration history
-        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json | tee "$RUNNER_TEMP/asva-migration-list.json"
+
+      - name: Block release until only the three reviewed ASVA migrations remain pending
+        run: |
+          node - "$RUNNER_TEMP/asva-migration-list.json" <<'NODE'
+          const fs = require('node:fs')
+          const parsed = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+          const data = parsed.data || parsed
+          const pending = (data.merged || []).filter((item) => item.local && !item.remote).map((item) => item.version).sort()
+          const expected = ['20261208120000', '20261208130000', '20261208150000'].sort()
+          if (JSON.stringify(pending) !== JSON.stringify(expected)) {
+            console.error(JSON.stringify({ expectedPendingVersions: expected, actualPendingVersions: pending, remoteTotal: data.remote?.total ?? null }, null, 2))
+            throw new Error('Production migration history is not reconciled. Refusing API deployment.')
+          }
+          console.log('Verified pending migration versions:', pending.join(', '))
+          NODE
 
       - name: Preview pending PostgreSQL migrations
         run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json
