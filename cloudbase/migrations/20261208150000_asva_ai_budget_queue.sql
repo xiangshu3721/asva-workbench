@@ -89,10 +89,23 @@ BEGIN
     IF NOT FOUND OR reservation_row.status <> 'ATTEMPTED' OR reservation_row.updated_at >= requested_now - make_interval(secs => GREATEST(COALESCE((request->>'leaseSeconds')::integer, 150), 60)) THEN
       RETURN jsonb_build_object('recovered', false);
     END IF;
-    UPDATE public.asva_ai_budget_v1 SET status = 'QUEUED', attempted_at = NULL, updated_at = requested_now WHERE id = reservation_row.id;
-    IF control_row.active > 0 THEN UPDATE public.asva_ai_budget_v1 SET active = active - 1, active_operation_id = NULL, updated_at = requested_now WHERE id = 'control'; END IF;
-    IF reservation_row.day IS NOT NULL THEN UPDATE public.asva_ai_budget_v1 SET active = GREATEST(0, active - 1), updated_at = requested_now WHERE id = concat('day:', reservation_row.day::text); END IF;
-    RETURN jsonb_build_object('recovered', true, 'reservation', jsonb_build_object('_id', reservation_row.id, 'operationId', reservation_row.operation_id, 'sourceId', reservation_row.source_id, 'sourceVersion', reservation_row.source_version, 'actorId', reservation_row.actor_id, 'day', reservation_row.day, 'status', 'QUEUED'));
+    -- ATTEMPTED means the provider request may already have been sent. A lease
+    -- expiry cannot prove that the model did not execute, so never requeue it:
+    -- doing so could issue a second billable request for the same operation.
+    -- Keep the reservation and active slot for explicit operator reconciliation.
+    RETURN jsonb_build_object(
+      'recovered', false,
+      'ambiguous', true,
+      'reservation', jsonb_build_object(
+        '_id', reservation_row.id,
+        'operationId', reservation_row.operation_id,
+        'sourceId', reservation_row.source_id,
+        'sourceVersion', reservation_row.source_version,
+        'actorId', reservation_row.actor_id,
+        'day', reservation_row.day,
+        'status', reservation_row.status
+      )
+    );
   ELSE
     RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'AI_BUDGET_QUEUE_ACTION_INVALID';
   END IF;
