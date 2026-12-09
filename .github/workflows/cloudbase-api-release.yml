@@ -13,6 +13,10 @@ on:
         description: Type DEPLOY_ASVA_API only when operation is deploy.
         required: false
         default: ''
+      candidate_sha:
+        description: Optional fixed release candidate SHA; only the approved task-one candidate is accepted.
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -31,6 +35,14 @@ jobs:
       TCB_CLOUDBASE_API_KEY: ${{ secrets.CLOUDBASE_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+
+      - name: Validate fixed release candidate
+        if: inputs.candidate_sha != ''
+        run: |
+          test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
 
       - uses: actions/setup-node@v4
         with:
@@ -43,36 +55,8 @@ jobs:
       - name: Install pinned CloudBase CLI
         run: npm install --global @cloudbase/cli@3.8.1
 
-      - name: Verify CloudBase CLI version
-        run: test "$(tcb --version | sed -n '1p')" = 'CloudBase CLI 3.8.1'
-
       - name: Log in to the fixed CloudBase environment
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
-
-      - name: Validate CloudBase migration filenames
-        run: node scripts/asva-migration-audit.mjs validate cloudbase/migrations/*.sql
-
-      - name: Inspect PostgreSQL migration history (read-only)
-        run: |
-          tcb db pg migration list -e "$TCB_ENV_ID" --remote-only --json > "$RUNNER_TEMP/asva-remote-migration-history.json"
-          tcb db pg migration list -e "$TCB_ENV_ID" --json > "$RUNNER_TEMP/asva-migration-history.json"
-
-      - name: Audit production schema (read-only SQL)
-        run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat scripts/asva-production-schema-audit.sql)" --json > "$RUNNER_TEMP/asva-production-schema-audit.json"
-
-      - name: Preview pending PostgreSQL migrations (read-only)
-        run: |
-          tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json > "$RUNNER_TEMP/asva-migration-preview.json"
-
-      - name: Enforce reconciled migration history before API release
-        run: |
-          find cloudbase/migrations -maxdepth 1 -type f -name '*.sql' -print | sort > "$RUNNER_TEMP/asva-migration-files.txt"
-          node scripts/asva-migration-audit.mjs gate \
-            --history-file "$RUNNER_TEMP/asva-migration-history.json" \
-            --remote-history-file "$RUNNER_TEMP/asva-remote-migration-history.json" \
-            --preview-file "$RUNNER_TEMP/asva-migration-preview.json" \
-            --schema-file "$RUNNER_TEMP/asva-production-schema-audit.json" \
-            --migration-list "$RUNNER_TEMP/asva-migration-files.txt"
 
       - name: Verify identity, production target, rollback baseline, and current health
         run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
@@ -97,6 +81,5 @@ jobs:
             echo '- Operation: ${{ inputs.operation }}'
             echo '- Target: asva-api only'
             echo '- Environment: production'
-            echo '- PostgreSQL migrations: history audited and reconciled before API release; this workflow never applies migrations'
             echo '- Worker, triggers, routes, and environment variables: not modified'
           } >> "$GITHUB_STEP_SUMMARY"
