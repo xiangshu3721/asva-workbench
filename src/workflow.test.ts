@@ -73,11 +73,12 @@ describe('V0.3 appointment workflow and permissions', () => {
     expect(database.appointments.find((item) => item.id === oldAppointmentId)?.status).toBe('COMPLETED')
   })
 
-  it('creates a customer only after duplicate review and optionally creates a Case', () => {
+  it('creates same-name customers when contacts differ and optionally creates a Case', () => {
     const api = createLocalApi(createLocalRepository())
     const preview = api.previewCustomer('staff-admin', { nickname: '林知微', phone: '13800001212', situation: '希望梳理职业方向。', needsFollowup: true })
     expect(preview.duplicates[0]?.matchedBy).toBe('nickname_exact')
-    expect(() => api.createCustomer('staff-admin', { nickname: '林知微', phone: '13800001212', situation: '希望梳理职业方向。', needsFollowup: true })).toThrow('重复')
+    const sameName = api.createCustomer('staff-admin', { nickname: '林知微', phone: '13800001212', situation: '希望梳理职业方向。', needsFollowup: true })
+    expect(sameName.customers.filter((item) => item.name === '林知微')).toHaveLength(2)
     const created = api.createCustomer('staff-admin', { nickname: '顾清弦', wechat: 'gqx-demo', situation: '最近在考虑换行业，希望有人帮我拆解下一步。', needsFollowup: true, mentorId: 'mentor-li', profileUpdates: [{ field: 'current_core_issue', value: '职业方向选择', source: 'AI_INFERENCE', confidence: 0.94 }] })
     const customer = created.customers.find((item) => item.name === '顾清弦')
     expect(customer?.source).toBe('管理员手动录入')

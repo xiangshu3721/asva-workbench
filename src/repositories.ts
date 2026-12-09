@@ -71,8 +71,17 @@ function validateManualCustomer(input: ManualCustomerInput) {
 
 function customerDuplicates(database: Database, input: ManualCustomerInput): CustomerDuplicateMatch[] {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const identity = resolveCustomerIdentity(database.customers, { nickname, phone, wechat })
-  return identity.matches.map((customer) => ({ customer: customer as Customer, matchedBy: identity.match_reasons.includes('PHONE_EXACT') ? 'phone' : identity.match_reasons.includes('WECHAT_EXACT') ? 'wechat' : identity.match_reasons.includes('NICKNAME_EXACT') ? 'nickname_exact' : 'nickname_fuzzy' }))
+  const normalizedNickname = nickname.trim().replace(/\s+/g, ' ').toLowerCase()
+  return database.customers.flatMap((customer) => {
+    const matchedBy = normalizePhone(customer.phone) === phone && phone
+      ? 'phone'
+      : normalizeWechat(customer.wechat) === wechat && wechat
+        ? 'wechat'
+        : customer.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedNickname
+          ? 'nickname_exact'
+          : ''
+    return matchedBy ? [{ customer: customer as Customer, matchedBy: matchedBy as CustomerDuplicateMatch['matchedBy'] }] : []
+  })
 }
 
 function emptyProfile(customerId: string): CustomerProfileState {
@@ -312,8 +321,9 @@ export function createLocalRepository(): AsvaRepository {
       assertCustomerManager(actor)
       validateManualCustomer(input)
       const draft = input.situation.trim() ? extractLocalProfile(input.situation, emptyProfile('preview')) : { updates: [] }
-      const identity = resolveCustomerIdentity(database.customers, input)
-      return { duplicates: customerDuplicates(database, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: draft.updates }
+      const visibleDatabase = scopedDatabase(database, actor)
+      const identity = resolveCustomerIdentity(visibleDatabase.customers, input)
+      return { duplicates: customerDuplicates(visibleDatabase, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: draft.updates }
     },
     createCustomer(actorId, input) {
       const database = readDatabase()
@@ -321,10 +331,10 @@ export function createLocalRepository(): AsvaRepository {
       assertActive(actor)
       assertCustomerManager(actor)
       const identity = resolveCustomerIdentity(database.customers, input)
-      if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { code: 'IDENTITY_CONFLICT' })
-      if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已匹配到现有客户，请打开原档案更新。'), { code: 'CUSTOMER_DUPLICATE' })
       const duplicates = customerDuplicates(database, input)
-      if (identity.result === 'POSSIBLE_MATCH' && !input.confirmedNotSame) throw Object.assign(new Error('检测到可能重复的客户，请先确认是否为同一人'), { code: 'CUSTOMER_POSSIBLE_MATCH' })
+      const identitySummary = { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence }
+      if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary })
+      if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已匹配到现有客户，请打开原档案更新。'), { code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary })
       const updates = input.profileUpdates ?? []
       const customer = createManualCustomer(database, input, updates, actor)
       mergeEnrollments(database, customer.id, input.enrollments, actor.id)

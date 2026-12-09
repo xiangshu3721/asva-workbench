@@ -6,7 +6,7 @@ import { field as mapField, fields as mapFields, read as readField } from './fie
 import { parseDateFromFeishu, serializeDateForFeishu } from './date-contract.mjs'
 import crypto from 'node:crypto'
 import { LoginRateLimiter } from './login-rate-limit.mjs'
-import { contactRequired, normalizePhone as foundationNormalizePhone, normalizeWechat, provenance, resolveCustomerIdentity, validateCustomerContactField, validateCustomerContacts } from '../shared/customer-foundation.mjs'
+import { contactRequired, normalizeNickname, normalizePhone as foundationNormalizePhone, normalizeWechat, provenance, resolveCustomerIdentity, validateCustomerContactField, validateCustomerContacts } from '../shared/customer-foundation.mjs'
 import { customerHistoryPolicy } from './schema-contract.mjs'
 import { AuthCredentialStoreNotConfiguredError, FeishuAuthCredentialRepository, PASSWORD_POLICY_CODES, dummyPasswordHash, generateInitialPassword, hashPassword, validatePassword, verifyPassword } from './password-auth.mjs'
 import { documentFileRef, extractDocument, parseDocumentFileRef } from './document-extractor.mjs'
@@ -732,8 +732,17 @@ function validateManualCustomer(input) {
 
 function duplicateMatches(database, input, { contactOnly = false } = {}) {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const identity = resolveCustomerIdentity(database.customers, { nickname: contactOnly ? '' : nickname, phone, wechat })
-  return identity.matches.map((item) => ({ customer: item, matchedBy: identity.match_reasons.includes('PHONE_EXACT') ? 'phone' : identity.match_reasons.includes('WECHAT_EXACT') ? 'wechat' : identity.match_reasons.includes('NICKNAME_EXACT') ? 'nickname_exact' : 'nickname_fuzzy' }))
+  const normalizedNickname = contactOnly ? '' : normalizeNickname(nickname)
+  return database.customers.flatMap((item) => {
+    const matchedBy = normalizePhone(item.phone) === phone && phone
+      ? 'phone'
+      : normalizeWechat(item.wechat) === wechat && wechat
+        ? 'wechat'
+        : normalizeNickname(item.name) === normalizedNickname && normalizedNickname
+          ? 'nickname_exact'
+          : ''
+    return matchedBy ? [{ customer: item, matchedBy }] : []
+  })
 }
 
 function activeProduct(database, productId) {
@@ -2644,11 +2653,11 @@ export class FeishuRepository {
   async previewCustomer(actorId, input) {
     const startedAt = Date.now()
     const database = await this.loadCustomerSaveContext()
-    scope(database, actorId)
+    const visibleDatabase = scope(database, actorId)
     const normalized = validateManualCustomer(input)
-    const identity = resolveCustomerIdentity(database.customers, normalized)
+    const identity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
     // Preview only resolves identity and duplicates. AI extraction must stay outside the customer save critical path.
-    const response = { duplicates: duplicateMatches(database, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: [] }
+    const response = { duplicates: duplicateMatches(visibleDatabase, input), identity: { result: identity.result, matched_customer_id: identity.matched_customer_id, match_reasons: identity.match_reasons, confidence: identity.confidence }, updates: [] }
     console.info('[ASVA_CUSTOMER_SAVE]', JSON.stringify({ operation: 'customer.preview', operation_id: text(input?.operationId).trim() || undefined, preview_ms: Date.now() - startedAt, result: 'SUCCESS' }))
     return response
   }
@@ -2834,10 +2843,9 @@ export class FeishuRepository {
       }
       if (!existing) {
         // Contact identity is globally unique, but nickname is only a soft
-        // signal. Resolve soft matches inside the actor's visible scope so a
-        // mentor cannot learn another mentor's customer identity or profile.
+        // signal. Duplicate details are resolved inside the actor's visible
+        // scope so a mentor cannot learn another mentor's customer identity.
         const identity = resolveCustomerIdentity(database.customers, normalized)
-        const visibleIdentity = resolveCustomerIdentity(visibleDatabase.customers, normalized)
         const duplicates = duplicateMatches(visibleDatabase, input, { contactOnly: identity.result === 'EXACT_MATCH' || identity.result === 'CONFLICT' })
         const identitySummary = (resolved) => ({ result: resolved.result, match_reasons: resolved.match_reasons, confidence: resolved.confidence })
         if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary(identity) })
@@ -2846,9 +2854,6 @@ export class FeishuRepository {
             ? '该联系方式已匹配到现有客户，请打开原档案更新。'
             : '该手机号或微信号已被其他客户使用，请联系管理员核对。'
           throw Object.assign(new Error(message), { status: 409, code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary(identity) })
-        }
-        if (visibleIdentity.result === 'POSSIBLE_MATCH' && !input.confirmedNotSame) {
-          throw Object.assign(new Error('检测到同名客户，请确认是否为同一人'), { status: 409, code: 'CUSTOMER_POSSIBLE_MATCH', matches: duplicates, identity: identitySummary(visibleIdentity) })
         }
       }
       validateEnrollmentDrafts(database, input.enrollments)
@@ -3006,8 +3011,10 @@ export class FeishuRepository {
     const normalized = { nickname: text(input.nickname || current.name).trim(), phone: normalizePhone(nextPhone), wechat: text(nextWechat).trim(), introducer: introducerProvided ? text(input.introducer).trim() : text(current.introducer || current.referrerName).trim(), situation: situationProvided ? text(input.situation).trim() : text(current.notes).trim() }
     const automaticText = automaticProfileText(input, situationProvided && normalized.situation !== String(current.notes || '').trim() ? normalized.situation : '')
     const identity = resolveCustomerIdentity(database.customers.filter((item) => item.id !== customerId), normalized)
-    if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT' })
-    if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已绑定其他客户，不能覆盖。'), { status: 409, code: 'CUSTOMER_DUPLICATE' })
+    const identitySummary = { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence }
+    const duplicates = duplicateMatches(visibleDatabase, normalized, { contactOnly: true })
+    if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { status: 409, code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary })
+    if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已绑定其他客户，不能覆盖。'), { status: 409, code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary })
     const identityUpdates = []
     if (normalizePhone(current.phone) !== normalized.phone) identityUpdates.push({ field: 'phone', value: normalized.phone, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
     if (normalizeWechat(current.wechat) !== normalizeWechat(normalized.wechat)) identityUpdates.push({ field: 'wechat', value: normalized.wechat, source: 'USER_EXPLICIT', confidence: 1, confirmed: true })
@@ -3315,24 +3322,10 @@ export class FeishuRepository {
     this.sourceProcessingLocks.set(lockKey, task)
     try { return await task } finally { if (this.sourceProcessingLocks.get(lockKey) === task) this.sourceProcessingLocks.delete(lockKey) }
   }
-  async assertOnDemandTestScope(actorId, sourceId) {
-    const actors = config.features.onDemandAiTestAdminActorIds
-    const sources = config.features.onDemandAiTestSourceIds
-    if (!(actors instanceof Set) || actors.size === 0 || !(sources instanceof Set) || sources.size === 0) {
-      throw Object.assign(new Error('按需 AI 测试范围未配置，已拒绝。'), { code: 'ON_DEMAND_AI_TEST_SCOPE_UNCONFIGURED', status: 403 })
-    }
-    if (!actors.has(String(actorId))) throw Object.assign(new Error('当前账号不在按需 AI 测试白名单。'), { code: 'ON_DEMAND_AI_TEST_ACTOR_NOT_ALLOWED', status: 403 })
-    if (!sources.has(String(sourceId))) throw Object.assign(new Error('该资料不在按需 AI 测试白名单。'), { code: 'ON_DEMAND_AI_TEST_SOURCE_NOT_ALLOWED', status: 403 })
-    const account = await this.staff(actorId)
-    if (account.permissionRole !== 'ADMIN' || account.loginEnabled !== true) throw Object.assign(new Error('只有 ADMIN 可以执行此操作'), { code: 'ADMIN_REQUIRED', status: 403 })
-  }
   async processSourceOnDemand(actorId, sourceId, { trigger = 'MANUAL' } = {}) {
     if (!config.features.onDemandAiProcessing) throw Object.assign(new Error('按需 AI 整理尚未开启'), { code: 'ON_DEMAND_AI_DISABLED', status: 409 })
     if (trigger === 'AUTO' && !config.features.onDemandAiAutoTrigger) throw Object.assign(new Error('保存后自动整理尚未开启'), { code: 'ON_DEMAND_AI_AUTO_TRIGGER_DISABLED', status: 409 })
     if (!config.features.onDemandAiDailyLimit) throw Object.assign(new Error('按需 AI 每日额度尚未配置'), { code: 'ON_DEMAND_AI_DAILY_LIMIT_REQUIRED', status: 409 })
-    // Temporary production acceptance isolation: exact ADMIN + exact Source,
-    // checked before loading records, reserving budget or calling the model.
-    if (config.features.onDemandAiTestScopeEnabled) await this.assertOnDemandTestScope(actorId, sourceId)
     // R048.17: Retry with exponential backoff for Feishu eventual consistency.
     // When a source is just created, Feishu API may not immediately return it.
     // Retry up to 3 times with delays: 1s, 2s, 4s (total 7s max).

@@ -28,12 +28,11 @@ describe('Stage 1 Customer Foundation V1', () => {
     expect(() => api.createCustomer('staff-admin', { nickname: '另一个名字', phone: '13900002101', wechat: 'STAGE1-WECHAT-02', situation: '', needsFollowup: false })).toThrow('人工确认')
   })
 
-  it('requires explicit confirmation for a same-nickname possible match and never opens an Appointment', () => {
+  it('allows a same-nickname customer with a different contact and never opens an Appointment', () => {
     const api = createLocalApi(createLocalRepository())
     const preview = api.previewCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })
     expect(preview.identity?.result).toBe('POSSIBLE_MATCH')
-    expect(() => api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })).toThrow('可能重复')
-    const database = api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false, confirmedNotSame: true })
+    const database = api.createCustomer('staff-admin', { nickname: '林知微', phone: '13900002103', situation: '', needsFollowup: false })
     const customer = database.customers.find((item) => item.phone === '13900002103')
     expect(customer).toBeDefined()
     expect(database.appointments.some((item) => item.customerId === customer?.id)).toBe(false)

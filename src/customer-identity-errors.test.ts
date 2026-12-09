@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { canUpdateCustomerFromIdentityReview, isCustomerIdentityConfirmationError } from './customer-identity-errors'
 
 describe('customer identity confirmation routing', () => {
-  it('routes both exact-contact duplicates and same-name possibilities to the identity review', () => {
-    expect(isCustomerIdentityConfirmationError({ serverCode: 'CUSTOMER_DUPLICATE', matches: [{ customer: { id: 'CUS-1' } }] })).toBe(true)
+  it('routes only soft same-name possibilities to the identity review', () => {
+    expect(isCustomerIdentityConfirmationError({ serverCode: 'CUSTOMER_DUPLICATE', matches: [{ customer: { id: 'CUS-1' } }] })).toBe(false)
     expect(isCustomerIdentityConfirmationError({ serverCode: 'CUSTOMER_POSSIBLE_MATCH', matches: [{ customer: { id: 'CUS-2' } }] })).toBe(true)
   })
 

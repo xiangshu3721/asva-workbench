@@ -187,7 +187,7 @@ describe('customer save P0 recovery path', () => {
     }
   })
 
-  it('returns a confirmable possible-match result for same-name customers with different contacts', async () => {
+  it('creates same-name customers when their contacts differ', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-SAME-NAME',
       nickname: '盼盼',
@@ -205,21 +205,42 @@ describe('customer save P0 recovery path', () => {
       wechat: 'panpan_new',
     })
 
-    await expect(repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })).rejects.toMatchObject({
-      code: 'CUSTOMER_POSSIBLE_MATCH',
-      status: 409,
-      identity: { result: 'POSSIBLE_MATCH' },
-      matches: [expect.objectContaining({
-        matchedBy: 'nickname_exact',
-        customer: expect.objectContaining({ id: 'CUS-SAME-NAME', name: '盼盼' }),
-      })],
-    })
-    expect(customerRows()).toHaveLength(1)
-
-    const confirmed = await repository.createCustomer('MENTOR-1', { ...payload, confirmedNotSame: true }, '', { compactResponse: true })
-    expect(confirmed.customerCreated).toBe(true)
-    expect(confirmed.createdCustomerId).not.toBe('CUS-SAME-NAME')
+    const created = await repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })
+    expect(created.customerCreated).toBe(true)
+    expect(created.createdCustomerId).not.toBe('CUS-SAME-NAME')
     expect(customerRows()).toHaveLength(2)
+  })
+
+  it('reports each contact match against the correct visible customer', async () => {
+    table(state.tableIds.customers).set('rec-phone-match', { record_id: 'rec-phone-match', fields: fields('customers', {
+      customer_id: 'CUS-PHONE-MATCH', nickname: '手机号客户', phone: '13700000011', wechat: 'phone_owner', current_mentor_id: 'MENTOR-1', created_by_staff_id: 'MENTOR-1', created_at: '2026-12-01T00:00:00.000Z',
+    }) })
+    table(state.tableIds.customers).set('rec-wechat-match', { record_id: 'rec-wechat-match', fields: fields('customers', {
+      customer_id: 'CUS-WECHAT-MATCH', nickname: '微信客户', phone: '13800000012', wechat: 'wechat_owner', current_mentor_id: 'MENTOR-1', created_by_staff_id: 'MENTOR-1', created_at: '2026-12-01T00:00:00.000Z',
+    }) })
+    const repository = new FeishuRepository()
+
+    await expect(repository.createCustomer('MENTOR-1', input('p0-cross-contact-conflict', {
+      nickname: '新客户', phone: '13700000011', wechat: 'wechat_owner',
+    }), '', { compactResponse: true })).rejects.toMatchObject({
+      code: 'IDENTITY_CONFLICT',
+      matches: [
+        expect.objectContaining({ matchedBy: 'phone', customer: expect.objectContaining({ id: 'CUS-PHONE-MATCH' }) }),
+        expect.objectContaining({ matchedBy: 'wechat', customer: expect.objectContaining({ id: 'CUS-WECHAT-MATCH' }) }),
+      ],
+    })
+  })
+
+  it('does not expose hidden contact matches in customer preview', async () => {
+    table(state.tableIds.customers).set('rec-hidden-preview', { record_id: 'rec-hidden-preview', fields: fields('customers', {
+      customer_id: 'CUS-HIDDEN-PREVIEW', nickname: '隐藏客户', phone: '13700000013', wechat: 'hidden_preview', current_mentor_id: 'MENTOR-2', created_by_staff_id: 'MENTOR-2', created_at: '2026-12-01T00:00:00.000Z',
+    }) })
+    const preview = await new FeishuRepository().previewCustomer('MENTOR-1', input('p0-hidden-preview', {
+      nickname: '新客户', phone: '13700000013', wechat: 'new_preview',
+    }))
+
+    expect(preview.duplicates).toEqual([])
+    expect(preview.identity.matched_customer_id).toBeNull()
   })
 
   it('does not confuse a visible same-name customer with a hidden exact-contact duplicate', async () => {

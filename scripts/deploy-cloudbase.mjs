@@ -95,11 +95,6 @@ export function validateProductionEnv(values, envPath = '') {
   const requiredKeys = [...PRODUCTION_REQUIRED_KEYS, ...(values.AUTH_MODE === 'PASSWORD' ? ['FEISHU_AUTH_CREDENTIALS_TABLE_ID'] : ['ASVA_ADMIN_LOGIN_CODE'])]
   const missing = requiredKeys.filter((key) => !values[key])
   if (missing.length) throw new Error(`生产部署配置缺少必填变量：${missing.join(', ')}`)
-  if (values.ON_DEMAND_AI_TEST_SCOPE_ENABLED === 'true') {
-    const testAdmins = String(values.ON_DEMAND_AI_TEST_ADMIN_ACTOR_IDS || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean)
-    const testSources = String(values.ON_DEMAND_AI_TEST_SOURCE_IDS || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean)
-    if (!testAdmins.length || !testSources.length) throw new Error('按需 AI 测试范围启用时必须同时配置 ADMIN 与 Source 白名单')
-  }
   return {
     envPath,
     appEnv: values.APP_ENV,

@@ -93,7 +93,14 @@ function customerSaveFailureMessage(error: unknown) {
   if (code === 'CUSTOMER_SAVE_CONFIRMED_FAILED') return '客户保存已确认失败，填写内容仍保留，请修正后重试。'
   if (code === 'CUSTOMER_SAVE_COMMITTED_RESULT_UNAVAILABLE') return '客户保存已确认，但客户已有后续更新，请刷新后查看。'
   if (code === 'IDENTITY_CONFLICT') return '手机号和微信号分别匹配到了不同客户，请核对两项联系方式后再保存。'
-  if (code === 'CUSTOMER_DUPLICATE') return '手机号或微信号已被其他客户使用，请联系管理员核对；系统不会重复创建。'
+  if (code === 'CUSTOMER_DUPLICATE') {
+    const identity = (error as { identity?: { match_reasons?: string[] } })?.identity
+    const reasons = identity?.match_reasons || []
+    if (reasons.includes('PHONE_EXACT') && reasons.includes('WECHAT_EXACT')) return '联系方式已对应已有客户，请打开原档案更新。'
+    if (reasons.includes('PHONE_EXACT')) return '手机号已被使用，请打开原档案更新。'
+    if (reasons.includes('WECHAT_EXACT')) return '微信号已被使用，请打开原档案更新。'
+    return '联系方式已被系统占用，无法创建重复客户。'
+  }
   if (code === 'REQUEST_TIMEOUT' || code === 'NETWORK_UNREACHABLE' || code === 'CORS_PREFLIGHT_FAILED' || code === 'CORS_ERROR') return '保存结果暂未确认，原内容仍保留。请稍后重试，系统会继续使用同一操作编号核对，避免重复创建客户。'
   return sourceFailureMessage(error, 'save')
 }
