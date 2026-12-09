@@ -158,4 +158,31 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     await expect(first.complete(item.reservation, { status: 'SUCCEEDED' })).rejects.toMatchObject({ code: 'AI_BUDGET_STORE_UNAVAILABLE', status: 503 })
     await expect(second.reserve(request('later', 'SRC-2'))).rejects.toMatchObject({ code: 'ON_DEMAND_AI_CONCURRENCY_REACHED', status: 429 })
   })
+
+  it('uses the separate durable queue RPC and preserves operation identity', async () => {
+    const calls = []
+    const reservation = { _id: 'queued-id', operationId: 'queued-op', sourceId: 'customer:CUS-1:sales', sourceVersion: 'fp-1', actorId: 'ADMIN-1', day: '2026-11-20', status: 'QUEUED' }
+    const queuedGuard = new CloudBaseAiBudgetGuard({
+      table: 'asva_ai_budget_v1',
+      rpcBaseUrl: 'https://rpc.test/v1/rdb/rest/rpc',
+      queueRpcFunction: 'asva_ai_budget_guard_queue',
+      apiKey: 'simulated',
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(options.body).request
+        calls.push({ url, action: body.action })
+        if (body.action === 'enqueue') return { ok: true, status: 200, json: async () => ({ duplicate: false, queued: true, reservation }) }
+        if (body.action === 'claim') return { ok: true, status: 200, json: async () => ({ duplicate: false, reservation: { ...reservation, status: 'RESERVED' } }) }
+        return { ok: true, status: 200, json: async () => ({ recovered: true, reservation }) }
+      },
+    })
+    const payload = { operationId: 'queued-op', sourceId: reservation.sourceId, sourceVersion: 'fp-1', actorId: 'ADMIN-1', dailyLimit: 100, maxConcurrent: 2 }
+    await expect(queuedGuard.enqueue(payload)).resolves.toMatchObject({ reservation: { status: 'QUEUED', operationId: 'queued-op' } })
+    await expect(queuedGuard.claimQueued(reservation, payload)).resolves.toMatchObject({ reservation: { status: 'RESERVED' } })
+    await expect(queuedGuard.recoverExpired(reservation)).resolves.toMatchObject({ recovered: true })
+    expect(calls).toEqual([
+      { url: 'https://rpc.test/v1/rdb/rest/rpc/asva_ai_budget_guard_queue', action: 'enqueue' },
+      { url: 'https://rpc.test/v1/rdb/rest/rpc/asva_ai_budget_guard_queue', action: 'claim' },
+      { url: 'https://rpc.test/v1/rdb/rest/rpc/asva_ai_budget_guard_queue', action: 'recover_expired' },
+    ])
+  })
 })

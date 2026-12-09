@@ -550,4 +550,19 @@ describe('consultation understanding refresh reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('waits behind the durable concurrency limit with the same operation id', async () => {
+    const budget = createBudgetGuard()
+    let attempts = 0
+    budget.reserve.mockImplementation(async (payload) => {
+      attempts += 1
+      if (attempts < 3) throw Object.assign(new Error('busy'), { code: 'ON_DEMAND_AI_CONCURRENCY_REACHED', status: 429 })
+      return { duplicate: false, reservation: { operationId: payload.operationId, sourceId: payload.sourceId, sourceVersion: payload.sourceVersion, actorId: payload.actorId, day: '2026-12-08', status: 'RESERVED' } }
+    })
+    const repository = createRepository({ aiBudgetGuard: budget })
+    vi.stubGlobal('fetch', vi.fn(async () => response(validUnderstanding())))
+    await expect(repository.refreshCustomerUnderstanding('STAFF-1', 'CUS-1', { force: true })).resolves.toMatchObject({ status: 'FRESH' })
+    expect(budget.reserve).toHaveBeenCalledTimes(3)
+    expect(new Set(budget.reserve.mock.calls.map(([payload]) => payload.operationId)).size).toBe(1)
+  })
+
 })

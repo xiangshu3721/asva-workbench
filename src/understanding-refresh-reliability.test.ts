@@ -18,24 +18,28 @@ describe('consultation refresh client reliability', () => {
     await pending
   })
 
-  it('keeps the floating assistant removed and automatically refreshes stale understanding only when base data changes, not prompt version or assessments', () => {
+  it('keeps the floating assistant removed and deduplicates independent stale-view refreshes by current fingerprints', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).not.toContain('<GlobalAIAssistant ')
     expect(source).toContain('autoUnderstandingRefreshAttemptsRef.current.has(attemptKey)')
     expect(source).toContain('autoUnderstandingRefreshAttemptsRef.current.add(attemptKey)')
-    // V1.2 final: Only auto-refresh when base data fingerprint changed
     expect(source).toContain("response.status !== 'STALE'")
-    expect(source).toContain('storedBaseFingerprint')
-    expect(source).toContain('currentBaseFingerprint')
+    expect(source).toContain("response.meta.status === 'FAILED'")
+    expect(source).toContain('oneLineAutoRefreshAttemptsRef.current.has(attemptKey)')
+    expect(source).toContain('salesAutoRefreshAttemptsRef.current.has(attemptKey)')
+    expect(source).toContain('currentSalesFingerprint')
     expect(source).toContain('response.context_summary?.has_meaningful_input !== true')
     expect(source).toContain('runConsultationRefresh(requestCustomerId, false)')
+    expect(source).toContain('refreshOneLineUnderstanding(false)')
+    expect(source).toContain('refreshSalesUnderstanding(false)')
   })
 
   it('keys consultation cache by current source fingerprint, refreshes on client changes, and protects previous AI fingerprint', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain('const currentConsultationFingerprint = localConsultationTopics.source_fingerprint || currentOneLineFingerprint')
     expect(source).toContain('client-${clientFingerprint}')
-    expect(source).toContain("useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])")
+    expect(source).toContain('Promise.allSettled([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])')
+    expect(source).toContain('customerOneLineUnderstandingCacheKey')
     expect(source).toContain('force: cacheDecision.forceRead')
     expect(source).toContain('consultationClientFingerprint: currentConsultationFingerprint')
     expect(source).toContain('clientSnapshotFingerprint: currentOneLineFingerprint')
@@ -69,8 +73,8 @@ describe('consultation refresh client reliability', () => {
 
   it('handles refresh errors from both buttons without unhandled rejections', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-    const handled = source.match(/onRefresh=\{\(\) => \{ void refreshUnderstanding\(true\)\.catch\(\(\) => \{/g)
-    expect(handled).toHaveLength(2)
+    expect(source).toContain('onRefresh={() => { void refreshOneLineUnderstanding(true).catch(() => {')
+    expect(source).toContain('onRefresh={() => { void refreshUnderstanding(true).catch(() => {')
   })
 
   it('shows elapsed refresh progress and exposes a verified successful result', () => {

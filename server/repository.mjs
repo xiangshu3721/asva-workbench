@@ -28,7 +28,7 @@ import { processingErrorMessage } from '../shared/source-processing-state.mjs'
 import { normalizeCanonicalFact } from '../shared/canonical-profile-facts.mjs'
 import { applyServiceNecessityOverride, buildConsultationContext, buildSalesContext, classifyPrivacyText, combinePrivacyContext, privacySafeText, resolvePrivacyPolicy, SERVICE_NECESSITY_LEVELS } from '../shared/privacy-guard.mjs'
 import { createDialogueAnalysisToken, finalizeDialogueConfirmation, normalizeDialogueAssessment, parseDialogueContext, serializeDialogueContext, stripDialogueContext, verifyDialogueConfirmation } from '../shared/dialogue-gate.mjs'
-import { AiBudgetGuardError, createAiBudgetGuard, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
+import { AiBudgetGuardError, createAiBudgetGuard, operationIdForOneLineUnderstanding, operationIdForSalesUnderstanding, operationIdForSource, operationIdForUnderstanding } from './ai-budget-guard.mjs'
 import { createCustomerIdentityGuard } from './customer-identity-guard.mjs'
 import { getCurrentCallId, consumeCallUsage, resetLastDeepSeekUsage, getLastDeepSeekUsage } from './deepseek.mjs'
 
@@ -54,6 +54,47 @@ export const customerIdForOperation = (operationId) => stableOperationId(operati
 export const partialEnrollmentFailureMessage = () => '客户已保存，但课程报名保存未完成，请重试。'
 const CUSTOMER_MUTATION_STATE_LIMIT = 20
 const CUSTOMER_MUTATION_STATUSES = new Set(['PROCESSING', 'PERSISTED', 'COMMITTED', 'UNKNOWN', 'FAILED'])
+const AI_BUDGET_QUEUE_POLL_MS = 500
+const AI_BUDGET_QUEUE_WAIT_MS = 55_000
+async function reserveAiBudgetWithQueue(aiBudgetGuard, payload) {
+  const waitQueued = async (queued) => {
+    if (queued?.duplicate && ['RESERVED', 'ATTEMPTED', 'SUCCEEDED', 'FAILED'].includes(queued.reservation?.status)) return queued
+    const deadline = Date.now() + AI_BUDGET_QUEUE_WAIT_MS
+    while (Date.now() < deadline) {
+      const claimed = await aiBudgetGuard.claimQueued(queued.reservation, payload)
+      if (claimed?.reservation?.status === 'RESERVED') return { duplicate: false, reservation: claimed.reservation, queued: true }
+      if (claimed?.duplicate) return { duplicate: true, reservation: claimed.reservation || queued.reservation, queued: true }
+      await new Promise((resolve) => setTimeout(resolve, AI_BUDGET_QUEUE_POLL_MS))
+    }
+    return { duplicate: true, queued: true, reservation: queued.reservation, queueWaitExpired: true }
+  }
+  try {
+    const reserved = await aiBudgetGuard.reserve(payload)
+    if (!reserved?.duplicate || !['QUEUED', 'ATTEMPTED'].includes(reserved.reservation?.status)) return reserved
+    if (typeof aiBudgetGuard.claimQueued !== 'function') return reserved
+    if (reserved.reservation?.status === 'ATTEMPTED') {
+      const recovered = await aiBudgetGuard.recoverExpired?.(reserved.reservation)
+      if (!recovered?.recovered) return reserved
+      return await waitQueued({ duplicate: false, reservation: recovered.reservation })
+    }
+    return await waitQueued(reserved)
+  } catch (error) {
+    if (error?.code !== 'ON_DEMAND_AI_CONCURRENCY_REACHED') throw error
+    // Legacy unit-test doubles from the pre-queue contract do not expose the
+    // durable RPC methods. Keep those tests compatible without weakening the
+    // production guard, which always has enqueue/claim methods.
+    if (typeof aiBudgetGuard.enqueue !== 'function' || typeof aiBudgetGuard.claimQueued !== 'function') {
+      for (const delayMs of [250, 500, 1000, 2000]) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+        try { return await aiBudgetGuard.reserve(payload) } catch (retryError) {
+          if (retryError?.code !== 'ON_DEMAND_AI_CONCURRENCY_REACHED') throw retryError
+        }
+      }
+      throw error
+    }
+    return await waitQueued(await aiBudgetGuard.enqueue(payload))
+  }
+}
 // CloudBase allows 60s. End the synchronous refresh at 45s so the browser's
 // 50s request budget can receive a clear result instead of a platform timeout.
 export const CUSTOMER_UNDERSTANDING_REFRESH_BUDGET_MS = 45_000
@@ -1196,6 +1237,7 @@ function customerOneLineUnderstandingResponse({ customerId, customerRecord, cont
       : storedMeta.status === 'FAILED' && matchesCurrentData ? 'FAILED'
         : 'STALE'
   const oneLineUnderstanding = storedMeta.payload || customerRecord.oneLineUnderstanding || null
+  const hasMeaningfulInput = Boolean(context.evidence_refs?.length || context.recorded_context?.notes || context.recorded_context?.current_need || context.recorded_context?.current_goal || context.recorded_context?.help_expectation || Object.entries(context.current_snapshot || {}).some(([key, value]) => !['grade', 'paid', 'source'].includes(key) && Boolean(value)))
   return {
     customerId,
     status,
@@ -1211,8 +1253,10 @@ function customerOneLineUnderstandingResponse({ customerId, customerRecord, cont
       currentInputFingerprint: fingerprint,
       profileVersion: customerRecord.profileVersion || 0,
       promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION,
+      hasMeaningfulInput,
     },
     evidence_refs: context.evidence_refs,
+    context_summary: { has_meaningful_input: hasMeaningfulInput, evidence_count: context.evidence_refs.length },
   }
 }
 
@@ -2101,8 +2145,8 @@ export class FeishuRepository {
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION) {
       return customerOneLineUnderstandingResponse({ customerId, customerRecord, context, storedMeta: currentMeta })
     }
-    const operationId = operationIdForUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
+    const operationId = operationIdForOneLineUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION })
+    const reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
       operationId,
       sourceId: `customer:${customerId}:one-line`,
       sourceVersion: inputFingerprint,
@@ -2110,7 +2154,7 @@ export class FeishuRepository {
       dailyLimit: config.features.onDemandAiDailyLimit,
       maxConcurrent: config.features.onDemandAiMaxConcurrent,
     })
-    if (reservationResult?.duplicate) return this.getCustomerOneLineUnderstanding(actorId, customerId)
+    if (reservationResult?.duplicate && reservationResult.reservation?.status !== 'RESERVED') return this.getCustomerOneLineUnderstanding(actorId, customerId)
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     try {
@@ -2345,7 +2389,7 @@ export class FeishuRepository {
     let reservationResult
     try {
       diagnostic.stage = 'BUDGET_GUARD'
-      reservationResult = await this.aiBudgetGuard.reserve({
+      reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
         operationId,
         sourceId: `customer:${customerId}`,
         sourceVersion: inputFingerprint,
@@ -2363,7 +2407,7 @@ export class FeishuRepository {
       // second metadata record merely to report a rejected reservation.
       return customerUnderstandingResponse({ customerId, customerRecord, context, storedMeta: { ...currentMeta, diagnostic } })
     }
-    if (reservationResult?.duplicate) {
+    if (reservationResult?.duplicate && reservationResult.reservation?.status !== 'RESERVED') {
       diagnostic.error_code = 'AI_BUDGET_DUPLICATE_OPERATION'
       diagnostic.persistence_result = 'NOT_STARTED'
       diagnostic.timings_ms.total = Date.now() - startedAt
@@ -2502,7 +2546,8 @@ export class FeishuRepository {
       ? applyAbilityEvidenceGate(applyWillingnessEvidenceGate(customerRecord.salesUnderstanding, { evidenceItems, enrollments, sessions, appointments }), { evidenceItems, enrollments })
       : createLocalCustomerSalesUnderstanding(context)
     const source = customerRecord.salesUnderstanding ? storedMeta.provider || 'DEEPSEEK' : 'STRUCTURED_FALLBACK'
-    return { customerId, status, salesUnderstanding, meta: { ...storedMeta, salesUnderstandingId: storedMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status, source, inputFingerprint: storedMeta.inputFingerprint || context.input_fingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION }, historical_enrollments: historicalSalesRecords({ enrollments, products, sessions }).enrollmentHistory, service_history: historicalSalesRecords({ enrollments: [], products, sessions }).serviceHistory, evidence_refs: context.evidence_refs, context_summary: { density: context.customer_snapshot.context_density, evidence_count: context.evidence_refs.length } }
+    const hasMeaningfulInput = Boolean(context.evidence_refs?.length || context.customer_snapshot?.current_issue || context.customer_snapshot?.current_goal || context.customer_snapshot?.current_expectation || context.historical_enrollments?.length || context.service_history?.length)
+    return { customerId, status, salesUnderstanding, meta: { ...storedMeta, salesUnderstandingId: storedMeta.salesUnderstandingId || `SALES-UNDERSTANDING-${customerId}`, customerId, salesUnderstandingVersion: CUSTOMER_SALES_UNDERSTANDING_VERSION, status, source, inputFingerprint: storedMeta.inputFingerprint || context.input_fingerprint, currentInputFingerprint: context.input_fingerprint, profileVersion: customerRecord.profileVersion || 0, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION, hasMeaningfulInput }, historical_enrollments: historicalSalesRecords({ enrollments, products, sessions }).enrollmentHistory, service_history: historicalSalesRecords({ enrollments: [], products, sessions }).serviceHistory, evidence_refs: context.evidence_refs, context_summary: { density: context.customer_snapshot.context_density, evidence_count: context.evidence_refs.length, has_meaningful_input: hasMeaningfulInput } }
   }
 
   async refreshCustomerSalesUnderstanding(actorId, customerId, { force = false } = {}) {
@@ -2533,7 +2578,7 @@ export class FeishuRepository {
     if (!force && currentMeta.status === 'PROCESSING' && Number.isFinite(processingExpiry) && Date.now() < processingExpiry) return this.getCustomerSalesUnderstanding(actorId, customerId)
     if (!force && currentMeta.status === 'FRESH' && currentMeta.inputFingerprint === inputFingerprint && currentMeta.promptVersion === CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION) return this.getCustomerSalesUnderstanding(actorId, customerId)
     const operationId = operationIdForSalesUnderstanding({ customerId, inputFingerprint, promptVersion: CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION })
-    const reservationResult = await this.aiBudgetGuard.reserve({
+    const reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
       operationId,
       sourceId: `customer:${customerId}:sales`,
       sourceVersion: inputFingerprint,
@@ -2541,7 +2586,7 @@ export class FeishuRepository {
       dailyLimit: config.features.onDemandAiDailyLimit,
       maxConcurrent: config.features.onDemandAiMaxConcurrent,
     })
-    if (reservationResult?.duplicate) return this.getCustomerSalesUnderstanding(actorId, customerId)
+    if (reservationResult?.duplicate && reservationResult.reservation?.status !== 'RESERVED') return this.getCustomerSalesUnderstanding(actorId, customerId)
     const reservation = reservationResult?.reservation
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     await this.aiBudgetGuard.markAttempted(reservation)
@@ -3542,7 +3587,7 @@ export class FeishuRepository {
     if (String(source.rawText || '').length > config.features.onDemandAiMaxChars) throw Object.assign(new Error(`资料超过单次整理上限（${config.features.onDemandAiMaxChars} 字）`), { code: 'ON_DEMAND_AI_INPUT_TOO_LARGE', status: 413 })
     if (['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING'].includes(source.processingStatus)) return this.sourceDetail(actorId, sourceId)
     const operationId = operationIdForSource(source)
-    const reservationResult = await this.aiBudgetGuard.reserve({
+    const reservationResult = await reserveAiBudgetWithQueue(this.aiBudgetGuard, {
       operationId,
       sourceId,
       sourceVersion: String(source.contentHash || operationId),
@@ -3554,7 +3599,12 @@ export class FeishuRepository {
     if (reservationResult?.duplicate) {
       this.audit('PROCESS_SOURCE_ON_DEMAND_DUPLICATE', sourceId, actorId, 'DUPLICATE')
       if (reservation?.status === 'SUCCEEDED') return this.sourceDetail(actorId, sourceId)
-      throw Object.assign(new Error('该资料的 AI 整理已发起或已结束，不能自动重复调用。'), { code: 'ON_DEMAND_AI_DUPLICATE_OPERATION', status: 409 })
+      if (reservation?.status === 'RESERVED') {
+        // A process may have died after the durable reservation and before
+        // mark_attempted. Reusing this exact reservation is safe.
+      } else {
+        throw Object.assign(new Error('该资料的 AI 整理已发起或已结束，不能自动重复调用。'), { code: 'ON_DEMAND_AI_DUPLICATE_OPERATION', status: 409 })
+      }
     }
     if (!reservation) throw new AiBudgetGuardError('AI 额度预留结果无法确认。', 'AI_BUDGET_RESERVATION_UNKNOWN', 503)
     let result
@@ -3602,7 +3652,8 @@ export class FeishuRepository {
     return result
   }
   async onDemandAiControl(actorId) {
-    await this.staff(actorId)
+    const account = await this.staff(actorId)
+    if (account.permissionRole !== 'ADMIN') throw Object.assign(new Error('只有 ADMIN 可以查看 AI 管理状态'), { code: 'ADMIN_REQUIRED', status: 403 })
     return this.aiBudgetGuard.control()
   }
   async setOnDemandAiControl(actorId, mode) {
@@ -3611,8 +3662,10 @@ export class FeishuRepository {
     return this.aiBudgetGuard.setControl({ mode, actorId })
   }
   async onDemandAiDailyStats(actorId, day) {
-    await this.staff(actorId)
-    return this.aiBudgetGuard.dailyStats(day)
+    const account = await this.staff(actorId)
+    if (account.permissionRole !== 'ADMIN') throw Object.assign(new Error('只有 ADMIN 可以查看 AI 使用统计'), { code: 'ADMIN_REQUIRED', status: 403 })
+    const [stats, control] = await Promise.all([this.aiBudgetGuard.dailyStats(day), this.aiBudgetGuard.control()])
+    return { ...stats, dailyLimit: config.features.onDemandAiDailyLimit, maxConcurrent: config.features.onDemandAiMaxConcurrent, activeCount: Number(control?.active || 0), pendingCount: Number(stats?.pendingCount || 0) }
   }
   async onDemandAiAnomalyCheck(actorId, day) {
     const account = await this.staff(actorId)

@@ -13,6 +13,7 @@ import { buildConsultationTopics } from '../shared/consultation-topics.mjs'
 // @ts-expect-error Shared runtime module intentionally stays framework-neutral.
 import { buildCustomerSalesContext, createLocalCustomerSalesUnderstanding, historicalSalesRecords } from '../shared/customer-sales-understanding.mjs'
 import { readAccessToken, writeAccessToken } from './auth-storage'
+import { createRuleOneLineUnderstanding } from './one-line-understanding'
 
 type CustomerDto = Partial<Customer> & Pick<Customer, 'id' | 'name'>
 
@@ -99,7 +100,11 @@ export interface ConsultationTopicsResponse {
   topics: ConsultationTopicSignal[]
 }
 export interface CustomerUnderstandingResponse { customerId: string; status: SummaryStatus; understanding: CustomerUnderstandingV1 | null; consultation_topics?: ConsultationTopicsResponse; meta: CustomerUnderstandingMeta; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }>; context_summary: { coverage_gaps: string[]; evidence_count: number; assessment_count?: number; assessment_total_count?: number; assessment_evidence_count?: number; assessment_authorization?: CustomerUnderstandingMeta['assessmentAuthorization']; has_meaningful_input?: boolean } }
-export interface CustomerSalesUnderstandingResponse { customerId: string; status: SummaryStatus; salesUnderstanding: CustomerSalesUnderstandingV1 | null; meta: CustomerSalesUnderstandingMeta; historical_enrollments: Array<{ name: string; type: string; status: string; enrolled_at?: string | null; paid_at?: string | null; payment_status: string; amount_recorded?: number | null }>; service_history: Array<{ name: string; type: string; status: string; occurred_at?: string | null; summary: string }>; evidence_refs: CustomerUnderstandingResponse['evidence_refs']; context_summary: { density: string; evidence_count: number } }
+export interface CustomerOneLineUnderstandingResponse { customerId: string; status: SummaryStatus; oneLineUnderstanding: { text?: string; evidence_ids?: string[]; confidence?: string; type?: string; generated_at?: string } | null; meta: { status?: string; source?: string; inputFingerprint?: string; currentInputFingerprint?: string; promptVersion?: string; profileVersion?: number; processingExpiresAt?: string | null; errorCode?: string; hasMeaningfulInput?: boolean }; evidence_refs: CustomerUnderstandingResponse['evidence_refs']; context_summary?: { has_meaningful_input?: boolean; evidence_count?: number } }
+export interface CustomerSalesUnderstandingResponse { customerId: string; status: SummaryStatus; salesUnderstanding: CustomerSalesUnderstandingV1 | null; meta: CustomerSalesUnderstandingMeta & { currentInputFingerprint?: string; hasMeaningfulInput?: boolean }; historical_enrollments: Array<{ name: string; type: string; status: string; enrolled_at?: string | null; paid_at?: string | null; payment_status: string; amount_recorded?: number | null }>; service_history: Array<{ name: string; type: string; status: string; occurred_at?: string | null; summary: string }>; evidence_refs: CustomerUnderstandingResponse['evidence_refs']; context_summary: { density: string; evidence_count: number; has_meaningful_input?: boolean } }
+export interface AiProcessingControl { mode: 'ENABLED' | 'PAUSED' | 'DISABLED'; updatedAt?: string; updatedBy?: string }
+export interface AiProcessingDailyStats { day: string; used: number; dailyLimit?: number; activeCount?: number; maxConcurrent?: number; pendingCount?: number; successCount: number; failCount: number; totalInputTokens: number; totalOutputTokens: number; estimatedCostUsd: number; costEstimateNote?: string }
+export interface AiProcessingAnomalyCheck { stats: AiProcessingDailyStats | null; anomalies: Array<{ type: string; message: string; severity: string }>; error?: string }
 export interface SafetyAssessmentResponse { customerId: string; status: 'FRESH' | 'STALE' | 'PROCESSING' | 'FAILED'; assessment: { risk_level: string; risk_confidence: string; service_gate: string; commercial_block: string; requires_human_review: boolean; requires_safety_check: boolean; recommended_escalation: string; critical_unknowns: string[]; service_cautions: string[]; next_action: string; safety_signals: Array<{ signal_type: string; subject_scope: string; polarity: string; recency: string; short_description: string }>; } | null; meta: Record<string, unknown>; context_summary: { density: string; safety_data_sufficiency: string; critical_unknowns: string[]; evidence_count: number }; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }> }
 export interface TeamSnapshotCustomerPreview { id: string; name: string; initials: string; need: string }
 export interface TeamSnapshot { mentor: Staff; customerCount: number; customerPreviews?: TeamSnapshotCustomerPreview[] }
@@ -126,7 +131,7 @@ export interface OperationsOverview {
   profiles: { first_use_visitors: number; returning_visitors: number; primary_concern_categories: Array<{ code: string; sessions: number; share: number }> }
   cache_info?: { state: 'FRESH' | 'STALE'; cached_at: string; served_at: string; stale_reason?: string }
 }
-export interface HealthMetadata { ok: boolean; service: string; appVersion?: string; releaseCounter?: number; release?: string; gitCommit?: string; gitBranch?: string; buildTime?: string | null; appEnv?: string; environment?: string; dataMode?: string; authMode?: string; featureFlags?: Record<string, boolean | number>; authConfigured?: boolean; adminAuthConfigured?: boolean; authCredentialStoreConfigured?: boolean; feishuConfigured?: boolean; deepseekConfigured?: boolean }
+export interface HealthMetadata { ok: boolean; service: string; appVersion?: string; releaseCounter?: number; release?: string; gitCommit?: string; gitBranch?: string; buildTime?: string | null; appEnv?: string; environment?: string; dataMode?: string; authMode?: string; featureFlags?: Record<string, boolean | number | string>; authConfigured?: boolean; adminAuthConfigured?: boolean; authCredentialStoreConfigured?: boolean; feishuConfigured?: boolean; deepseekConfigured?: boolean }
 export interface SavePerformanceTrace { request_id?: string; operation_id?: string; result: 'SUCCESS' | 'ERROR'; customer_save_total_ms: number; identity_resolution_ms: number; customer_write_ms: number; enrollment_write_ms: number; profile_change_ms: number; ai_ms: number; other_ms: number }
 export interface EvidenceDebugTrace { source_id: string; processing_status: string; extraction_batch: string; evidence_count: number; proposal_count: number; conflict_count: number; model: string; prompt_version: string; duration_ms: number }
 export interface SourceRecord { id: string; subjectType: string; subjectId: string; customerId: string; sourceType: string; title: string; rawText?: string; fileRef?: string; fileName?: string; occurredAt?: string | null; uploadedAt?: string | null; uploadedBy?: string; sourceRole?: string; sourcePerspective?: 'STAFF_REPORTED' | 'CUSTOMER_FIRST_PARTY' | 'MENTOR_OBSERVATION'; contentHash?: string; processingStatus: string; processingVersion?: number; sensitivityLevel?: string; privacyLevel?: 'NORMAL' | 'SENSITIVE' | 'HIGH_SENSITIVE'; privacyStatus?: string; privacyMeta?: Record<string, unknown>; serviceNecessity?: 'LOW' | 'RELEVANT' | 'CRITICAL' | 'UNKNOWN'; serviceNecessityReason?: string; temporalType?: string; mentorSafeSummary?: string; mentorServiceDetail?: string; necessaryExcerpt?: string; salesSafeSummary?: string; sourceVersion?: number; lastBatchId?: string; processingStartedAt?: string | null; lastProcessingAt?: string | null; processingError?: string | null; operationId?: string }
@@ -249,8 +254,14 @@ export interface WorkbenchApi {
   refreshCustomerSummary(actorId: string, customerId: string, force?: boolean): Promise<Customer | undefined>
   getCustomerUnderstanding(actorId: string, customerId: string): Promise<CustomerUnderstandingResponse>
   refreshCustomerUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerUnderstandingResponse>
+  getCustomerOneLineUnderstanding(actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse>
+  refreshCustomerOneLineUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerOneLineUnderstandingResponse>
   getCustomerSalesUnderstanding(actorId: string, customerId: string): Promise<CustomerSalesUnderstandingResponse>
   refreshCustomerSalesUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerSalesUnderstandingResponse>
+  getAiProcessingControl(actorId: string): Promise<AiProcessingControl>
+  setAiProcessingControl(actorId: string, mode: AiProcessingControl['mode']): Promise<AiProcessingControl>
+  getAiProcessingDailyStats(actorId: string, day?: string): Promise<AiProcessingDailyStats>
+  getAiProcessingAnomalyCheck(actorId: string, day?: string): Promise<AiProcessingAnomalyCheck>
   getCustomerSafetyAssessment(actorId: string, customerId: string): Promise<SafetyAssessmentResponse>
   refreshCustomerSafetyAssessment(actorId: string, customerId: string, force?: boolean): Promise<SafetyAssessmentResponse>
   serviceSummary(actorId: string, input: FeedbackDraftInput): Promise<AiDraft>
@@ -403,6 +414,12 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     const history = historicalSalesRecords({ enrollments: database.enrollments.filter((item) => item.customerId === customerId), products: database.products, sessions: database.sessions.filter((item) => item.customerId === customerId) })
     return { customerId, status: 'FRESH', salesUnderstanding: customer ? createLocalCustomerSalesUnderstanding(context) as CustomerSalesUnderstandingV1 : null, meta: { status: 'FRESH', promptVersion: 'sales-understanding-v1' }, historical_enrollments: history.enrollmentHistory, service_history: history.serviceHistory, evidence_refs: [], context_summary: { density: context.customer_snapshot?.context_density?.classification || 'SPARSE', evidence_count: 0 } }
   }
+  const localOneLineUnderstanding = async (actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse> => {
+    const customer = await api.customer(actorId, customerId)
+    const sessions = (await api.dashboard(actorId)).sessions.filter((item) => item.customerId === customerId)
+    const local = customer ? createRuleOneLineUnderstanding(customer, sessions) : null
+    return { customerId, status: 'FRESH', oneLineUnderstanding: local ? { text: local.text, evidence_ids: local.evidenceIds, confidence: 'LOW', type: 'STRUCTURED_FALLBACK' } : null, meta: { status: 'FRESH', source: 'STRUCTURED_FALLBACK', inputFingerprint: local?.inputFingerprint, currentInputFingerprint: local?.inputFingerprint, promptVersion: 'one-line-understanding-v1.0', profileVersion: customer?.profileVersion ?? 0 }, evidence_refs: [] }
+  }
   return {
     login: async (phone, password) => api.login(phone, password),
     changePassword: async () => { throw new Error('本地 Demo 不支持密码修改') },
@@ -442,8 +459,14 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     refreshCustomerSummary: async (actorId, customerId) => api.customer(actorId, customerId),
     getCustomerUnderstanding: localUnderstanding,
     refreshCustomerUnderstanding: localUnderstanding,
+    getCustomerOneLineUnderstanding: localOneLineUnderstanding,
+    refreshCustomerOneLineUnderstanding: localOneLineUnderstanding,
     getCustomerSalesUnderstanding: localSalesUnderstanding,
     refreshCustomerSalesUnderstanding: localSalesUnderstanding,
+    getAiProcessingControl: async () => ({ mode: 'ENABLED' }),
+    setAiProcessingControl: async (_actorId, mode) => ({ mode }),
+    getAiProcessingDailyStats: async () => ({ day: new Date().toISOString().slice(0, 10), used: 0, successCount: 0, failCount: 0, totalInputTokens: 0, totalOutputTokens: 0, estimatedCostUsd: 0 }),
+    getAiProcessingAnomalyCheck: async () => ({ stats: null, anomalies: [] }),
     getCustomerSafetyAssessment: async (actorId: string, customerId: string) => ({ customerId, status: 'STALE', assessment: null, meta: {}, context_summary: { density: 'SPARSE', safety_data_sufficiency: 'INSUFFICIENT', critical_unknowns: ['当前本地 Demo 不执行安全评估'], evidence_count: 0 }, evidence_refs: [] }),
     refreshCustomerSafetyAssessment: async (actorId: string, customerId: string) => ({ customerId, status: 'STALE', assessment: null, meta: {}, context_summary: { density: 'SPARSE', safety_data_sufficiency: 'INSUFFICIENT', critical_unknowns: ['本地 Demo 不执行安全评估'], evidence_count: 0 }, evidence_refs: [] }),
     serviceSummary: async (_actorId, input) => ({ summary: `本次围绕“${input.topic || '客户当前困扰'}”完成跟进。建议保留对客户当前需求的持续观察，并根据已确认的信息决定下一步。`, currentStatus: '已完成本次沟通，等待管理员确认记录。', nextStep: input.result === '暂时结束' ? '本次预约完成，保留后续重新预约入口。' : '本次预约已完成，后续如有新预约将重新进入流程。' }),
@@ -651,8 +674,14 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     refreshCustomerSummary: (actorId, customerId, force = false) => request<Customer>(`/api/customers/${encodeURIComponent(customerId)}/summary/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     getCustomerUnderstanding: (actorId, customerId) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding`, actorId),
     refreshCustomerUnderstanding: (actorId, customerId, force = false) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
+    getCustomerOneLineUnderstanding: (actorId, customerId) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding`, actorId),
+    refreshCustomerOneLineUnderstanding: (actorId, customerId, force = false) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     getCustomerSalesUnderstanding: (actorId, customerId) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding`, actorId),
     refreshCustomerSalesUnderstanding: (actorId, customerId, force = false) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
+    getAiProcessingControl: (actorId) => request<AiProcessingControl>('/api/admin/ai-processing/control', actorId),
+    setAiProcessingControl: (actorId, mode) => request<AiProcessingControl>('/api/admin/ai-processing/control', actorId, { method: 'POST', body: JSON.stringify({ mode }) }),
+    getAiProcessingDailyStats: (actorId, day) => request<AiProcessingDailyStats>(`/api/admin/ai-processing/daily-stats${day ? `?day=${encodeURIComponent(day)}` : ''}`, actorId),
+    getAiProcessingAnomalyCheck: (actorId, day) => request<AiProcessingAnomalyCheck>(`/api/admin/ai-processing/anomaly-check${day ? `?day=${encodeURIComponent(day)}` : ''}`, actorId),
     getCustomerSafetyAssessment: (actorId, customerId) => request<SafetyAssessmentResponse>(`/api/customers/${encodeURIComponent(customerId)}/safety-assessment`, actorId),
     refreshCustomerSafetyAssessment: (actorId, customerId, force = false) => request<SafetyAssessmentResponse>(`/api/customers/${encodeURIComponent(customerId)}/safety-assessment/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     serviceSummary: (actorId, input) => request<AiDraft>('/api/ai/service-summary', actorId, { method: 'POST', body: JSON.stringify(input) }),
