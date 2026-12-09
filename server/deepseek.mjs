@@ -31,6 +31,11 @@ const RETRYABLE_DEEPSEEK_CODES = new Set(['DEEPSEEK_TIMEOUT', 'DEEPSEEK_UNAVAILA
 // DEEPSEEK_OUTPUT_TRUNCATED is non-transient (same max_tokens → same truncation); do not burn extra attempts.
 export const EVIDENCE_EXTRACT_TIMEOUT_MS = 25_000
 export const EVIDENCE_EXTRACT_MAX_ATTEMPTS = 1
+// Evidence extraction can legitimately contain several independently
+// grounded fields. Keep the response bounded, but leave enough room for the
+// structured JSON contract so valid customer notes do not fail closed at the
+// provider's length boundary.
+export const EVIDENCE_EXTRACT_MAX_TOKENS = 8192
 // Keep a complete consultation refresh below the 60s CloudBase function
 // ceiling after the Feishu read/write budget has been reserved.
 // The refresh path reserves 8s for the terminal Feishu write inside a 45s
@@ -344,7 +349,7 @@ export async function createEvidenceCandidates(input) {
   if (Number.isInteger(input.maxPromptChars) && input.maxPromptChars > 0 && promptCharCount > input.maxPromptChars) {
     throw Object.assign(new Error(`按需整理最终提示词超过单次上限（${input.maxPromptChars} 字）`), { code: 'ON_DEMAND_AI_PROMPT_TOO_LARGE', status: 413 })
   }
-  const raw = await callDeepSeek(messages, 0, { model: config.deepseek.evidenceModel, operation: input.operation || 'evidence.extract', timeoutMs: input.timeoutMs ?? EVIDENCE_EXTRACT_TIMEOUT_MS, maxAttempts: input.maxAttempts ?? EVIDENCE_EXTRACT_MAX_ATTEMPTS, maxTokens: input.maxTokens ?? 4096, thinking: { type: 'disabled' }, responseFormat: { type: 'json_object' }, requireJson: true, callId: input.callId })
+  const raw = await callDeepSeek(messages, 0, { model: config.deepseek.evidenceModel, operation: input.operation || 'evidence.extract', timeoutMs: input.timeoutMs ?? EVIDENCE_EXTRACT_TIMEOUT_MS, maxAttempts: input.maxAttempts ?? EVIDENCE_EXTRACT_MAX_ATTEMPTS, maxTokens: input.maxTokens ?? EVIDENCE_EXTRACT_MAX_TOKENS, thinking: { type: 'disabled' }, responseFormat: { type: 'json_object' }, requireJson: true, callId: input.callId })
   const parsed = parseJson(raw)
   if (!parsed) throw Object.assign(new Error('资料整理模型返回内容无法解析为 JSON'), { code: 'JSON_PARSE_FAILED', status: 502 })
   if (!Array.isArray(parsed.items)) throw Object.assign(new Error('资料整理模型返回 JSON 缺少 items 数组'), { code: 'SCHEMA_VALIDATION_FAILED', status: 502 })

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./config.mjs', () => ({ config: { appEnv: 'test', deepseek: { apiKey: 'synthetic-test-key', model: 'legacy-model', evidenceModel: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' } } }))
 
-const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS } = await import('./deepseek.mjs')
+const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS, EVIDENCE_EXTRACT_MAX_TOKENS } = await import('./deepseek.mjs')
 
 describe('DeepSeek processing diagnostics', () => {
   it('keeps Evidence extraction within the CloudBase request budget', () => {
@@ -119,7 +119,7 @@ describe('DeepSeek processing diagnostics', () => {
     expect(body.model).toBe('deepseek-flash')
     expect(body.thinking).toEqual({ type: 'disabled' })
     expect(body.response_format).toEqual({ type: 'json_object' })
-    expect(body.max_tokens).toBe(4096)
+    expect(body.max_tokens).toBe(EVIDENCE_EXTRACT_MAX_TOKENS)
     expect(body.stream).toBe(false)
     const promptInput = JSON.parse(body.messages.find((message) => message.role === 'user').content)
     expect(promptInput.writable_customer_fields).toEqual(expect.arrayContaining([
