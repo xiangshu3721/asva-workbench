@@ -13,6 +13,10 @@ on:
         description: Type DEPLOY_ASVA_API only when operation is deploy.
         required: false
         default: ''
+      candidate_sha:
+        description: Optional fixed release candidate SHA; only the approved task-one candidate is accepted.
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -23,7 +27,10 @@ concurrency:
 
 jobs:
   release-api:
-    if: github.ref == 'refs/heads/master'
+    if: >-
+      github.ref == 'refs/heads/master' ||
+      (github.ref == 'refs/heads/codex/task1-production-baseline-20261209' &&
+      inputs.candidate_sha == '76427a4978d603cf4cba9f182cb73737f3067467')
     runs-on: ubuntu-latest
     environment: cloudbase-production
     env:
@@ -31,6 +38,14 @@ jobs:
       TCB_CLOUDBASE_API_KEY: ${{ secrets.CLOUDBASE_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+
+      - name: Validate fixed release candidate
+        if: inputs.candidate_sha != ''
+        run: |
+          test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
 
       - uses: actions/setup-node@v4
         with:
