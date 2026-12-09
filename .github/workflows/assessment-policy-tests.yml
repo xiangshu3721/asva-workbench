@@ -7,7 +7,7 @@ on:
       - 'shared/assessment-understanding.test.mjs'
       - 'shared/customer-understanding.mjs'
       - 'shared/customer-understanding.test.mjs'
-      - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
+      - 'cloudbase/migrations/*v_one_five_one_global_assessment_ai_default.sql'
       - 'server/assessment-global-policy-migration.test.mjs'
   push:
     branches: [master]
@@ -16,7 +16,7 @@ on:
       - 'shared/assessment-understanding.test.mjs'
       - 'shared/customer-understanding.mjs'
       - 'shared/customer-understanding.test.mjs'
-      - 'cloudbase/migrations/*v151_global_assessment_ai_default.sql'
+      - 'cloudbase/migrations/*v_one_five_one_global_assessment_ai_default.sql'
       - 'server/assessment-global-policy-migration.test.mjs'
 
 permissions:

@@ -43,29 +43,34 @@ jobs:
       - name: Install pinned CloudBase CLI
         run: npm install --global @cloudbase/cli@3.8.1
 
+      - name: Verify CloudBase CLI version
+        run: test "$(tcb --version | sed -n '1p')" = 'CloudBase CLI 3.8.1'
+
       - name: Log in to the fixed CloudBase environment
         run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
 
-      - name: Inspect remote PostgreSQL migration history
-        run: tcb db pg migration list -e "$TCB_ENV_ID" --json | tee "$RUNNER_TEMP/asva-migration-list.json"
+      - name: Validate CloudBase migration filenames
+        run: node scripts/asva-migration-audit.mjs validate cloudbase/migrations/*.sql
 
-      - name: Block release until only the three reviewed ASVA migrations remain pending
+      - name: Inspect PostgreSQL migration history (read-only)
         run: |
-          node - "$RUNNER_TEMP/asva-migration-list.json" <<'NODE'
-          const fs = require('node:fs')
-          const parsed = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
-          const data = parsed.data || parsed
-          const pending = (data.merged || []).filter((item) => item.local && !item.remote).map((item) => item.version).sort()
-          const expected = ['20261208120000', '20261208130000', '20261208150000'].sort()
-          if (JSON.stringify(pending) !== JSON.stringify(expected)) {
-            console.error(JSON.stringify({ expectedPendingVersions: expected, actualPendingVersions: pending, remoteTotal: data.remote?.total ?? null }, null, 2))
-            throw new Error('Production migration history is not reconciled. Refusing API deployment.')
-          }
-          console.log('Verified pending migration versions:', pending.join(', '))
-          NODE
+          tcb db pg migration list -e "$TCB_ENV_ID" --json > "$RUNNER_TEMP/asva-migration-history.json"
 
-      - name: Preview pending PostgreSQL migrations
-        run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json
+      - name: Audit production schema (read-only SQL)
+        run: tcb db execute -e "$TCB_ENV_ID" --sql "$(cat scripts/asva-production-schema-audit.sql)" --json > "$RUNNER_TEMP/asva-production-schema-audit.json"
+
+      - name: Preview pending PostgreSQL migrations (read-only)
+        run: |
+          tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json > "$RUNNER_TEMP/asva-migration-preview.json"
+
+      - name: Enforce reconciled migration history before API release
+        run: |
+          find cloudbase/migrations -maxdepth 1 -type f -name '*.sql' -print | sort > "$RUNNER_TEMP/asva-migration-files.txt"
+          node scripts/asva-migration-audit.mjs gate \
+            --history-file "$RUNNER_TEMP/asva-migration-history.json" \
+            --preview-file "$RUNNER_TEMP/asva-migration-preview.json" \
+            --schema-file "$RUNNER_TEMP/asva-production-schema-audit.json" \
+            --migration-list "$RUNNER_TEMP/asva-migration-files.txt"
 
       - name: Verify identity, production target, rollback baseline, and current health
         run: node scripts/cloudbase-api-release.mjs preflight --backup-dir "$RUNNER_TEMP/asva-api-baseline" --env-id "$TCB_ENV_ID"
@@ -77,14 +82,6 @@ jobs:
       - name: Require explicit deployment confirmation
         if: inputs.operation == 'deploy'
         run: test "${{ inputs.confirm }}" = "DEPLOY_ASVA_API"
-
-      - name: Apply pending PostgreSQL migrations before API deployment
-        if: inputs.operation == 'deploy'
-        run: tcb db pg migration up -e "$TCB_ENV_ID" --json
-
-      - name: Verify PostgreSQL migration history after apply
-        if: inputs.operation == 'deploy'
-        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
 
       - name: Deploy asva-api code only and verify health
         if: inputs.operation == 'deploy'
@@ -98,6 +95,6 @@ jobs:
             echo '- Operation: ${{ inputs.operation }}'
             echo '- Target: asva-api only'
             echo '- Environment: production'
-            echo '- Pending PostgreSQL migrations: previewed; applied before API deployment only when operation=deploy'
+            echo '- PostgreSQL migrations: history audited and reconciled before API release; this workflow never applies migrations'
             echo '- Worker, triggers, routes, and environment variables: not modified'
           } >> "$GITHUB_STEP_SUMMARY"
