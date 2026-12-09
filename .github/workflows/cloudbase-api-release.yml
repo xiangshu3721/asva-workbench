@@ -14,7 +14,7 @@ on:
         required: false
         default: ''
       candidate_sha:
-        description: Optional fixed release candidate SHA; only the approved task-one candidate is accepted.
+        description: Optional fixed release candidate SHA; only approved candidates are accepted.
         required: false
         default: ''
 
@@ -30,7 +30,9 @@ jobs:
     if: >-
       github.ref == 'refs/heads/master' ||
       (github.ref == 'refs/heads/codex/task1-production-baseline-20261209' &&
-      inputs.candidate_sha == '76427a4978d603cf4cba9f182cb73737f3067467')
+      inputs.candidate_sha == '76427a4978d603cf4cba9f182cb73737f3067467') ||
+      (github.ref == 'refs/heads/codex/task2-release-channel-20261209' &&
+      inputs.candidate_sha == '511a53068d5c3645275a50bc3a9f78b4d0494735')
     runs-on: ubuntu-latest
     environment: cloudbase-production
     env:
@@ -44,7 +46,13 @@ jobs:
       - name: Validate fixed release candidate
         if: inputs.candidate_sha != ''
         run: |
-          test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          if [ "$GITHUB_REF" = "refs/heads/codex/task1-production-baseline-20261209" ]; then
+            test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          elif [ "$GITHUB_REF" = "refs/heads/codex/task2-release-channel-20261209" ]; then
+            test "${{ inputs.candidate_sha }}" = "511a53068d5c3645275a50bc3a9f78b4d0494735"
+          else
+            test "$GITHUB_REF" = "refs/heads/master"
+          fi
           test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
 
       - uses: actions/setup-node@v4
