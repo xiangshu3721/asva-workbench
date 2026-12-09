@@ -98,7 +98,7 @@ export function validateProductionEnv(values, envPath = '') {
   if (values.ON_DEMAND_AI_TEST_SCOPE_ENABLED === 'true') {
     const testAdmins = String(values.ON_DEMAND_AI_TEST_ADMIN_ACTOR_IDS || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean)
     const testSources = String(values.ON_DEMAND_AI_TEST_SOURCE_IDS || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean)
-    if (!testAdmins.length || !testSources.length) throw new Error('按需 AI 测试范围启用时必须同时配置 ADMIN 与 Source 白名单')
+    if (!testAdmins.length || !testSources.length) throw new Error('兼容校验：按需 AI 旧安全开关启用时仍需保留 ADMIN 与 Source 配置')
   }
   return {
     envPath,
