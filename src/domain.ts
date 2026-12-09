@@ -121,6 +121,7 @@ export interface CustomerSalesUnderstandingV1 {
 export interface CustomerSalesUnderstandingMeta {
   status: SummaryStatus
   inputFingerprint?: string
+  clientInputFingerprint?: string
   profileVersion?: number
   promptVersion?: string
   provider?: string
@@ -267,6 +268,9 @@ export interface Customer {
   understanding?: CustomerUnderstandingV1
   understandingStatus?: SummaryStatus
   understandingMeta?: CustomerUnderstandingMeta
+  oneLineUnderstanding?: { text: string; evidence_ids: string[]; confidence?: UnderstandingConfidence; type?: UnderstandingInsightType }
+  oneLineUnderstandingStatus?: SummaryStatus
+  oneLineUnderstandingMeta?: CustomerUnderstandingMeta
   salesUnderstanding?: CustomerSalesUnderstandingV1
   salesUnderstandingStatus?: SummaryStatus
   salesUnderstandingMeta?: CustomerSalesUnderstandingMeta

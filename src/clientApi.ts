@@ -13,6 +13,7 @@ import { buildConsultationTopics } from '../shared/consultation-topics.mjs'
 // @ts-expect-error Shared runtime module intentionally stays framework-neutral.
 import { buildCustomerSalesContext, createLocalCustomerSalesUnderstanding, historicalSalesRecords } from '../shared/customer-sales-understanding.mjs'
 import { readAccessToken, writeAccessToken } from './auth-storage'
+import { createRuleOneLineUnderstanding } from './one-line-understanding'
 
 type CustomerDto = Partial<Customer> & Pick<Customer, 'id' | 'name'>
 
@@ -99,6 +100,7 @@ export interface ConsultationTopicsResponse {
   topics: ConsultationTopicSignal[]
 }
 export interface CustomerUnderstandingResponse { customerId: string; status: SummaryStatus; understanding: CustomerUnderstandingV1 | null; consultation_topics?: ConsultationTopicsResponse; meta: CustomerUnderstandingMeta; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }>; context_summary: { coverage_gaps: string[]; evidence_count: number; assessment_count?: number; assessment_total_count?: number; assessment_evidence_count?: number; assessment_authorization?: CustomerUnderstandingMeta['assessmentAuthorization']; has_meaningful_input?: boolean } }
+export interface CustomerOneLineUnderstandingResponse { customerId: string; status: SummaryStatus; oneLineUnderstanding: Customer['oneLineUnderstanding'] | null; meta: CustomerUnderstandingMeta; evidence_refs: CustomerUnderstandingResponse['evidence_refs'] }
 export interface CustomerSalesUnderstandingResponse { customerId: string; status: SummaryStatus; salesUnderstanding: CustomerSalesUnderstandingV1 | null; meta: CustomerSalesUnderstandingMeta; historical_enrollments: Array<{ name: string; type: string; status: string; enrolled_at?: string | null; paid_at?: string | null; payment_status: string; amount_recorded?: number | null }>; service_history: Array<{ name: string; type: string; status: string; occurred_at?: string | null; summary: string }>; evidence_refs: CustomerUnderstandingResponse['evidence_refs']; context_summary: { density: string; evidence_count: number } }
 export interface SafetyAssessmentResponse { customerId: string; status: 'FRESH' | 'STALE' | 'PROCESSING' | 'FAILED'; assessment: { risk_level: string; risk_confidence: string; service_gate: string; commercial_block: string; requires_human_review: boolean; requires_safety_check: boolean; recommended_escalation: string; critical_unknowns: string[]; service_cautions: string[]; next_action: string; safety_signals: Array<{ signal_type: string; subject_scope: string; polarity: string; recency: string; short_description: string }>; } | null; meta: Record<string, unknown>; context_summary: { density: string; safety_data_sufficiency: string; critical_unknowns: string[]; evidence_count: number }; evidence_refs: Array<{ evidence_id: string; source_id: string; source_title: string; display_text: string; excerpt: string; occurred_at?: string | null; evidence_type: string; source_perspective?: string }> }
 export interface TeamSnapshotCustomerPreview { id: string; name: string; initials: string; need: string }
@@ -247,6 +249,8 @@ export interface WorkbenchApi {
   assistantQuery(actorId: string, question: string, context?: AssistantQueryContext): Promise<AssistantQueryResult>
   customerIntelligence(actorId: string, input: { context: CustomerAiContext }): Promise<CustomerIntelligence>
   refreshCustomerSummary(actorId: string, customerId: string, force?: boolean): Promise<Customer | undefined>
+  getCustomerOneLineUnderstanding(actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse>
+  refreshCustomerOneLineUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerOneLineUnderstandingResponse>
   getCustomerUnderstanding(actorId: string, customerId: string): Promise<CustomerUnderstandingResponse>
   refreshCustomerUnderstanding(actorId: string, customerId: string, force?: boolean): Promise<CustomerUnderstandingResponse>
   getCustomerSalesUnderstanding(actorId: string, customerId: string): Promise<CustomerSalesUnderstandingResponse>
@@ -390,6 +394,11 @@ export function classifyFetchFailure(error: unknown, timedOut = false): { code: 
 type LocalApi = ReturnType<typeof createLocalApi>
 
 export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
+  const localOneLineUnderstanding = async (actorId: string, customerId: string): Promise<CustomerOneLineUnderstandingResponse> => {
+    const customer = await api.customer(actorId, customerId)
+    const local = customer ? createRuleOneLineUnderstanding(customer, []) : null
+    return { customerId, status: 'FRESH', oneLineUnderstanding: local ? { text: local.text, evidence_ids: [], confidence: 'LOW', type: 'SYNTHESIS' } : null, meta: { status: 'FRESH', source: 'STRUCTURED_FALLBACK', promptVersion: 'one-line-understanding-v1.0', profileVersion: customer?.profileVersion ?? 0, inputFingerprint: local?.inputFingerprint }, evidence_refs: [] }
+  }
   const localUnderstanding = async (actorId: string, customerId: string): Promise<CustomerUnderstandingResponse> => {
     const customer = await api.customer(actorId, customerId)
     const context = { generated_at: new Date().toISOString(), current_needs: customer?.need ? [{ text: customer.need, evidence_ids: [] }] : [], resources: customer?.profileFields?.current_resources ? [{ text: String(customer.profileFields.current_resources), evidence_ids: [] }] : [], top_life_events: [], coverage_gaps: customer?.profileMaterialization?.coverage.domains.filter((item) => item.status !== 'KNOWN').map((item) => item.name) || ['当前资料'], evidence_refs: [] }
@@ -440,6 +449,8 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     assistantQuery: async (actorId, question, context) => queryLocalAssistant(api.dashboard(actorId), question, context, actorId),
     customerIntelligence: async (_actorId, input) => { const summary = createLocalCoreSummary(input.context); return { summary, brief: createLocalBrief(input.context, summary) } },
     refreshCustomerSummary: async (actorId, customerId) => api.customer(actorId, customerId),
+    getCustomerOneLineUnderstanding: localOneLineUnderstanding,
+    refreshCustomerOneLineUnderstanding: localOneLineUnderstanding,
     getCustomerUnderstanding: localUnderstanding,
     refreshCustomerUnderstanding: localUnderstanding,
     getCustomerSalesUnderstanding: localSalesUnderstanding,
@@ -649,6 +660,8 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     assistantQuery: (actorId, question, context) => request<AssistantQueryResult>('/api/ai/query', actorId, { method: 'POST', body: JSON.stringify({ question, context }) }),
     customerIntelligence: (actorId, input) => request<CustomerIntelligence>('/api/ai/customer-intelligence', actorId, { method: 'POST', body: JSON.stringify(input) }),
     refreshCustomerSummary: (actorId, customerId, force = false) => request<Customer>(`/api/customers/${encodeURIComponent(customerId)}/summary/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
+    getCustomerOneLineUnderstanding: (actorId, customerId) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding`, actorId),
+    refreshCustomerOneLineUnderstanding: (actorId, customerId, force = false) => request<CustomerOneLineUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/one-line-understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     getCustomerUnderstanding: (actorId, customerId) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding`, actorId),
     refreshCustomerUnderstanding: (actorId, customerId, force = false) => request<CustomerUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/understanding/refresh`, actorId, { method: 'POST', body: JSON.stringify({ force }) }),
     getCustomerSalesUnderstanding: (actorId, customerId) => request<CustomerSalesUnderstandingResponse>(`/api/customers/${encodeURIComponent(customerId)}/sales-understanding`, actorId),

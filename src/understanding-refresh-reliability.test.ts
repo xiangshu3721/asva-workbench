@@ -35,7 +35,7 @@ describe('consultation refresh client reliability', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
     expect(source).toContain('const currentConsultationFingerprint = localConsultationTopics.source_fingerprint || currentOneLineFingerprint')
     expect(source).toContain('client-${clientFingerprint}')
-    expect(source).toContain("useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])")
+    expect(source).toContain('Promise.all([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])')
     expect(source).toContain('force: cacheDecision.forceRead')
     expect(source).toContain('consultationClientFingerprint: currentConsultationFingerprint')
     expect(source).toContain('clientSnapshotFingerprint: currentOneLineFingerprint')
@@ -69,8 +69,8 @@ describe('consultation refresh client reliability', () => {
 
   it('handles refresh errors from both buttons without unhandled rejections', () => {
     const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-    const handled = source.match(/onRefresh=\{\(\) => \{ void refreshUnderstanding\(true\)\.catch\(\(\) => \{/g)
-    expect(handled).toHaveLength(2)
+    const handled = source.match(/void refresh(?:OneLineUnderstanding|Understanding|SalesUnderstanding)\(true\)\.catch\(\(\) => \{/g)
+    expect(handled).toHaveLength(3)
   })
 
   it('shows elapsed refresh progress and exposes a verified successful result', () => {
