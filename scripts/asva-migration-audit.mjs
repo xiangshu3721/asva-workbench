@@ -213,7 +213,10 @@ export const SCHEMA_EVIDENCE_RULES = [
   { version: '20261126120000', reason: 'configuration table and encryption-key marker exist', check: (s) => hasRelation(s, 'asva_config') && hasMarker(s, 'has_assessment_encryption_config') },
   { version: '20261128100000', reason: 'assessment list snapshot marker exists', check: (s) => hasMarker(s, 'has_assessment_snapshot_list') },
   { version: '20261130190000', reason: 'assessment preview repair marker exists', check: (s) => hasMarker(s, 'has_assessment_repair_preview') },
-  { version: '20261201120000', reason: 'v1.4.1 marker remains in the deployed function', check: (s) => hasMarker(s, 'has_assessment_v141') },
+  // V1.4.2 deliberately replaces every V1.4.1 marker in the deployed RPC.
+  // Treat the successor marker as evidence for both migrations; otherwise a
+  // valid upgrade is incorrectly reported as a missing V1.4.1 side effect.
+  { version: '20261201120000', reason: 'v1.4.1 marker or its v1.4.2 successor exists in the deployed function', check: (s) => hasMarker(s, 'has_assessment_v141') || hasMarker(s, 'has_assessment_v142') },
   { version: '20261201160000', reason: 'v1.4.2 marker exists in the deployed function', check: (s) => hasMarker(s, 'has_assessment_v142') },
   { version: '20261204120000', reason: 'customer consent tables exist', check: (s) => hasRelation(s, 'asva_assessment_customer_ai_consents') && hasRelation(s, 'asva_assessment_customer_ai_consent_events') },
   { version: '20261204200000', reason: 'global assessment policy tables exist', check: (s) => hasRelation(s, 'asva_assessment_global_ai_policy') && hasRelation(s, 'asva_assessment_global_ai_policy_events') },
