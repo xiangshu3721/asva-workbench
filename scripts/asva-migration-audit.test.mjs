@@ -73,6 +73,17 @@ describe('ASVA migration audit', () => {
     expect(report.pendingWithoutSchemaEvidence).toEqual(['20261208120000', '20261208150000'])
   })
 
+  it('inherits V1.4.1 evidence from the V1.4.2 successor marker', () => {
+    const successorSchema = {
+      ...schema,
+      functions: [{ ...schema.functions[0], name: 'asva_assessment_guard', args: 'request jsonb', signature: 'asva_assessment_guard(request jsonb)', markers: { has_assessment_v142: true } }],
+    }
+    const evidence = schemaEvidence(successorSchema).map((item) => item.version)
+    expect(evidence).toContain('20261201120000')
+    expect(evidence).toContain('20261201160000')
+    expect(schemaEvidence(successorSchema).find((item) => item.version === '20261201120000')?.reason).toMatch(/successor/)
+  })
+
   it('fails closed when migration history fields are missing or remote-only disagrees', () => {
     expect(() => parseMigrationHistory({ data: { remote: { total: 0, latestVersion: '' }, local: [], merged: [] } }, emptyRemoteHistory)).toThrow(/remote\.items/)
     expect(() => parseMigrationHistory({ data: { remote: { items: [], latestVersion: '' }, local: [], merged: [] } }, emptyRemoteHistory)).toThrow(/remote\.total/)
