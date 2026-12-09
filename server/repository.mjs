@@ -1753,8 +1753,23 @@ export class FeishuRepository {
         if (ensured.source?.id && customerRecord?.automaticProfilePending) await this.clearAutomaticProfilePending(candidate.customerId, customerRecord.automaticProfilePending).catch((error) => this.audit('CLEAR_AUTOMATIC_PROFILE_PENDING', candidate.customerId, candidate.actorId, 'PENDING', error?.code || 'AUTO_PENDING_CLEAR_FAILED'))
         return { status: ensured.status, customerId: candidate.customerId, sourceId: ensured.source?.id || '', phase: 'SOURCE_CREATED', durationMs: Date.now() - startedAt }
       }
-      const result = await this.runCustomerAutoArchive(candidate.actorId, candidate.customerId, { stage: candidate.stage, sourceId: candidate.sourceId })
-      return { ...result, workerStage: candidate.stage, durationMs: result.durationMs ?? Date.now() - startedAt }
+      // Legacy timer work must use the same durable AI budget gate as manual
+      // and HTTP AUTO processing. Source creation above is deliberately kept
+      // independent of AI availability so customer saves never depend on AI.
+      if (!config.features.onDemandAiProcessing || !config.features.onDemandAiAutoTrigger || !config.features.onDemandAiDailyLimit) {
+        return { status: 'DISABLED', customerId: candidate.customerId, sourceId: candidate.sourceId, phase: 'AI_BUDGET_GATE', errorCode: 'AI_BUDGET_GATE_NOT_READY', durationMs: Date.now() - startedAt }
+      }
+      const detail = await this.processSourceOnDemand(candidate.actorId, candidate.sourceId, { trigger: 'AUTO' })
+      const source = detail?.source
+      return {
+        status: source?.processingStatus || 'PROCESSING',
+        customerId: candidate.customerId,
+        sourceId: candidate.sourceId,
+        phase: 'BUDGETED_AUTO',
+        workerStage: candidate.stage,
+        source: source || undefined,
+        durationMs: Date.now() - startedAt,
+      }
     })
   }
 

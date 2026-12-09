@@ -9,6 +9,9 @@ describe('automatic archive timer worker', () => {
     mode: config.features.automaticProfileArchivingMode,
     canary: config.features.automaticProfileArchivingCanary,
     allowlist: config.features.automaticProfileCanaryCustomerIds,
+    onDemand: config.features.onDemandAiProcessing,
+    autoTrigger: config.features.onDemandAiAutoTrigger,
+    dailyLimit: config.features.onDemandAiDailyLimit,
   }
   const originalTables = { ...config.feishu.tables }
 
@@ -17,6 +20,9 @@ describe('automatic archive timer worker', () => {
     config.features.automaticProfileArchivingMode = original.mode
     config.features.automaticProfileArchivingCanary = original.canary
     config.features.automaticProfileCanaryCustomerIds = original.allowlist
+    config.features.onDemandAiProcessing = original.onDemand
+    config.features.onDemandAiAutoTrigger = original.autoTrigger
+    config.features.onDemandAiDailyLimit = original.dailyLimit
     Object.assign(config.feishu.tables, originalTables)
   })
 
@@ -53,6 +59,9 @@ describe('automatic archive timer worker', () => {
   it('advances EXTRACT_READY to Finalize without scanning unrelated tables', async () => {
     config.features.automaticProfileArchiving = true
     config.features.automaticProfileArchivingMode = 'off'
+    config.features.onDemandAiProcessing = true
+    config.features.onDemandAiAutoTrigger = true
+    config.features.onDemandAiDailyLimit = 100
     const customerId = 'CUS-WORKER-2'
     const sourceRow = { record_id: 'rec-source', fields: {
       资料ID: rich('SRC-WORKER-2'), 客户ID: rich(customerId), 上传人: rich('ADMIN-1'), 备注: splitRich('AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE'),
@@ -65,13 +74,58 @@ describe('automatic archive timer worker', () => {
       return []
     })
     const repository = new FeishuRepository({ authRepository: {}, archiveSearch: search })
-    repository.runCustomerAutoArchive = vi.fn(async (_actorId, requestedCustomerId, options) => ({ status: 'COMPLETED', customerId: requestedCustomerId, ...options }))
+    repository.processSourceOnDemand = vi.fn(async () => ({ source: { id: 'SRC-WORKER-2', customerId, processingStatus: 'COMPLETED' } }))
+    repository.runCustomerAutoArchive = vi.fn()
 
     const result = await repository.runAutomaticArchiveWorkerTick()
 
     expect(result).toMatchObject({ status: 'COMPLETED', customerId, workerStage: 'finalize' })
-    expect(repository.runCustomerAutoArchive).toHaveBeenCalledWith('ADMIN-1', customerId, { stage: 'finalize', sourceId: 'SRC-WORKER-2' })
+    expect(repository.processSourceOnDemand).toHaveBeenCalledWith('ADMIN-1', 'SRC-WORKER-2', { trigger: 'AUTO' })
+    expect(repository.runCustomerAutoArchive).not.toHaveBeenCalled()
     expect(search).not.toHaveBeenCalledWith(config.feishu.tables.appointments, expect.anything(), expect.anything())
+  })
+
+  it('routes timer work through the guarded AUTO path instead of the legacy unbudgeted archive path', async () => {
+    config.features.automaticProfileArchiving = true
+    config.features.automaticProfileArchivingMode = 'off'
+    config.features.onDemandAiProcessing = true
+    config.features.onDemandAiAutoTrigger = true
+    config.features.onDemandAiDailyLimit = 100
+    const customerId = 'CUS-BUDGETED-WORKER'
+    const sourceRow = { record_id: 'rec-budgeted-source', fields: {
+      资料ID: rich('SRC-BUDGETED'), 客户ID: rich(customerId), 上传人: rich('ADMIN-1'), 备注: rich('AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE'),
+      处理状态: rich('UPLOADED'), 原始文本: splitRich('客户希望调整工作节奏'), 创建时间: new Date().toISOString(), 上传时间: new Date().toISOString(),
+    } }
+    const search = vi.fn(async (tableId, filter) => {
+      if (tableId === config.feishu.tables.sourceRecords && filter.conditions.some((item) => item.field_name === '处理状态' && item.value[0] === 'UPLOADED')) return [sourceRow]
+      if (tableId === config.feishu.tables.customers) return [customerRow(customerId, 'ADMIN-1')]
+      if (tableId === config.feishu.tables.staff) return [staffRow]
+      return []
+    })
+    const repository = new FeishuRepository({ authRepository: {}, archiveSearch: search })
+    repository.processSourceOnDemand = vi.fn(async () => ({ source: { id: 'SRC-BUDGETED', customerId, processingStatus: 'COMPLETED' } }))
+    repository.runCustomerAutoArchive = vi.fn()
+
+    const result = await repository.runAutomaticArchiveWorkerTick()
+
+    expect(result).toMatchObject({ status: 'COMPLETED', customerId, sourceId: 'SRC-BUDGETED', phase: 'BUDGETED_AUTO' })
+    expect(repository.processSourceOnDemand).toHaveBeenCalledWith('ADMIN-1', 'SRC-BUDGETED', { trigger: 'AUTO' })
+    expect(repository.runCustomerAutoArchive).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the shared AI budget gate is not enabled', async () => {
+    config.features.automaticProfileArchiving = true
+    config.features.onDemandAiProcessing = true
+    config.features.onDemandAiAutoTrigger = false
+    config.features.onDemandAiDailyLimit = 100
+    const repository = new FeishuRepository({ authRepository: {}, archiveSearch: vi.fn() })
+    repository.nextAutomaticArchiveCandidate = vi.fn(async () => ({ customerId: 'CUS-GATE', actorId: 'ADMIN-1', sourceId: 'SRC-GATE', stage: 'finalize' }))
+    repository.withAutomaticArchiveWorkspace = vi.fn(async (_customerId, _actorId, work) => {
+      repository.load = vi.fn(async () => ({ staff: [{ id: 'ADMIN-1', status: 'ACTIVE', loginEnabled: true }], customers: [], sourceRecords: [] }))
+      return work()
+    })
+
+    await expect(repository.runAutomaticArchiveWorkerTick()).resolves.toMatchObject({ status: 'DISABLED', phase: 'AI_BUDGET_GATE', errorCode: 'AI_BUDGET_GATE_NOT_READY' })
   })
 
   it('skips fresh PROCESSING and capped FAILED sources instead of blocking newer work', async () => {
@@ -154,6 +208,9 @@ describe('automatic archive timer worker', () => {
   it('executes CUSTOMER_UPDATE through the shared Source-scoped archive entry point', async () => {
     config.features.automaticProfileArchiving = true
     config.features.automaticProfileArchivingMode = 'off'
+    config.features.onDemandAiProcessing = true
+    config.features.onDemandAiAutoTrigger = true
+    config.features.onDemandAiDailyLimit = 100
     Object.assign(config.feishu.tables, {
       sourceRecords: 'tbl-stage2-source', evidenceItems: 'tbl-stage2-evidence',
       profileUpdateProposals: 'tbl-stage2-proposals', evidenceConflicts: 'tbl-stage2-conflicts',
@@ -174,10 +231,12 @@ describe('automatic archive timer worker', () => {
       return []
     })
     const repository = new FeishuRepository({ authRepository: {}, archiveSearch: search })
-    repository.runCustomerAutoArchive = vi.fn(async (_actorId, requestedCustomerId, options) => ({ status: 'EXTRACT_READY', customerId: requestedCustomerId, ...options }))
+    repository.processSourceOnDemand = vi.fn(async () => ({ source: { id: 'SRC-UPDATE-1', customerId, processingStatus: 'EXTRACT_READY' } }))
+    repository.runCustomerAutoArchive = vi.fn()
 
     await expect(repository.runAutomaticArchiveWorkerTick()).resolves.toMatchObject({ status: 'EXTRACT_READY', customerId, sourceId: 'SRC-UPDATE-1', workerStage: 'extract' })
-    expect(repository.runCustomerAutoArchive).toHaveBeenCalledWith('ADMIN-1', customerId, { stage: 'extract', sourceId: 'SRC-UPDATE-1' })
+    expect(repository.processSourceOnDemand).toHaveBeenCalledWith('ADMIN-1', 'SRC-UPDATE-1', { trigger: 'AUTO' })
+    expect(repository.runCustomerAutoArchive).not.toHaveBeenCalled()
   })
 
   it('assigns a stable Source ID to a pending CUSTOMER_UPDATE without writing during discovery', async () => {

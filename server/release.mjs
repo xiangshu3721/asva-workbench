@@ -37,6 +37,12 @@ export const releaseMetadata = {
 export function featureFlags() {
   return {
     externalAppointment: process.env.FEATURE_EXTERNAL_APPOINTMENT === 'true',
+    automaticProfileArchiving: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING === 'true',
+    automaticProfileArchivingMode: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_MODE || 'off',
+    automaticProfileArchivingEnabledAt: process.env.AUTOMATIC_PROFILE_ARCHIVING_ENABLED_AT || null,
+    automaticProfileArchivingCanary: process.env.FEATURE_AUTOMATIC_PROFILE_ARCHIVING_CANARY === 'true',
+    automaticProfileWorkerRuntime: 'UNVERIFIED',
+    automaticProfileCronRuntime: 'UNVERIFIED',
     onDemandAiProcessing: process.env.FEATURE_ON_DEMAND_AI_PROCESSING === 'true',
     onDemandAiAutoTrigger: process.env.FEATURE_ON_DEMAND_AI_AUTO_TRIGGER === 'true',
     onDemandAiDailyLimit: Math.min(100, Math.max(0, Number(process.env.ON_DEMAND_AI_DAILY_LIMIT || 0) || 0)),
