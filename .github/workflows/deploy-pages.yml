@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Optional fixed release candidate SHA; only the approved task-one candidate is accepted.
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -23,6 +28,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+      - name: Validate fixed release candidate
+        if: inputs.candidate_sha != ''
+        run: |
+          test "${{ inputs.candidate_sha }}" = "76427a4978d603cf4cba9f182cb73737f3067467"
+          test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
