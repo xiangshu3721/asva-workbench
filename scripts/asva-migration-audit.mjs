@@ -41,65 +41,152 @@ function unwrap(value) {
   return current
 }
 
-function dataOf(payload) {
-  return unwrap(payload)?.data ?? unwrap(payload)
+function objectValue(value, label) {
+  const current = unwrap(value)
+  if (!current || typeof current !== 'object' || Array.isArray(current)) throw new Error(`${label} must be a JSON object`)
+  return current
 }
 
-export function parseMigrationHistory(payload) {
-  const data = dataOf(payload) || {}
-  const remoteItems = Array.isArray(data.remote?.items) ? data.remote.items : []
-  const localItems = Array.isArray(data.local) ? data.local : []
-  const merged = Array.isArray(data.merged) ? data.merged : []
-  const remoteVersions = new Set(remoteItems.map((item) => String(item.version ?? item.Version ?? '')).filter(Boolean))
-  const localVersions = new Set(localItems.map((item) => String(item.version ?? item.Version ?? '')).filter(Boolean))
+function dataOf(payload, label) {
+  const root = objectValue(payload, label)
+  return Object.prototype.hasOwnProperty.call(root, 'data') ? objectValue(root.data, `${label}.data`) : root
+}
+
+function requiredArray(value, label) {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`)
+  return value
+}
+
+function requiredVersion(item, label) {
+  const record = objectValue(item, label)
+  const version = String(record.version ?? record.Version ?? '')
+  if (!/^\d{14}$/.test(version)) throw new Error(`${label}.version must be a 14-digit migration version`)
+  return version
+}
+
+function uniqueVersions(items, label) {
+  const versions = items.map((item, index) => requiredVersion(item, `${label}[${index}]`))
+  if (new Set(versions).size !== versions.length) throw new Error(`${label} contains duplicate migration versions`)
+  return versions
+}
+
+export function parseRemoteHistory(payload) {
+  const data = dataOf(payload, 'remote migration history')
+  if (!data.remote || typeof data.remote !== 'object' || Array.isArray(data.remote)) throw new Error('remote migration history.remote is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'items')) throw new Error('remote migration history.remote.items is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'total')) throw new Error('remote migration history.remote.total is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'latestVersion')) throw new Error('remote migration history.remote.latestVersion is required')
+  const remoteItems = requiredArray(data.remote.items, 'remote migration history.remote.items')
+  if (!Number.isInteger(data.remote.total) || data.remote.total < 0) throw new Error('remote migration history.remote.total must be a non-negative integer')
+  if (data.remote.total !== remoteItems.length) throw new Error('remote migration history.remote.total does not match remote.items')
+  if (typeof data.remote.latestVersion !== 'string') throw new Error('remote migration history.remote.latestVersion must be a string')
+  const versions = uniqueVersions(remoteItems, 'remote migration history.remote.items').sort()
+  if (versions.length && data.remote.latestVersion !== versions.at(-1)) throw new Error('remote migration history.remote.latestVersion does not match remote.items')
+  if (!versions.length && data.remote.latestVersion !== '') throw new Error('remote migration history.remote.latestVersion must be empty when remote.items is empty')
+  return { total: data.remote.total, latestVersion: data.remote.latestVersion, versions }
+}
+
+export function parseMigrationHistory(payload, remoteOnlyPayload) {
+  const data = dataOf(payload, 'migration history')
+  if (!data.remote || typeof data.remote !== 'object' || Array.isArray(data.remote)) throw new Error('migration history.remote is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'items')) throw new Error('migration history.remote.items is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'total')) throw new Error('migration history.remote.total is required')
+  if (!Object.prototype.hasOwnProperty.call(data.remote, 'latestVersion')) throw new Error('migration history.remote.latestVersion is required')
+  if (!Object.prototype.hasOwnProperty.call(data, 'local')) throw new Error('migration history.local is required')
+  if (!Object.prototype.hasOwnProperty.call(data, 'merged')) throw new Error('migration history.merged is required')
+  const remoteItems = requiredArray(data.remote.items, 'migration history.remote.items')
+  const localItems = requiredArray(data.local, 'migration history.local')
+  const merged = requiredArray(data.merged, 'migration history.merged')
+  if (!Number.isInteger(data.remote.total) || data.remote.total < 0) throw new Error('migration history.remote.total must be a non-negative integer')
+  if (data.remote.total !== remoteItems.length) throw new Error('migration history.remote.total does not match remote.items')
+  if (typeof data.remote.latestVersion !== 'string') throw new Error('migration history.remote.latestVersion must be a string')
+  const remoteVersionList = uniqueVersions(remoteItems, 'migration history.remote.items').sort()
+  if (remoteVersionList.length && data.remote.latestVersion !== remoteVersionList.at(-1)) throw new Error('migration history.remote.latestVersion does not match remote.items')
+  if (!remoteVersionList.length && data.remote.latestVersion !== '') throw new Error('migration history.remote.latestVersion must be empty when remote.items is empty')
+  const remoteVersions = new Set(remoteVersionList)
+  const localVersions = new Set(uniqueVersions(localItems, 'migration history.local'))
+  const mergedVersions = []
+  for (const [index, item] of merged.entries()) {
+    const record = objectValue(item, `migration history.merged[${index}]`)
+    const version = requiredVersion(record, `migration history.merged[${index}]`)
+    if (typeof record.local !== 'boolean' || typeof record.remote !== 'boolean') throw new Error(`migration history.merged[${index}] local/remote flags are required booleans`)
+    const expectedLocal = localVersions.has(version)
+    const expectedRemote = remoteVersions.has(version)
+    if (record.local !== expectedLocal || record.remote !== expectedRemote) throw new Error(`migration history.merged[${index}] does not match local/remote history`)
+    mergedVersions.push(version)
+  }
+  const expectedMerged = [...new Set([...localVersions, ...remoteVersions])].sort()
+  if (new Set(mergedVersions).size !== mergedVersions.length || JSON.stringify([...mergedVersions].sort()) !== JSON.stringify(expectedMerged)) throw new Error('migration history.merged does not cover local and remote versions exactly')
+  const remoteOnlyHistory = parseRemoteHistory(remoteOnlyPayload)
+  if (JSON.stringify(remoteOnlyHistory.versions) !== JSON.stringify([...remoteVersions].sort())) throw new Error('remote-only migration history does not match migration history.remote.items')
   const pending = merged
     .filter((item) => item.local === true && item.remote !== true)
-    .map((item) => String(item.version ?? item.Version ?? ''))
-    .filter(Boolean)
-  const remoteOnly = merged
+    .map((item) => requiredVersion(item, 'migration history.merged'))
+  const remoteOnlyVersions = merged
     .filter((item) => item.local !== true && item.remote === true)
-    .map((item) => String(item.version ?? item.Version ?? ''))
-    .filter(Boolean)
+    .map((item) => requiredVersion(item, 'migration history.merged'))
   return {
-    remoteTotal: Number(data.remote?.total ?? remoteItems.length ?? 0),
-    remoteLatestVersion: String(data.remote?.latestVersion ?? ''),
+    remoteTotal: data.remote.total,
+    remoteLatestVersion: data.remote.latestVersion,
     remoteVersions: [...remoteVersions].sort(),
     localVersions: [...localVersions].sort(),
-    pending: [...new Set(pending)].sort(),
-    remoteOnly: [...new Set(remoteOnly)].sort(),
+    pending: pending.sort(),
+    remoteOnly: remoteOnlyVersions.sort(),
+    remoteOnlyVersions: remoteOnlyHistory.versions,
     merged,
   }
 }
 
 export function parseMigrationPreview(payload) {
-  const data = dataOf(payload) || {}
+  const data = dataOf(payload, 'migration preview')
+  if (typeof data.executable !== 'boolean') throw new Error('migration preview.executable is required and must be boolean')
+  if (!Object.prototype.hasOwnProperty.call(data, 'pending')) throw new Error('migration preview.pending is required')
+  if (!Object.prototype.hasOwnProperty.call(data, 'applied')) throw new Error('migration preview.applied is required')
+  if (!Object.prototype.hasOwnProperty.call(data, 'conflicts')) throw new Error('migration preview.conflicts is required')
+  const pending = requiredArray(data.pending, 'migration preview.pending')
+  const applied = requiredArray(data.applied, 'migration preview.applied')
+  const conflicts = requiredArray(data.conflicts, 'migration preview.conflicts')
   return {
-    executable: data.executable !== false,
-    pending: Array.isArray(data.pending) ? data.pending.map((item) => ({
-      version: String(item.Version ?? item.version ?? ''),
+    executable: data.executable,
+    pending: pending.map((item, index) => ({
+      version: requiredVersion(item, `migration preview.pending[${index}]`),
       name: String(item.Name ?? item.name ?? ''),
       reason: String(item.Reason ?? item.reason ?? ''),
       status: String(item.Status ?? item.status ?? ''),
-    })) : [],
-    applied: Array.isArray(data.applied) ? data.applied : [],
-    conflicts: Array.isArray(data.conflicts) ? data.conflicts : [],
+    })),
+    applied: applied.map((item, index) => requiredVersion(item, `migration preview.applied[${index}]`)).sort(),
+    conflicts,
   }
 }
 
 export function parseSchemaAudit(payload) {
-  let current = dataOf(payload)
+  let current = dataOf(payload, 'schema audit')
   if (current?.Rows?.[0]) current = unwrap(current.Rows[0])
   if (Array.isArray(current)) current = unwrap(current[0])
   if (current?.audit) current = unwrap(current.audit)
   if (Array.isArray(current)) current = unwrap(current[0])
   if (typeof current === 'string') current = unwrap(current)
   if (!current || typeof current !== 'object' || Array.isArray(current)) throw new Error('Production schema audit did not return an object')
-  return {
-    relations: current.relations && typeof current.relations === 'object' ? current.relations : {},
-    columns: Array.isArray(current.columns) ? current.columns : [],
-    indexes: Array.isArray(current.indexes) ? current.indexes : [],
-    functions: Array.isArray(current.functions) ? current.functions : [],
+  for (const field of ['relations', 'columns', 'indexes', 'functions']) {
+    if (!Object.prototype.hasOwnProperty.call(current, field)) throw new Error(`Production schema audit.${field} is required`)
   }
+  if (!current.relations || typeof current.relations !== 'object' || Array.isArray(current.relations)) throw new Error('Production schema audit.relations must be an object')
+  const columns = requiredArray(current.columns, 'Production schema audit.columns')
+  const indexes = requiredArray(current.indexes, 'Production schema audit.indexes')
+  const functions = requiredArray(current.functions, 'Production schema audit.functions')
+  for (const [index, item] of columns.entries()) {
+    const record = objectValue(item, `Production schema audit.columns[${index}]`)
+    if (!record.table || !record.column || !record.type || !record.nullable) throw new Error(`Production schema audit.columns[${index}] is incomplete`)
+  }
+  for (const [index, item] of indexes.entries()) {
+    const record = objectValue(item, `Production schema audit.indexes[${index}]`)
+    if (!record.table || !record.name || !record.definition) throw new Error(`Production schema audit.indexes[${index}] is incomplete`)
+  }
+  for (const [index, item] of functions.entries()) {
+    const record = objectValue(item, `Production schema audit.functions[${index}]`)
+    if (!record.name || !record.args || !record.signature || !record.returns || typeof record.securityDefiner !== 'boolean' || !record.language || !record.markers || typeof record.markers !== 'object' || Array.isArray(record.markers)) throw new Error(`Production schema audit.functions[${index}] is incomplete`)
+  }
+  return { relations: current.relations, columns, indexes, functions }
 }
 
 function hasRelation(schema, name) {
@@ -141,21 +228,29 @@ export function schemaEvidence(schema) {
 
 export function buildMigrationReport({ filenames, history, preview, schema }) {
   const localVersions = new Set(filenames.migrations.map((item) => item.version))
+  const schemaEvidenceItems = schemaEvidence(schema).filter((item) => localVersions.has(item.version))
+  const schemaEvidenceVersions = new Set(schemaEvidenceItems.map((item) => item.version))
   const historyApplied = history.remoteVersions.filter((version) => localVersions.has(version))
   const pendingByHistory = history.pending.filter((version) => localVersions.has(version))
-  const schemaConfirmed = schemaEvidence(schema).filter((item) => pendingByHistory.includes(item.version))
-  const schemaConfirmedVersions = new Set(schemaConfirmed.map((item) => item.version))
+  const schemaMissingForHistory = historyApplied.filter((version) => !schemaEvidenceVersions.has(version))
+  const historyMissingForSchema = schemaEvidenceItems.filter((item) => !history.remoteVersions.includes(item.version))
+  const localRuleMissing = [...localVersions].filter((version) => !SCHEMA_EVIDENCE_RULES.some((rule) => rule.version === version)).sort()
   return {
     filenameErrors: filenames.invalid,
     localVersions: [...localVersions].sort(),
     historyApplied,
     pendingByHistory,
     remoteOnly: history.remoteOnly,
-    schemaConfirmed,
-    pendingWithoutSchemaEvidence: pendingByHistory.filter((version) => !schemaConfirmedVersions.has(version)),
+    schemaEvidence: schemaEvidenceItems,
+    schemaMissingForHistory,
+    historyMissingForSchema,
+    localRuleMissing,
+    pendingWithoutSchemaEvidence: pendingByHistory.filter((version) => !schemaEvidenceVersions.has(version)),
     previewPending: preview.pending.map((item) => item.version).filter(Boolean).sort(),
+    previewApplied: preview.applied,
     previewConflicts: preview.conflicts,
     previewExecutable: preview.executable,
+    remoteVersions: history.remoteVersions,
     remoteTotal: history.remoteTotal,
     remoteLatestVersion: history.remoteLatestVersion,
   }
@@ -165,9 +260,13 @@ export function assertReleaseSafe(report) {
   const failures = []
   if (report.filenameErrors.length) failures.push(`invalid migration filenames: ${report.filenameErrors.join(', ')}`)
   if (report.remoteOnly.length) failures.push(`remote migrations missing locally: ${report.remoteOnly.join(', ')}`)
+  if (report.localRuleMissing.length) failures.push(`local migrations missing schema evidence rules: ${report.localRuleMissing.join(', ')}`)
+  if (report.schemaMissingForHistory.length) failures.push(`remote history migrations missing schema evidence: ${report.schemaMissingForHistory.join(', ')}`)
+  if (report.historyMissingForSchema.length) failures.push(`schema evidence missing from remote history: ${report.historyMissingForSchema.map((item) => item.version).join(', ')}`)
   if (report.pendingByHistory.length) failures.push(`unreconciled migrations: ${report.pendingByHistory.join(', ')}`)
   if (!report.previewExecutable) failures.push('CloudBase migration preview is not executable')
   if (JSON.stringify(report.previewPending) !== JSON.stringify(report.pendingByHistory)) failures.push('CloudBase history and dry-run pending sets differ')
+  if (JSON.stringify(report.previewApplied) !== JSON.stringify(report.remoteVersions)) failures.push('CloudBase history and dry-run applied sets differ')
   if (report.previewConflicts.length) failures.push('CloudBase migration preview reported conflicts')
   if (failures.length) throw new Error(`Production migration gate failed: ${failures.join('; ')}`)
   return true
@@ -191,7 +290,7 @@ async function main() {
   }
   const arg = (name) => { const index = args.indexOf(name); return index < 0 ? '' : args[index + 1] || '' }
   if (command === 'report' || command === 'gate') {
-    const history = parseMigrationHistory(await readJson(arg('--history-file')))
+    const history = parseMigrationHistory(await readJson(arg('--history-file')), await readJson(arg('--remote-history-file')))
     const preview = parseMigrationPreview(await readJson(arg('--preview-file')))
     const schema = parseSchemaAudit(await readJson(arg('--schema-file')))
     const filenames = validateMigrationFilenames((await readFile(arg('--migration-list'), 'utf8')).split('\n').filter(Boolean))
@@ -202,7 +301,7 @@ async function main() {
     if (command === 'gate') assertReleaseSafe(report)
     return
   }
-  throw new Error('Usage: node scripts/asva-migration-audit.mjs validate <migration files...> | report|gate --history-file <json> --preview-file <json> --schema-file <json> --migration-list <file> [--output-file <file>]')
+  throw new Error('Usage: node scripts/asva-migration-audit.mjs validate <migration files...> | report|gate --history-file <json> --remote-history-file <json> --preview-file <json> --schema-file <json> --migration-list <file> [--output-file <file>]')
 }
 
 if (import.meta.url === new URL(process.argv[1], 'file:').href) main().catch((error) => { console.error(error.message); process.exitCode = 1 })

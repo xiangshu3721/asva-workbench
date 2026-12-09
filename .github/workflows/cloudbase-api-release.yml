@@ -54,6 +54,7 @@ jobs:
 
       - name: Inspect PostgreSQL migration history (read-only)
         run: |
+          tcb db pg migration list -e "$TCB_ENV_ID" --remote-only --json > "$RUNNER_TEMP/asva-remote-migration-history.json"
           tcb db pg migration list -e "$TCB_ENV_ID" --json > "$RUNNER_TEMP/asva-migration-history.json"
 
       - name: Audit production schema (read-only SQL)
@@ -68,6 +69,7 @@ jobs:
           find cloudbase/migrations -maxdepth 1 -type f -name '*.sql' -print | sort > "$RUNNER_TEMP/asva-migration-files.txt"
           node scripts/asva-migration-audit.mjs gate \
             --history-file "$RUNNER_TEMP/asva-migration-history.json" \
+            --remote-history-file "$RUNNER_TEMP/asva-remote-migration-history.json" \
             --preview-file "$RUNNER_TEMP/asva-migration-preview.json" \
             --schema-file "$RUNNER_TEMP/asva-production-schema-audit.json" \
             --migration-list "$RUNNER_TEMP/asva-migration-files.txt"
