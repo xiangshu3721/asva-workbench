@@ -266,6 +266,34 @@ describe('stage 4 corrected Evidence materialization rules', () => {
     }
   }
 
+  it('materializes a fresh manual on-demand customer update without confirming AI facts', async () => {
+    const previousAutomatic = config.features.automaticProfileArchiving
+    config.features.automaticProfileArchiving = false
+    try {
+      activeDatabase.sourceRecords[0] = {
+        ...activeDatabase.sourceRecords[0],
+        notes: 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE',
+        rawText: '我目前居住在深圳。',
+        processingStatus: 'UPLOADED',
+        lastBatchId: '',
+      }
+      const repository = setupRepository(async () => [{
+        evidence_type: 'FACT', semantic_kind: 'PROFILE_FIELD', field_key: 'city', value: '深圳',
+        display_text: '客户目前居住在深圳', source_excerpt: '我目前居住在深圳',
+        content_source: 'STAFF_TRANSCRIBED_CUSTOMER', information_nature: 'PERSONAL_STATEMENT',
+        verification_status: 'SOURCE_SUPPORTED', confidence: 0.96, locator: { paragraph_index: 0 },
+      }])
+
+      const result = await repository.processSource('MENTOR-A', 'SRC-SYNTH-1', { onDemand: true, onDemandTrigger: 'MANUAL' })
+
+      expect(result.source.processingStatus).toBe('COMPLETED')
+      expect(activeDatabase.customers[0].profileFields.city).toBe('深圳')
+      expect(activeDatabase.customers[0].profileFieldMeta.city).toMatchObject({ source: 'AI_EXTRACTED', confirmed: false })
+    } finally {
+      config.features.automaticProfileArchiving = previousAutomatic
+    }
+  })
+
   it('writes precise non-human fields, preserves the three old fields, and retains uncategorized material', async () => {
     const originalAuto = config.features.automaticProfileArchiving
     const originalMode = config.features.automaticProfileArchivingMode

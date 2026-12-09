@@ -1057,7 +1057,10 @@ function automaticProfileStatus(sources, evidenceItems, customerId) {
   if (!latest) return 'NOT_STARTED'
   if (latest.processingStatus === 'UPLOADED' || latest.processingStatus === 'PROCESSING') return 'PROCESSING'
   if (latest.processingStatus === 'FAILED') return 'FAILED'
-  if (latest.processingStatus === 'REVIEW_REQUIRED') return 'REVIEW_REQUIRED'
+  if (latest.processingStatus === 'REVIEW_REQUIRED') {
+    const hasUsableEvidence = (evidenceItems || []).some((item) => item.sourceId === latest.id && !['SUPERSEDED', 'REJECTED'].includes(item.reviewStatus))
+    return hasUsableEvidence ? 'REVIEW_REQUIRED' : 'NO_USABLE_OUTPUT'
+  }
   if (latest.processingStatus === 'EXTRACT_READY') return 'EXTRACT_READY'
   if (latest.processingStatus !== 'COMPLETED') return 'PENDING'
   const hasUsableEvidence = (evidenceItems || []).some((item) => item.sourceId === latest.id && !['SUPERSEDED', 'REJECTED'].includes(item.reviewStatus))
@@ -3367,7 +3370,16 @@ export class FeishuRepository {
       if (!allowedActor) throw Object.assign(new Error('只有资料上传人可以触发自动整理'), { code: 'ON_DEMAND_AI_AUTO_ACTOR_MISMATCH', status: 403 })
     }
     if (String(source.rawText || '').length > config.features.onDemandAiMaxChars) throw Object.assign(new Error(`资料超过单次整理上限（${config.features.onDemandAiMaxChars} 字）`), { code: 'ON_DEMAND_AI_INPUT_TOO_LARGE', status: 413 })
-    if (['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING'].includes(source.processingStatus)) return this.sourceDetail(actorId, sourceId)
+    if (['COMPLETED', 'REVIEW_REQUIRED'].includes(source.processingStatus)) {
+      // A previous release could finish the model/Evidence step without
+      // materializing Customers fields. Reconcile the already persisted batch
+      // before declaring the source done. This path never reserves budget or
+      // calls the model; it is a bounded write/readback recovery only.
+      const existingEvidence = (visibleDatabase.evidenceItems || []).some((item) => item.sourceId === sourceId && !['SUPERSEDED', 'REJECTED'].includes(item.reviewStatus))
+      if (existingEvidence) return this.processSource(actorId, sourceId, { onDemand: true, onDemandTrigger: trigger, reconcileExistingEvidence: true })
+      return this.sourceDetail(actorId, sourceId)
+    }
+    if (source.processingStatus === 'PROCESSING') return this.sourceDetail(actorId, sourceId)
     const operationId = operationIdForSource(source)
     const reservationResult = await this.aiBudgetGuard.reserve({
       operationId,
@@ -3425,7 +3437,8 @@ export class FeishuRepository {
       this.audit('PROCESS_SOURCE_ON_DEMAND_FINALIZATION', sourceId, actorId, 'UNKNOWN', completionError.code || 'AI_BUDGET_FINALIZATION_UNKNOWN')
       throw completionError
     }
-    this.audit('PROCESS_SOURCE_ON_DEMAND', sourceId, actorId, 'SUCCESS')
+    const archiveStatus = result?.source?.processingStatus || 'UNKNOWN'
+    this.audit('PROCESS_SOURCE_ON_DEMAND', sourceId, actorId, archiveStatus === 'COMPLETED' ? 'SUCCESS' : archiveStatus, archiveStatus)
     return result
   }
   async onDemandAiControl(actorId) {
@@ -3676,7 +3689,13 @@ export class FeishuRepository {
       // (batched writes + readback verification + correct outcome classification).
       // Without this, a fresh UPLOADED source (wasExtractReady=false, reconcileExistingEvidence=false)
       // would fall into the non-stage4 path which lacks readback and uses different outcome logic.
-      const stage4Finalize = automaticMode && isAutomaticProfileSource(source) && (wasExtractReady || reconcileExistingEvidence || (onDemand && onDemandTrigger === 'AUTO'))
+      // Manual on-demand archiving must also materialize the extracted facts.
+      // The Stage 4 path still applies the existing privacy, subject, conflict,
+      // provenance and readback checks; it only keeps AI_INFERENCE/HYPOTHESIS
+      // out of confirmed customer fields. Previously MANUAL stopped after the
+      // model/Evidence step, so a successful AI call could leave the customer
+      // with raw notes only.
+      const stage4Finalize = isAutomaticProfileSource(source) && (automaticMode || onDemand) && (wasExtractReady || reconcileExistingEvidence || onDemand)
       const derivedErrors = []
       const stage4ProfileWrites = []
       const stage4SupplementaryEvidence = []

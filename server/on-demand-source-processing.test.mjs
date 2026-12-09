@@ -131,6 +131,20 @@ describe('on-demand source processing', () => {
     expect(repository.processSource).not.toHaveBeenCalled()
   })
 
+  it('reconciles persisted Evidence for completed sources without reserving a second model call', async () => {
+    const source = { id: 'SRC-RECOVER', customerId: 'CUS-1', rawText: '已提取资料', processingStatus: 'COMPLETED' }
+    const guard = budgetGuard()
+    const repository = new FeishuRepository({ authRepository: {}, aiBudgetGuard: guard })
+    repository.load = vi.fn(async () => ({ ...databaseFor(source), evidenceItems: [{ id: 'E-RECOVER', sourceId: source.id, reviewStatus: 'PENDING_REVIEW' }] }))
+    repository.processSource = vi.fn(async (_actorId, sourceId, options) => ({ source: { ...source, id: sourceId, processingStatus: 'COMPLETED' }, evidenceItems: [], proposals: [], conflicts: [], options }))
+
+    const result = await repository.processSourceOnDemand('ADMIN-1', source.id, { trigger: 'MANUAL' })
+
+    expect(result.source.processingStatus).toBe('COMPLETED')
+    expect(repository.processSource).toHaveBeenCalledWith('ADMIN-1', source.id, { onDemand: true, onDemandTrigger: 'MANUAL', reconcileExistingEvidence: true })
+    expect(guard.reserve).not.toHaveBeenCalled()
+  })
+
   it('does not reissue the model call when a persistent reservation already exists', async () => {
     const source = { id: 'SRC-1', customerId: 'CUS-1', rawText: '客户明确说最近睡眠不佳。', processingStatus: 'UPLOADED' }
     const guard = budgetGuard({ duplicate: true, reservationStatus: 'ATTEMPTED' })
