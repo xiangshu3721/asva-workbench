@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { createGuardedLocalApi, createLocalApi } from './api'
 import type { Appointment, AppointmentWorkflowStatus, Customer, CustomerGrade, CustomerDraftPreview, CustomerSalesUnderstandingV1, CustomerUnderstandingV1, Database, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountResult, ProfileDraft, ProfileMaterialization, ProfileUpdate, ProfileValue, Product, Staff, UnderstandingInsight } from './domain'
 import { createLocalRepository } from './repositories'
-import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type OperationsOverview, type OperationsRange } from './clientApi'
+import { clearPendingCustomerMutation, createHttpApi, createLocalAsyncApi, buildLocalConsultationTopics, operationsOverviewHasChatRecords, operationsOverviewHasVisibleCategories, readPendingCustomerMutation, rememberPendingCustomerMutation, type BasicDashboard, type ConsultationTopicsResponse, type CustomerMutationResult, type CustomerProfileResponse, type CustomerOneLineUnderstandingResponse, type CustomerSalesUnderstandingResponse, type CustomerUnderstandingResponse, type SafetyAssessmentResponse, type FeedbackDraftInput, type SourceRecord, type SourceSaveStatus, type SourceWorkspace, type WorkbenchApi, type AssessmentPreview, type AssessmentBinding, type OperationsOverview, type OperationsRange } from './clientApi'
 import { assembleCustomerContext, type AiBrief, type AiCoreSummary } from './customer-ai'
 import { createRuleOneLineUnderstanding, mergeOneLineCustomer, selectOneLineUnderstanding } from './one-line-understanding'
 import { displayProfileValue, PROFILE_SECTIONS, profileSourceLabel, profileUpdateLabel } from './profile'
@@ -43,6 +43,7 @@ import { consultationCacheDecision, currentConsultationTopics } from './consulta
 import { AssessmentCardErrorBoundary, AssessmentCardVisualization, AssessmentMetricsPreview, assessmentDisplayText } from './AssessmentCardVisualization'
 import { AssessmentPanelControls, revealAssessmentForImport } from './AssessmentPanelControls'
 import { createConsultationRefreshFlight } from './consultation-refresh-flight'
+import { createAiViewScheduler } from './ai-view-scheduler'
 // @ts-expect-error Shared runtime module intentionally stays framework-neutral.
 import { validateCustomerContacts } from '../shared/customer-foundation.mjs'
 const repository = createLocalRepository()
@@ -53,6 +54,10 @@ const remoteBaseUrl = runtimeConfig.apiBaseUrl
 const isRemoteStaff = appEnv !== 'mock'
 const staffStorage = window.localStorage
 const workbenchApi: WorkbenchApi = appEnv === 'mock' ? createLocalAsyncApi(createGuardedLocalApi(repository)) : createHttpApi(remoteBaseUrl)
+// The server-side budget guard remains authoritative. This small client queue
+// only prevents the three default view requests from racing each other in one
+// browser tab and coalesces identical customer/view/fingerprint work.
+const aiViewScheduler = createAiViewScheduler({ concurrency: 2 })
 type MePanel = 'account' | 'team'
 const PASSWORD_POLICY_HINT = '密码需为 5～64 位，可使用英文字母、数字和常见特殊符号；无需强制混合大小写、数字或符号。请避开明显弱密码和手机号。'
 function passwordErrorMessage(error: unknown) {
@@ -139,8 +144,9 @@ const basicDashboardSnapshotKey = (staffId: string) => `asva:session:dashboard:$
 const mentorSnapshotKey = (staffId: string) => `asva:session:mentors:${staffSessionIdentity(staffId)}:all`
 const customerDetailCacheKey = (staffId: string, customerId: string) => `customer-detail:${staffSessionIdentity(staffId)}:${customerId}`
 const customerResourceScope = (staffId: string, permissionRole: string) => `${staffSessionIdentity(staffId)}:${permissionRole || 'UNKNOWN'}`
+const customerOneLineUnderstandingCacheKey = (staffId: string, permissionRole: string, customerId: string, clientFingerprint: string) => `customer-one-line-understanding:${customerResourceScope(staffId, permissionRole)}:${customerId}:client-${clientFingerprint}`
 const customerUnderstandingCacheKey = (staffId: string, permissionRole: string, customerId: string, clientFingerprint: string) => `customer-understanding:${customerResourceScope(staffId, permissionRole)}:${customerId}:client-${clientFingerprint}`
-const customerSalesUnderstandingCacheKey = (staffId: string, permissionRole: string, customerId: string) => `customer-sales-understanding:${customerResourceScope(staffId, permissionRole)}:${customerId}`
+const customerSalesUnderstandingCacheKey = (staffId: string, permissionRole: string, customerId: string, clientFingerprint: string) => `customer-sales-understanding:${customerResourceScope(staffId, permissionRole)}:${customerId}:client-${clientFingerprint}`
 const customerProfileCacheKey = (staffId: string, permissionRole: string, customerId: string, dataVersion = 0) => `customer-profile:${customerResourceScope(staffId, permissionRole)}:${customerId}:v${dataVersion}`
 const sourceWorkspaceCacheKey = (staffId: string, permissionRole: string, customerId: string) => `source-workspace:${customerResourceScope(staffId, permissionRole)}:${customerId}`
 function mergeCustomerDetail(directory: Database, detail: Database, customerId: string): Database {
@@ -160,7 +166,7 @@ function mergeCustomerDetail(directory: Database, detail: Database, customerId: 
 function mergeDirectoryCustomer(current: Customer | undefined, next: Customer): Customer {
   if (!current) return next
   const merged = { ...current, ...next }
-  const detailOnlyKeys: Array<keyof Customer> = ['profileFields', 'profileFieldMeta', 'profileMaterialization', 'profileMaterializationLoaded', 'understanding', 'understandingStatus', 'understandingMeta', 'salesUnderstanding', 'salesUnderstandingStatus', 'salesUnderstandingMeta', 'safety', 'safetyStatus', 'safetyMeta', 'brief']
+  const detailOnlyKeys: Array<keyof Customer> = ['profileFields', 'profileFieldMeta', 'profileMaterialization', 'profileMaterializationLoaded', 'understanding', 'understandingStatus', 'understandingMeta', 'oneLineUnderstanding', 'oneLineUnderstandingStatus', 'oneLineUnderstandingMeta', 'salesUnderstanding', 'salesUnderstandingStatus', 'salesUnderstandingMeta', 'safety', 'safetyStatus', 'safetyMeta', 'brief']
   for (const key of detailOnlyKeys) {
     if (current[key] !== undefined && (next[key] === undefined || (key === 'profileMaterializationLoaded' && current[key] === true))) merged[key] = current[key] as never
   }
@@ -525,6 +531,8 @@ function WorkbenchApp() {
   const generateBrief = (input: { name: string; need: string; expectation: string }) => workbenchApi.brief(activeStaff.id, input)
   const generateIntelligence = (customer: Customer, currentDatabase: Database) => workbenchApi.customerIntelligence(activeStaff.id, { context: assembleCustomerContext(currentDatabase, customer.id) })
   const refreshCustomerSummary = async (customerId: string) => { const saved = await workbenchApi.refreshCustomerSummary(activeStaff.id, customerId); if (saved) setDatabase((current) => current ? { ...current, customers: current.customers.map((item) => item.id === customerId ? saved : item) } : current); return saved }
+  const getCustomerOneLineUnderstanding = (customerId: string) => workbenchApi.getCustomerOneLineUnderstanding(activeStaff.id, customerId)
+  const refreshCustomerOneLineUnderstanding = async (customerId: string, force = false) => { const result = await workbenchApi.refreshCustomerOneLineUnderstanding(activeStaff.id, customerId, force); setDatabase((current) => current ? { ...current, customers: current.customers.map((item) => item.id === customerId ? { ...item, oneLineUnderstanding: result.oneLineUnderstanding || undefined, oneLineUnderstandingStatus: result.status, oneLineUnderstandingMeta: result.meta } : item) } : current); return result }
   const getCustomerUnderstanding = (customerId: string) => workbenchApi.getCustomerUnderstanding(activeStaff.id, customerId)
   const refreshCustomerUnderstanding = async (customerId: string, force = false) => { const result = await workbenchApi.refreshCustomerUnderstanding(activeStaff.id, customerId, force); setDatabase((current) => current ? { ...current, customers: current.customers.map((item) => item.id === customerId ? { ...item, understanding: result.understanding || undefined, understandingStatus: result.status, understandingMeta: result.meta } : item) } : current); return result }
   const getCustomerSalesUnderstanding = (customerId: string) => workbenchApi.getCustomerSalesUnderstanding(activeStaff.id, customerId)
@@ -559,7 +567,7 @@ function WorkbenchApp() {
   const resolveConflict = (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => workbenchApi.resolveConflict(activeStaff.id, conflictId, resolution).then(() => { refresh() })
   const overrideServiceNecessity = (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => workbenchApi.overrideServiceNecessity(activeStaff.id, input)
 
-  const customerPage = <CustomersPage key={`${activeStaff.id}:${staffSessionIdentity(activeStaff.id)}`} staff={activeStaff} database={database || emptyDirectoryDatabase(activeStaff)} directoryLoading={!database} dataReady={!identityLoading} directoryError={loadError} onDirectoryRetry={() => setRevision((value) => value + 1)} canSeeAll={canSeeAll} selectedCustomer={identityLoading ? undefined : selectedCustomer} resourceCache={dataCache} profileRefreshRevision={revision} onSelect={openCustomer} onGenerateBrief={generateBrief} onGenerateIntelligence={generateIntelligence} onRefreshCustomerSummary={refreshCustomerSummary} onGetUnderstanding={getCustomerUnderstanding} onRefreshUnderstanding={refreshCustomerUnderstanding} onGetSalesUnderstanding={getCustomerSalesUnderstanding} onRefreshSalesUnderstanding={refreshCustomerSalesUnderstanding} onGetSafetyAssessment={getCustomerSafetyAssessment} onRefreshSafetyAssessment={refreshCustomerSafetyAssessment} onSaveBrief={saveBrief} onSaveReferrer={saveReferrer} onGenerateProfile={generateProfile} onConfirmProfile={confirmProfile} onUpdateEnrollments={updateCustomerEnrollments} onLoadCustomerProfile={loadCustomerProfile} onSourceWorkspace={sourceWorkspace} onSourceStatus={sourceStatus} onCreateSource={createSource} onProcessSource={processSourceOnDemand} onDemandAiManualAvailable={onDemandAiAvailability.manual} onDemandAiAutoAvailable={onDemandAiAvailability.auto} onReviewProposal={reviewProposal} onResolveConflict={resolveConflict} onOverrideServiceNecessity={overrideServiceNecessity} onAddCustomer={() => setManualCustomerOpen(true)} onAutoArchiveCustomer={() => {}} />
+  const customerPage = <CustomersPage key={`${activeStaff.id}:${staffSessionIdentity(activeStaff.id)}`} staff={activeStaff} database={database || emptyDirectoryDatabase(activeStaff)} directoryLoading={!database} dataReady={!identityLoading} directoryError={loadError} onDirectoryRetry={() => setRevision((value) => value + 1)} canSeeAll={canSeeAll} selectedCustomer={identityLoading ? undefined : selectedCustomer} resourceCache={dataCache} profileRefreshRevision={revision} onSelect={openCustomer} onGenerateBrief={generateBrief} onGenerateIntelligence={generateIntelligence} onRefreshCustomerSummary={refreshCustomerSummary} onGetOneLineUnderstanding={getCustomerOneLineUnderstanding} onRefreshOneLineUnderstanding={refreshCustomerOneLineUnderstanding} onGetUnderstanding={getCustomerUnderstanding} onRefreshUnderstanding={refreshCustomerUnderstanding} onGetSalesUnderstanding={getCustomerSalesUnderstanding} onRefreshSalesUnderstanding={refreshCustomerSalesUnderstanding} onGetSafetyAssessment={getCustomerSafetyAssessment} onRefreshSafetyAssessment={refreshCustomerSafetyAssessment} onSaveBrief={saveBrief} onSaveReferrer={saveReferrer} onGenerateProfile={generateProfile} onConfirmProfile={confirmProfile} onUpdateEnrollments={updateCustomerEnrollments} onLoadCustomerProfile={loadCustomerProfile} onSourceWorkspace={sourceWorkspace} onSourceStatus={sourceStatus} onCreateSource={createSource} onProcessSource={processSourceOnDemand} onDemandAiManualAvailable={onDemandAiAvailability.manual} onDemandAiAutoAvailable={onDemandAiAvailability.auto} onReviewProposal={reviewProposal} onResolveConflict={resolveConflict} onOverrideServiceNecessity={overrideServiceNecessity} onAddCustomer={() => setManualCustomerOpen(true)} onAutoArchiveCustomer={() => {}} />
   const homePage = <HomePage staff={activeStaff} api={workbenchApi} cache={dataCache} cacheRevision={revision} dataReady={!identityLoading} onCustomers={(query = '') => navigate(`/customers${query}`)} />
   const mePage = <MePage staff={activeStaff} panel={mePanel} onPanel={setMePanel} api={workbenchApi} cache={dataCache} dataReady={!identityLoading} onLogout={() => { staffStorage.removeItem('asva-demo-staff-v2'); staffStorage.removeItem('asva-password-change-required'); clearAccessToken(); clearSessionSnapshots(); clearAssistantHistory(); dataCache.invalidatePrefix(''); setCurrentStaff(null); setDatabase(null); setMePanel('account'); setLoggedInStaffId(null); setMustChangePassword(false); setAuthRestoring(false) }} />
   return <div className="app-shell"><aside className="side-rail"><div className="brand-lockup app-brand"><img className="brand-logo" src={`${import.meta.env.BASE_URL}assets/asva-logo.png`} alt="ASVA" /><div><strong>ASVA</strong><span>客户关怀系统</span></div></div><nav className="side-nav"><NavLink to="/home" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><span className="nav-marker">今</span>首页</NavLink><NavLink to="/customers" className={({ isActive }) => `nav-item ${isActive || view === 'customers' ? 'active' : ''}`}><span className="nav-marker">客</span>客户</NavLink><NavLink to="/me" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><span className="nav-marker">我</span>我的</NavLink></nav><div className="rail-bottom"><button className="profile-chip" onClick={() => navigate('/me')}><Avatar staff={activeStaff} size="sm" /><span><strong>{activeStaff.name}</strong><small>{roleName(activeStaff)}</small></span><span className="chevron">⌄</span></button></div></aside><main className="main-content"><header className="topbar"><div className="mobile-brand"><img className="brand-logo" src={`${import.meta.env.BASE_URL}assets/asva-logo.png`} alt="ASVA" /><span className="mobile-brand-copy"><strong>ASVA</strong><small>客户关怀系统</small></span></div><div className="topbar-right"><button className="avatar-button" aria-label="打开我的页面" onClick={() => navigate('/me')}><Avatar staff={activeStaff} /></button></div></header><div className="page-content">{customerSaveToast && <div className={`customer-save-toast customer-save-toast-${customerSaveToast.tone}`} role="status" aria-live="polite">{customerSaveToast.text}</div>}<Routes><Route path="/home" element={homePage} /><Route path="/customers" element={database?.customers[0] ? <Navigate to={`/customers/${encodeURIComponent(database.customers[0].id)}`} replace /> : customerPage} /><Route path="/customers/:customerId" element={customerPage} /><Route path="/customers/:customerId/archive" element={customerPage} /><Route path="/me" element={mePage} /><Route path="/" element={<Navigate to="/home" replace />} /><Route path="*" element={<Navigate to="/home" replace />} /></Routes></div></main><nav className="bottom-nav"><NavLink to="/home" className={({ isActive }) => `bottom-item ${isActive ? 'active' : ''}`}><span>今</span>首页</NavLink><NavLink to="/customers" className={() => `bottom-item ${view === 'customers' ? 'active' : ''}`}><span>客</span>客户</NavLink><NavLink to="/me" className={({ isActive }) => `bottom-item ${isActive ? 'active' : ''}`}><span>我</span>我的</NavLink></nav>{manualCustomerOpen && database && <ManualCustomerDialog database={database} onClose={() => setManualCustomerOpen(false)} onPreview={previewManualCustomer} onCreate={saveManualCustomer} onUpdate={updateExistingCustomer} onOpenCustomer={(id) => { setManualCustomerOpen(false); openCustomer(id) }} />}<ReleaseIndicator api={workbenchApi} onDebug={() => window.dispatchEvent(new Event('asva-debug-change'))} /><DebugPanel api={workbenchApi} staff={activeStaff} dataMode={dataMode} /></div>
@@ -702,7 +710,7 @@ function ResourceBanners() {
   return <section className="resource-banners" aria-label="ASVA 资源入口" onMouseEnter={() => setIsPaused(true)} onMouseLeave={() => setIsPaused(false)} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>{banners.map((banner, index) => <a className={`resource-banner ${banner.className} ${index === activeIndex ? 'active' : ''}`} href={banner.href} target="_blank" rel="noreferrer" aria-label={banner.label} aria-hidden={index !== activeIndex} tabIndex={index === activeIndex ? 0 : -1} onClick={handleBannerClick} key={banner.src}>{index === activeIndex && <picture><source media="(max-width: 780px)" srcSet={`${import.meta.env.BASE_URL}${banner.mobileWebp}`} type="image/webp" /><source srcSet={`${import.meta.env.BASE_URL}${banner.desktopWebp}`} type="image/webp" /><img className="resource-banner-image" src={`${import.meta.env.BASE_URL}${banner.src}`} alt={banner.label} width="1600" height="533" loading="eager" decoding="async" fetchPriority={index === 0 ? 'high' : 'auto'} onLoad={() => logAppPerformance('BANNER_IMAGE_LOAD_MS', { banner_index: index + 1 })} /></picture>}</a>)}<div className="resource-carousel-dots" role="tablist" aria-label="选择 Banner">{banners.map((banner, index) => <button className={index === activeIndex ? 'active' : ''} type="button" role="tab" aria-selected={index === activeIndex} aria-label={`第 ${index + 1} 张：${banner.label}`} onClick={() => moveTo(index)} key={banner.src} />)}</div></section>
 }
 
-function CustomersPage({ staff, database, directoryLoading, dataReady, directoryError, onDirectoryRetry, canSeeAll, selectedCustomer, resourceCache, onSelect, onGenerateBrief, onGenerateIntelligence, onRefreshCustomerSummary, onGetUnderstanding, onRefreshUnderstanding, onGetSalesUnderstanding, onRefreshSalesUnderstanding, onGetSafetyAssessment, onRefreshSafetyAssessment, onSaveBrief, onSaveReferrer, onGenerateProfile, onConfirmProfile, onUpdateEnrollments, onLoadCustomerProfile, onSourceWorkspace, onSourceStatus, onCreateSource, onProcessSource, onDemandAiManualAvailable, onDemandAiAutoAvailable, onReviewProposal, onResolveConflict, onOverrideServiceNecessity, onAddCustomer, onAutoArchiveCustomer, profileRefreshRevision }: { staff: Staff; database: Database; directoryLoading: boolean; dataReady: boolean; directoryError: string; onDirectoryRetry: () => void; canSeeAll: boolean; selectedCustomer?: Customer; resourceCache: ResourceCache; onSelect: (id: string) => void; onGenerateBrief: (input: { name: string; need: string; expectation: string }) => Promise<string>; onGenerateIntelligence: (customer: Customer, database: Database) => Promise<{ summary: AiCoreSummary; brief: AiBrief }>; onRefreshCustomerSummary: (customerId: string) => Promise<Customer | undefined>; onGetUnderstanding: (customerId: string) => Promise<CustomerUnderstandingResponse>; onRefreshUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerUnderstandingResponse>; onGetSalesUnderstanding: (customerId: string) => Promise<CustomerSalesUnderstandingResponse>; onRefreshSalesUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerSalesUnderstandingResponse>; onGetSafetyAssessment: (customerId: string) => Promise<SafetyAssessmentResponse>; onRefreshSafetyAssessment: (customerId: string, force?: boolean) => Promise<SafetyAssessmentResponse>; onSaveBrief: (customerId: string, brief: string) => Promise<Customer | undefined>; onSaveReferrer: (customerId: string, referrerName: string) => Promise<Customer | undefined>; onGenerateProfile: (customerId: string, text: string) => Promise<ProfileDraft>; onConfirmProfile: (customerId: string, updates: ProfileUpdate[]) => Promise<Customer>; onUpdateEnrollments: (customerId: string, enrollments: EnrollmentDraft[]) => Promise<void>; onLoadCustomerProfile: (customerId: string) => Promise<CustomerProfileResponse>; onSourceWorkspace: (customerId: string) => Promise<SourceWorkspace>; onSourceStatus: (customerId: string, operationId: string) => Promise<SourceSaveStatus>; onCreateSource: (input: SourceCreateInput) => Promise<SourceRecord>; onProcessSource: (sourceId: string, trigger?: 'AUTO' | 'MANUAL') => Promise<{ source: SourceRecord; evidenceItems: SourceWorkspace['evidenceItems']; proposals: SourceWorkspace['proposals']; conflicts: SourceWorkspace['conflicts'] }>; onDemandAiManualAvailable: boolean; onDemandAiAutoAvailable: boolean; onReviewProposal: (proposalId: string, decision: 'CONFIRM' | 'REJECT') => Promise<void>; onResolveConflict: (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => Promise<void>; onOverrideServiceNecessity: (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => Promise<SourceWorkspace>; onAddCustomer: () => void; onAutoArchiveCustomer: (customerId: string) => void; profileRefreshRevision: number }) {
+function CustomersPage({ staff, database, directoryLoading, dataReady, directoryError, onDirectoryRetry, canSeeAll, selectedCustomer, resourceCache, onSelect, onGenerateBrief, onGenerateIntelligence, onRefreshCustomerSummary, onGetOneLineUnderstanding, onRefreshOneLineUnderstanding, onGetUnderstanding, onRefreshUnderstanding, onGetSalesUnderstanding, onRefreshSalesUnderstanding, onGetSafetyAssessment, onRefreshSafetyAssessment, onSaveBrief, onSaveReferrer, onGenerateProfile, onConfirmProfile, onUpdateEnrollments, onLoadCustomerProfile, onSourceWorkspace, onSourceStatus, onCreateSource, onProcessSource, onDemandAiManualAvailable, onDemandAiAutoAvailable, onReviewProposal, onResolveConflict, onOverrideServiceNecessity, onAddCustomer, onAutoArchiveCustomer, profileRefreshRevision }: { staff: Staff; database: Database; directoryLoading: boolean; dataReady: boolean; directoryError: string; onDirectoryRetry: () => void; canSeeAll: boolean; selectedCustomer?: Customer; resourceCache: ResourceCache; onSelect: (id: string) => void; onGenerateBrief: (input: { name: string; need: string; expectation: string }) => Promise<string>; onGenerateIntelligence: (customer: Customer, database: Database) => Promise<{ summary: AiCoreSummary; brief: AiBrief }>; onRefreshCustomerSummary: (customerId: string) => Promise<Customer | undefined>; onGetOneLineUnderstanding: (customerId: string) => Promise<CustomerOneLineUnderstandingResponse>; onRefreshOneLineUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerOneLineUnderstandingResponse>; onGetUnderstanding: (customerId: string) => Promise<CustomerUnderstandingResponse>; onRefreshUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerUnderstandingResponse>; onGetSalesUnderstanding: (customerId: string) => Promise<CustomerSalesUnderstandingResponse>; onRefreshSalesUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerSalesUnderstandingResponse>; onGetSafetyAssessment: (customerId: string) => Promise<SafetyAssessmentResponse>; onRefreshSafetyAssessment: (customerId: string, force?: boolean) => Promise<SafetyAssessmentResponse>; onSaveBrief: (customerId: string, brief: string) => Promise<Customer | undefined>; onSaveReferrer: (customerId: string, referrerName: string) => Promise<Customer | undefined>; onGenerateProfile: (customerId: string, text: string) => Promise<ProfileDraft>; onConfirmProfile: (customerId: string, updates: ProfileUpdate[]) => Promise<Customer>; onUpdateEnrollments: (customerId: string, enrollments: EnrollmentDraft[]) => Promise<void>; onLoadCustomerProfile: (customerId: string) => Promise<CustomerProfileResponse>; onSourceWorkspace: (customerId: string) => Promise<SourceWorkspace>; onSourceStatus: (customerId: string, operationId: string) => Promise<SourceSaveStatus>; onCreateSource: (input: SourceCreateInput) => Promise<SourceRecord>; onProcessSource: (sourceId: string, trigger?: 'AUTO' | 'MANUAL') => Promise<{ source: SourceRecord; evidenceItems: SourceWorkspace['evidenceItems']; proposals: SourceWorkspace['proposals']; conflicts: SourceWorkspace['conflicts'] }>; onDemandAiManualAvailable: boolean; onDemandAiAutoAvailable: boolean; onReviewProposal: (proposalId: string, decision: 'CONFIRM' | 'REJECT') => Promise<void>; onResolveConflict: (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => Promise<void>; onOverrideServiceNecessity: (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => Promise<SourceWorkspace>; onAddCustomer: () => void; onAutoArchiveCustomer: (customerId: string) => void; profileRefreshRevision: number }) {
   const [query, setQuery] = useState('')
   // ADMIN-only owner filter; values are staff.id or UNASSIGNED_OWNER_FILTER. Current owner = mentorId (not createdBy*).
   const [ownerFilter, setOwnerFilter] = useState<OwnerFilterValue>('')
@@ -836,6 +844,8 @@ function CustomersPage({ staff, database, directoryLoading, dataReady, directory
             onGenerateBrief={onGenerateBrief}
             onGenerateIntelligence={onGenerateIntelligence}
             onRefreshCustomerSummary={onRefreshCustomerSummary}
+            onGetOneLineUnderstanding={onGetOneLineUnderstanding}
+            onRefreshOneLineUnderstanding={onRefreshOneLineUnderstanding}
             onGetUnderstanding={onGetUnderstanding}
             onRefreshUnderstanding={onRefreshUnderstanding}
             onGetSalesUnderstanding={onGetSalesUnderstanding}
@@ -892,7 +902,7 @@ function LegacyCustomerDetail({ customer, database, canSeeAll, onAssign, onCompl
   return <div className="detail-column"><div className="detail-header"><div className="detail-identity"><span className="detail-avatar">{customer.initials}</span><div><h1>{customer.name}<GradeBadge grade={customer.grade} /></h1><p>{customer.phone || customer.wechat || '未填写联系方式'}{customer.phone && customer.wechat ? ` · ${customer.wechat}` : ''} · {mentor ? `当前导师：${mentor.name}` : '待分配导师'}</p></div></div><div className="detail-actions">{canSeeAll && current && workflowStatus(current) !== 'COMPLETED' && <button className="secondary-button" onClick={() => onAssign(current.id)}>{current.assignedMentorId ? '更换导师' : '分配导师'}</button>}{current && workflowStatus(current) === 'WAIT_FOLLOW_UP' && <button className="primary-button" disabled={followupLoading} onClick={() => void complete()}>{followupLoading && <ButtonSpinner />}{followupLoading ? '完成中…' : '完成跟进'}</button>}{current && workflowStatus(current) === 'WAIT_FEEDBACK' && <button className="primary-button" onClick={() => onFeedback(current.id)}>补充反馈</button>}</div></div><div className="detail-body"><section className="detail-section basic-section"><SectionTitle title="基础信息" action={current && <Badge tone={statusTone[workflowStatus(current)]}>{statusLabel[workflowStatus(current)]}</Badge>} /><div className="basic-grid"><div><span>客户 ID</span><strong>{customer.id}</strong></div><div><span>是否付费</span><strong>{customer.paid ? '是' : '暂未'}</strong></div><div><span>SABC</span><strong><GradeBadge grade={customer.grade} /> <small>{customer.gradeSource}</small></strong></div><div><span>意向课程</span><strong>{customer.intendedCourse ?? '尚未判断'}</strong></div></div><div className="referrer-row"><div><span>介绍人</span>{canSeeAll && referrerEditing ? <input value={referrerName} onChange={(event) => setReferrerName(event.target.value)} placeholder="填写介绍人" aria-label="介绍人" /> : <strong>{referrerName || '未填写'}</strong>}{referrerError && <small className="referrer-error">{referrerError}</small>}</div>{canSeeAll && (referrerEditing ? <div className="referrer-actions"><button className="secondary-button small" type="button" onClick={() => { setReferrerName(customer.referrerName); setReferrerEditing(false) }}>取消</button><button className="primary-button small" type="button" disabled={referrerSaving} onClick={saveReferrer}>{referrerSaving && <ButtonSpinner />}{referrerSaving ? '保存中…' : '保存'}</button></div> : <button className="secondary-button small" type="button" onClick={() => setReferrerEditing(true)}>编辑</button>)}</div></section>{profile && <ProfileOverview profile={profile} />}<div className="detail-two-col"><section className="detail-section"><div className="card-kicker">当前困扰</div><h2 className="detail-copy">{customer.need}</h2></section><section className="detail-section"><div className="card-kicker">希望获得帮助</div><h2 className="detail-copy">{customer.helpExpectation}</h2></section></div><section className="brief-section"><div className="brief-label"><span>✦</span> AI 接待前 Brief <small>辅助信息</small></div>{brief ? <p>{brief}</p> : <div className="brief-empty"><p>当前还没有生成 Brief。</p><button className="secondary-button small" type="button" disabled={briefLoading} onClick={loadBrief}>{briefLoading && <ButtonSpinner />}{briefLoading ? '正在生成…' : '生成接待前 Brief'}</button></div>}<div className="brief-columns"><div><span>已确认</span>{customer.confirmedFacts.slice(0, 3).map((fact) => <p key={fact}>＋ {fact}</p>)}</div><div><span>待确认</span>{customer.aiQuestions.length ? customer.aiQuestions.slice(0, 2).map((fact) => <p key={fact}>？ {fact}</p>) : <p>暂无</p>}</div></div></section><section className="detail-section"><SectionTitle title="历史预约" />{appointments.map((appointment) => <div className="history-row" key={appointment.id}><span>{appointment.topic}</span><Badge tone={statusTone[workflowStatus(appointment)]}>{statusLabel[workflowStatus(appointment)]}</Badge></div>)}</section><section className="detail-section"><SectionTitle title="历史服务记录" />{sessions.length ? sessions.map((session) => <article className="service-record" key={session.id}><div className="service-record-top"><Badge tone="blue">{session.type}</Badge><span>{session.duration ? `${session.duration} 分钟` : '跟进反馈'}</span></div><strong>{session.topic}</strong><p>{session.note}</p>{session.aiSummary && <div className="record-summary"><span>✦ 辅助总结</span>{session.aiSummary}</div>}</article>) : <div className="inline-empty">还没有服务记录。</div>}</section><section className="detail-section note-section"><div className="card-kicker">备注</div><p>{customer.notes || '暂无备注。'}</p></section></div></div>
 }
 
-type CustomerDetailProps = { customer: Customer; database: Database; canSeeAll: boolean; staffId: string; resourceCache: ResourceCache; onGenerateBrief: (input: { name: string; need: string; expectation: string }) => Promise<string>; onGenerateIntelligence: (customer: Customer, database: Database) => Promise<{ summary: AiCoreSummary; brief: AiBrief }>; onRefreshCustomerSummary: (customerId: string) => Promise<Customer | undefined>; onGetUnderstanding: (customerId: string) => Promise<CustomerUnderstandingResponse>; onRefreshUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerUnderstandingResponse>; onGetSalesUnderstanding: (customerId: string) => Promise<CustomerSalesUnderstandingResponse>; onRefreshSalesUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerSalesUnderstandingResponse>; onGetSafetyAssessment: (customerId: string) => Promise<SafetyAssessmentResponse>; onRefreshSafetyAssessment: (customerId: string, force?: boolean) => Promise<SafetyAssessmentResponse>; onSaveBrief: (customerId: string, brief: string) => Promise<Customer | undefined>; onSaveReferrer: (customerId: string, referrerName: string) => Promise<Customer | undefined>; onGenerateProfile: (customerId: string, text: string) => Promise<ProfileDraft>; onConfirmProfile: (customerId: string, updates: ProfileUpdate[]) => Promise<Customer>; onUpdateEnrollments: (customerId: string, enrollments: EnrollmentDraft[]) => Promise<void>; onLoadCustomerProfile: (customerId: string) => Promise<CustomerProfileResponse>; onSourceWorkspace: (customerId: string) => Promise<SourceWorkspace>; onSourceStatus: (customerId: string, operationId: string) => Promise<SourceSaveStatus>; onCreateSource: (input: SourceCreateInput) => Promise<SourceRecord>; onProcessSource: (sourceId: string, trigger?: 'AUTO' | 'MANUAL') => Promise<{ source: SourceRecord; evidenceItems: SourceWorkspace['evidenceItems']; proposals: SourceWorkspace['proposals']; conflicts: SourceWorkspace['conflicts'] }>; onDemandAiManualAvailable: boolean; onDemandAiAutoAvailable: boolean; onReviewProposal: (proposalId: string, decision: 'CONFIRM' | 'REJECT') => Promise<void>; onResolveConflict: (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => Promise<void>; onOverrideServiceNecessity: (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => Promise<SourceWorkspace>; onAutoArchiveCustomer: (customerId: string) => void }
+type CustomerDetailProps = { customer: Customer; database: Database; canSeeAll: boolean; staffId: string; resourceCache: ResourceCache; onGenerateBrief: (input: { name: string; need: string; expectation: string }) => Promise<string>; onGenerateIntelligence: (customer: Customer, database: Database) => Promise<{ summary: AiCoreSummary; brief: AiBrief }>; onRefreshCustomerSummary: (customerId: string) => Promise<Customer | undefined>; onGetOneLineUnderstanding: (customerId: string) => Promise<CustomerOneLineUnderstandingResponse>; onRefreshOneLineUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerOneLineUnderstandingResponse>; onGetUnderstanding: (customerId: string) => Promise<CustomerUnderstandingResponse>; onRefreshUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerUnderstandingResponse>; onGetSalesUnderstanding: (customerId: string) => Promise<CustomerSalesUnderstandingResponse>; onRefreshSalesUnderstanding: (customerId: string, force?: boolean) => Promise<CustomerSalesUnderstandingResponse>; onGetSafetyAssessment: (customerId: string) => Promise<SafetyAssessmentResponse>; onRefreshSafetyAssessment: (customerId: string, force?: boolean) => Promise<SafetyAssessmentResponse>; onSaveBrief: (customerId: string, brief: string) => Promise<Customer | undefined>; onSaveReferrer: (customerId: string, referrerName: string) => Promise<Customer | undefined>; onGenerateProfile: (customerId: string, text: string) => Promise<ProfileDraft>; onConfirmProfile: (customerId: string, updates: ProfileUpdate[]) => Promise<Customer>; onUpdateEnrollments: (customerId: string, enrollments: EnrollmentDraft[]) => Promise<void>; onLoadCustomerProfile: (customerId: string) => Promise<CustomerProfileResponse>; onSourceWorkspace: (customerId: string) => Promise<SourceWorkspace>; onSourceStatus: (customerId: string, operationId: string) => Promise<SourceSaveStatus>; onCreateSource: (input: SourceCreateInput) => Promise<SourceRecord>; onProcessSource: (sourceId: string, trigger?: 'AUTO' | 'MANUAL') => Promise<{ source: SourceRecord; evidenceItems: SourceWorkspace['evidenceItems']; proposals: SourceWorkspace['proposals']; conflicts: SourceWorkspace['conflicts'] }>; onDemandAiManualAvailable: boolean; onDemandAiAutoAvailable: boolean; onReviewProposal: (proposalId: string, decision: 'CONFIRM' | 'REJECT') => Promise<void>; onResolveConflict: (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => Promise<void>; onOverrideServiceNecessity: (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => Promise<SourceWorkspace>; onAutoArchiveCustomer: (customerId: string) => void }
 
 const detailProfileCards = [
   { title: 'TA是谁', keys: ['birth_date', 'age', 'gender', 'city', 'hometown', 'marital_status', 'children_summary'], labels: { birth_date: '出生日期', age: '年龄', gender: '性别', city: '现居', hometown: '家乡', marital_status: '婚姻状态', children_summary: '子女情况' } },
@@ -1095,6 +1105,11 @@ function customerPaymentLabel(customer: Customer, enrollments: Database['enrollm
 }
 function sourceLabel(source?: string) { return source === 'MANUAL' ? '人工修改' : source === 'AI_INFERENCE' ? 'AI推断' : source === 'AI_EXTRACTED' ? 'AI提取 · 待核实' : source === 'AI_EXTRACTED_CONFIRMED' ? 'AI提取 · 人工确认' : source === 'MENTOR_OBSERVATION' ? '导师观察' : source === 'MENTOR_FACTUAL_INPUT' || source === 'MENTOR_CONFIRMED' ? '导师事实输入' : source === 'ADMIN_CONFIRMED' ? '管理员确认' : source === 'STRUCTURED_INPUT' ? '结构化录入' : source === 'IMPORTED_HISTORY' || source === 'LEGACY_MIGRATION' ? '历史导入' : '客户明确表达' }
 
+function customerHasMeaningfulAiInput(customer: Customer, sessions: Database['sessions']) {
+  const profileValues = Object.values(customer.profileFields || {}).some((value) => value !== null && value !== undefined && String(value).trim() !== '')
+  return Boolean(customer.need?.trim() || customer.helpExpectation?.trim() || customer.goal?.trim() || customer.notes?.trim() || profileValues || sessions.length)
+}
+
 function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: number; permissionRole: Staff['permissionRole'] }) {
   const { customer, database } = props
   const autoResumeKeyRef = useRef('')
@@ -1116,10 +1131,12 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const latestProfileChanges = database.profileChanges.filter((item) => item.customerId === customer.id).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
   const latestProfileChange = latestProfileChanges[0]
   const latestOperator = latestProfileChange?.operatorId ? database.staff.find((item) => item.id === latestProfileChange.operatorId) : undefined
+  const [oneLineByCustomerId, setOneLineByCustomerId] = useState<Record<string, CustomerScopedState<CustomerOneLineUnderstandingResponse>>>({})
   const [understandingByCustomerId, setUnderstandingByCustomerId] = useState<Record<string, CustomerScopedState<CustomerUnderstandingResponse>>>({})
   const [salesByCustomerId, setSalesByCustomerId] = useState<Record<string, CustomerScopedState<CustomerSalesUnderstandingResponse>>>({})
   const [profileByCustomerId, setProfileByCustomerId] = useState<Record<string, CustomerScopedState<CustomerProfileResponse>>>({})
   const [safetyState, setSafetyState] = useState(() => createCustomerScopedState<SafetyAssessmentResponse>(customer.id))
+  const [oneLineRefreshingCustomerId, setOneLineRefreshingCustomerId] = useState<string | null>(null)
   const [understandingRefreshingCustomerId, setUnderstandingRefreshingCustomerId] = useState<string | null>(null)
   const [salesRefreshingCustomerId, setSalesRefreshingCustomerId] = useState<string | null>(null)
   const [understandingView, setUnderstandingView] = useState<'consultation' | 'sales'>('consultation')
@@ -1135,38 +1152,47 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     setComposerRequest((previous) => ({ customerId: customer.id, sequence: (previous?.sequence || 0) + 1 }))
   }
   const activeCustomerIdRef = useRef(customer.id)
+  const oneLineSequenceRef = useRef(0)
+  const autoOneLineRefreshAttemptsRef = useRef(new Set<string>())
   const understandingSequenceRef = useRef(0)
   const autoUnderstandingRefreshAttemptsRef = useRef(new Set<string>())
   const understandingRefreshFlightRef = useRef(createConsultationRefreshFlight<CustomerUnderstandingResponse>())
   const salesSequenceRef = useRef(0)
+  const autoSalesRefreshAttemptsRef = useRef(new Set<string>())
   const profileSequenceRef = useRef(0)
   if (activeCustomerIdRef.current !== customer.id) {
     activeCustomerIdRef.current = customer.id
+    oneLineSequenceRef.current += 1
     understandingSequenceRef.current += 1
     salesSequenceRef.current += 1
     profileSequenceRef.current += 1
   }
+  const oneLineState = oneLineByCustomerId[customer.id]
   const understandingState = understandingByCustomerId[customer.id]
   const salesState = salesByCustomerId[customer.id]
   const profileState = profileByCustomerId[customer.id]
   const understandingStateIsActive = Boolean(understandingState)
   const salesStateIsActive = Boolean(salesState)
   const safetyStateIsActive = isCustomerScopedStateFor(safetyState, customer.id)
+  const oneLineResponse = oneLineState?.value || null
   const understandingResponse = understandingState?.value || null
   const salesResponse = salesState?.value || null
   const safetyResponse = safetyStateIsActive ? safetyState.value : null
+  const oneLineError = oneLineState?.error || ''
   const understandingError = understandingStateIsActive ? understandingState.error : ''
   const salesError = salesStateIsActive ? salesState.error : ''
+  const oneLineLoading = Boolean(oneLineState?.loading)
   const understandingLoading = Boolean(understandingState?.loading)
   const salesLoading = Boolean(salesState?.loading)
   const profileResponse = profileState?.value || undefined
   const profileError = profileState?.error || ''
   const profileLoading = Boolean(profileState?.loading)
+  const oneLineRefreshing = oneLineRefreshingCustomerId === customer.id
   const understandingRefreshing = understandingRefreshingCustomerId === customer.id
   const salesRefreshing = salesRefreshingCustomerId === customer.id
   const runConsultationRefresh = (requestCustomerId: string, force: boolean) => {
     const flightKey = `${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentConsultationFingerprint}`
-    return understandingRefreshFlightRef.current.run(flightKey, async () => {
+    return understandingRefreshFlightRef.current.run(flightKey, () => aiViewScheduler.run(`consultation:${flightKey}`, async () => {
       const startedAt = performance.now()
       try {
         const result = await props.onRefreshUnderstanding(requestCustomerId, force)
@@ -1176,7 +1202,58 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
         logAppPerformance('CUSTOMER_UNDERSTANDING_REFRESH_MS', { duration_ms: Math.round(performance.now() - startedAt), result: 'ERROR', force })
         throw error
       }
+    }))
+  }
+  const autoRefreshStaleOneLine = (response: CustomerOneLineUnderstandingResponse, requestCustomerId: string, requestSequence: number) => {
+    if (response.status !== 'STALE' || !customerHasMeaningfulAiInput(customer, sessions)) return
+    const attemptKey = `${requestCustomerId}:${currentOneLineFingerprint}:${response.meta.promptVersion || ''}`
+    if (autoOneLineRefreshAttemptsRef.current.has(attemptKey)) return
+    autoOneLineRefreshAttemptsRef.current.add(attemptKey)
+    setOneLineRefreshingCustomerId(requestCustomerId)
+    void refreshOneLineUnderstanding(false).then((fresh) => {
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: fresh.customerId })) return
+      const result = { ...fresh, meta: { ...fresh.meta, clientSnapshotFingerprint: currentOneLineFingerprint } }
+      props.resourceCache.set(customerOneLineUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentOneLineFingerprint), result)
+      setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+    }).catch((error: unknown) => {
+      if (activeCustomerIdRef.current !== requestCustomerId || oneLineSequenceRef.current !== requestSequence) return
+      setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+    }).finally(() => {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineRefreshingCustomerId(null)
     })
+  }
+  const loadOneLineUnderstanding = async () => {
+    const requestCustomerId = customer.id
+    const cacheKey = customerOneLineUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentOneLineFingerprint)
+    const current = oneLineByCustomerId[requestCustomerId]
+    const cached = props.resourceCache.get<CustomerOneLineUnderstandingResponse>(cacheKey)
+    const cachedEntry = props.resourceCache.getEntry<CustomerOneLineUnderstandingResponse>(cacheKey)
+    const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS && cached?.meta?.clientSnapshotFingerprint === currentOneLineFingerprint)
+    if (cached && cachedFresh) {
+      const requestSequence = ++oneLineSequenceRef.current
+      setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      autoRefreshStaleOneLine(cached, requestCustomerId, requestSequence)
+      logAppPerformance('CUSTOMER_ONE_LINE_UNDERSTANDING_CACHE_HIT', { hit: true })
+      return
+    }
+    const requestSequence = ++oneLineSequenceRef.current
+    const previous = current?.value || cached || null
+    setOneLineByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
+    try {
+      const result = await props.resourceCache.load(cacheKey, async () => {
+        const response = await props.onGetOneLineUnderstanding(requestCustomerId)
+        return { ...response, meta: { ...response.meta, clientSnapshotFingerprint: currentOneLineFingerprint } }
+      }, { ttlMs: DATABASE_TTL_MS, force: true })
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: result.customerId })) return
+      setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
+      autoRefreshStaleOneLine(result, requestCustomerId, requestSequence)
+    } catch (error) {
+      if (activeCustomerIdRef.current !== requestCustomerId || oneLineSequenceRef.current !== requestSequence) return
+      setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `读取一句话理解失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+    } finally {
+      if (activeCustomerIdRef.current !== requestCustomerId || oneLineSequenceRef.current !== requestSequence) return
+      setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false } } : current)
+    }
   }
   const autoRefreshStaleUnderstanding = (response: CustomerUnderstandingResponse, requestCustomerId: string, requestSequence: number) => {
     if (response.status !== 'STALE') return
@@ -1313,15 +1390,58 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     return result
   }
   const setWorkspaceCache = (customerId: string, workspace: SourceWorkspace) => { props.resourceCache.set(sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customerId), workspace) }
+  const refreshOneLineUnderstanding = async (force = false) => {
+    const requestCustomerId = customer.id
+    const cacheKey = customerOneLineUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentOneLineFingerprint)
+    const requestSequence = ++oneLineSequenceRef.current
+    setOneLineRefreshingCustomerId(requestCustomerId)
+    setOneLineByCustomerId((current) => {
+      const existing = current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)
+      return { ...current, [requestCustomerId]: { ...existing, error: '' } }
+    })
+    try {
+      const result = await aiViewScheduler.run(`one-line:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentOneLineFingerprint}`, () => props.onRefreshOneLineUnderstanding(requestCustomerId, force))
+      const response = { ...result, meta: { ...result.meta, clientSnapshotFingerprint: currentOneLineFingerprint } }
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: oneLineSequenceRef.current, responseCustomerId: response.customerId })) return response
+      props.resourceCache.set(cacheKey, response)
+      setOneLineByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerOneLineUnderstandingResponse>(requestCustomerId)), value: response, loading: false, error: '' } }))
+      return response
+    } catch (error) {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+      throw error
+    } finally {
+      if (activeCustomerIdRef.current === requestCustomerId && oneLineSequenceRef.current === requestSequence) setOneLineRefreshingCustomerId(null)
+    }
+  }
+  const autoRefreshStaleSales = (response: CustomerSalesUnderstandingResponse, requestCustomerId: string, requestSequence: number) => {
+    if (response.status !== 'STALE' || !customerHasMeaningfulAiInput(customer, sessions)) return
+    const attemptKey = `${requestCustomerId}:${currentConsultationFingerprint}:${response.meta.promptVersion || ''}`
+    if (autoSalesRefreshAttemptsRef.current.has(attemptKey)) return
+    autoSalesRefreshAttemptsRef.current.add(attemptKey)
+    setSalesRefreshingCustomerId(requestCustomerId)
+    void refreshSalesUnderstanding(false).then((fresh) => {
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: fresh.customerId })) return
+      const result = { ...fresh, meta: { ...fresh.meta, clientInputFingerprint: currentConsultationFingerprint } }
+      props.resourceCache.set(customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentConsultationFingerprint), result)
+      setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+    }).catch((error: unknown) => {
+      if (activeCustomerIdRef.current !== requestCustomerId || salesSequenceRef.current !== requestSequence) return
+      setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+    }).finally(() => {
+      if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesRefreshingCustomerId(null)
+    })
+  }
   const loadSalesUnderstanding = async () => {
     const requestCustomerId = customer.id
-    const cacheKey = customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId)
+    const cacheKey = customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentConsultationFingerprint)
     const current = salesByCustomerId[requestCustomerId]
     const cached = props.resourceCache.get<CustomerSalesUnderstandingResponse>(cacheKey)
     const cachedEntry = props.resourceCache.getEntry<CustomerSalesUnderstandingResponse>(cacheKey)
-    const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS)
+    const cachedFresh = Boolean(cachedEntry?.data !== undefined && Date.now() - cachedEntry.updatedAt < DATABASE_TTL_MS && cached?.meta?.clientInputFingerprint === currentConsultationFingerprint)
     if (cached && cachedFresh) {
+      const requestSequence = ++salesSequenceRef.current
       setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, cached) }))
+      autoRefreshStaleSales(cached, requestCustomerId, requestSequence)
       logAppPerformance('CUSTOMER_SALES_UNDERSTANDING_CACHE_HIT', { hit: true })
       return
     }
@@ -1329,9 +1449,13 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     const previous = current?.value || cached || null
     setSalesByCustomerId((state) => ({ ...state, [requestCustomerId]: createCustomerScopedState(requestCustomerId, previous, true) }))
     try {
-      const result = await props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId), { ttlMs: DATABASE_TTL_MS })
+      const result = await props.resourceCache.load(cacheKey, async () => {
+        const response = await props.onGetSalesUnderstanding(requestCustomerId)
+        return { ...response, meta: { ...response.meta, clientInputFingerprint: currentConsultationFingerprint } }
+      }, { ttlMs: DATABASE_TTL_MS, force: true })
       if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
       setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: result, loading: false, error: '' } }))
+      autoRefreshStaleSales(result, requestCustomerId, requestSequence)
     } catch (error) {
       if (activeCustomerIdRef.current !== requestCustomerId || salesSequenceRef.current !== requestSequence) return
       setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: error instanceof Error ? error.message : '读取销售理解失败' } } : current)
@@ -1365,14 +1489,19 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   }
   const refreshSalesUnderstanding = async (force = false) => {
     const requestCustomerId = customer.id
-    const cacheKey = customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId)
+    const cacheKey = customerSalesUnderstandingCacheKey(props.staffId, props.permissionRole, requestCustomerId, currentConsultationFingerprint)
     const requestSequence = ++salesSequenceRef.current
     setSalesRefreshingCustomerId(requestCustomerId)
     try {
-      const result = await props.onRefreshSalesUnderstanding(requestCustomerId, force)
-      props.resourceCache.set(cacheKey, result)
-      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: result.customerId })) return
-      setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: result, loading: false, error: '' } }))
+      const result = await aiViewScheduler.run(`sales:${customerResourceScope(props.staffId, props.permissionRole)}:${requestCustomerId}:${currentConsultationFingerprint}`, () => props.onRefreshSalesUnderstanding(requestCustomerId, force))
+      const response = { ...result, meta: { ...result.meta, clientInputFingerprint: currentConsultationFingerprint } }
+      props.resourceCache.set(cacheKey, response)
+      if (!canCommitCustomerResponse({ requestCustomerId, activeCustomerId: activeCustomerIdRef.current, requestSequence, activeSequence: salesSequenceRef.current, responseCustomerId: response.customerId })) return response
+      setSalesByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...(current[requestCustomerId] || createCustomerScopedState<CustomerSalesUnderstandingResponse>(requestCustomerId)), value: response, loading: false, error: '' } }))
+      return response
+    } catch (error) {
+      if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesByCustomerId((current) => current[requestCustomerId] ? { ...current, [requestCustomerId]: { ...current[requestCustomerId], loading: false, error: `重新整理失败：${error instanceof Error ? error.message : '请求未完成'}` } } : current)
+      throw error
     } finally {
       if (activeCustomerIdRef.current === requestCustomerId && salesSequenceRef.current === requestSequence) setSalesRefreshingCustomerId(null)
     }
@@ -1386,7 +1515,9 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     if (next === 'consultation') void loadUnderstanding()
     else void loadSalesUnderstanding()
   }
-  useEffect(() => { void loadUnderstanding() }, [customer.id, currentConsultationFingerprint, props.profileRefreshRevision])
+  useEffect(() => {
+    void Promise.all([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])
+  }, [customer.id, currentOneLineFingerprint, currentConsultationFingerprint, props.profileRefreshRevision])
   const identityFacts = [customerProfileFact(customer, 'age') || (customer.profileFields?.birth_year ? `${customer.profileFields.birth_year}年生` : ''), customerProfileFact(customer, 'gender'), customerProfileFact(customer, 'city')].filter(Boolean)
   const relationOwner = customer.createdByName || database.staff.find((item) => item.id === customer.createdByStaffId)?.name || ''
   const referrer = customer.referrerName || customer.introducer || ''
@@ -1401,20 +1532,21 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
   const panelUnderstandingStatus = understandingResponse?.status || (understandingError ? 'FAILED' : customer.understandingStatus || 'STALE')
   const panelUnderstandingError = understandingError
   const panelSalesStatus = salesResponse?.status || (salesError ? 'FAILED' : customer.salesUnderstandingStatus || 'STALE')
+  const panelOneLineStatus = oneLineResponse?.status || (oneLineError ? 'FAILED' : customer.oneLineUnderstandingStatus || 'STALE')
   const oneLineCustomer = mergeOneLineCustomer(customer, profileResponse?.customerId === customer.id ? profileResponse : undefined)
   const fallbackConsultationTopics = localConsultationTopics
   const localOneLine = createRuleOneLineUnderstanding(oneLineCustomer, sessions)
-  const oneLine = selectOneLineUnderstanding({ local: localOneLine, understanding: currentUnderstanding, meta: understandingResponse?.meta || oneLineCustomer.understandingMeta, clientSnapshotFingerprint: currentOneLineFingerprint })
+  const oneLine = selectOneLineUnderstanding({ local: localOneLine, understanding: oneLineResponse?.oneLineUnderstanding ? { one_line_understanding: oneLineResponse.oneLineUnderstanding } : undefined, meta: oneLineResponse?.meta || oneLineCustomer.oneLineUnderstandingMeta, clientSnapshotFingerprint: currentOneLineFingerprint })
   return <article className="customer-detail-page customer-detail-v2">
     <header className="customer-detail-header">
       <div className="customer-detail-identity"><span className="customer-detail-avatar">{customer.initials}</span><div><div className="customer-detail-name-row"><h1>{customer.name}</h1><button className="primary-button small customer-profile-update-button" type="button" onClick={openSourceComposer}>更新客户档案</button></div>{headerOverviewFacts.length > 0 && <div className="customer-overview-facts">{headerOverviewFacts.map((fact) => <span key={fact}>{fact}</span>)}</div>}</div></div>
       <section className="customer-relationship-block"><div className="customer-relation-facts"><div><span>联系方式</span><strong>{customer.phone ? maskPhone(customer.phone) : customer.wechat ? `微信 ${customer.wechat}` : '—'}</strong>{customer.phone && customer.wechat && <small>微信 {customer.wechat}</small>}</div><div><span>介绍人</span><strong>{referrer || '—'}</strong></div><div><span>创建人</span><strong>{relationOwner || '—'}</strong></div><div><span>已报名课程</span><strong>{courseNames.length ? courseNames.join('、') : '—'}</strong></div></div></section>
       <section className="customer-service-block"><div className={`customer-service-facts ${sessions[0] ? '' : 'customer-service-facts-without-session'}`}>{sessions[0] && <div><span>最近服务</span><strong>{friendlyDetailDate(sessions[0].date).split(' ')[0] || '暂无'}</strong></div>}<div className="customer-service-suggestion"><span>当前建议</span><strong>{serviceSuggestion}</strong></div><div><span>最近更新</span><strong>{recentUpdate || '—'}</strong></div></div></section>
     </header>
-    <CustomerUnderstandingOverview localSummary={oneLine} refs={understandingResponse?.evidence_refs || []} loading={understandingLoading} processing={understandingProcessing} error={understandingReadFailed} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} />
+    <CustomerUnderstandingOverview localSummary={oneLine} refs={oneLineResponse?.evidence_refs || []} status={panelOneLineStatus} loading={oneLineLoading} error={Boolean(oneLineError)} refreshing={oneLineRefreshing} onRefresh={() => { void refreshOneLineUnderstanding(true).catch(() => { /* error already shown in the one-line state */ }) }} />
     <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} onArchiveOriginalNotes={archiveOriginalCustomerNotes} manualArchiveAvailable={props.onDemandAiManualAvailable} refreshKey={customer.profileVersion ?? 0} />
     <AssessmentPanel key={`assessment-${customer.id}`} customer={customer} api={workbenchApi} actorId={props.staffId} isAdmin={props.canSeeAll} />
-    <CustomerUnderstandingPanel key={`understanding-${customer.id}`} response={understandingResponse} fallback={customer.understanding} fallbackTopics={fallbackConsultationTopics} status={panelUnderstandingStatus} error={panelUnderstandingError} loading={understandingLoading} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} customerId={customer.id} onGetSafety={props.onGetSafetyAssessment} onRefreshSafety={props.onRefreshSafetyAssessment} onSafetyResponse={onSafetyResponse} view={understandingView} onViewChange={changeUnderstandingView} salesResponse={salesResponse} salesFallback={customer.salesUnderstanding} salesStatus={panelSalesStatus} salesError={salesError} salesLoading={salesLoading} salesRefreshing={salesRefreshing} onSalesRefresh={() => refreshSalesUnderstanding(true)} courses={courses} canEditEnrollments={props.canSeeAll} onEditEnrollments={() => setEditingEnrollments(true)} />
+    <CustomerUnderstandingPanel key={`understanding-${customer.id}`} response={understandingResponse} fallback={customer.understanding} fallbackTopics={fallbackConsultationTopics} status={panelUnderstandingStatus} error={panelUnderstandingError} loading={understandingLoading} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} customerId={customer.id} onGetSafety={props.onGetSafetyAssessment} onRefreshSafety={props.onRefreshSafetyAssessment} onSafetyResponse={onSafetyResponse} view={understandingView} onViewChange={changeUnderstandingView} salesResponse={salesResponse} salesFallback={customer.salesUnderstanding} salesStatus={panelSalesStatus} salesError={salesError} salesLoading={salesLoading} salesRefreshing={salesRefreshing} onSalesRefresh={() => { void refreshSalesUnderstanding(true).catch(() => { /* error already shown in sales state */ }) }} courses={courses} canEditEnrollments={props.canSeeAll} onEditEnrollments={() => setEditingEnrollments(true)} />
     <details ref={moreDetailsRef} className="customer-more-details"><summary><span><strong>更多详细资料</strong><small>服务记录、变更历史和原始依据</small></span><b>按需展开</b></summary><div className="customer-more-details-body"><CustomerHistory appointments={appointments} sessions={sessions} database={database} /><ProfileChangeHistory changes={database.profileChanges.filter((item) => item.customerId === customer.id)} /><details ref={evidenceDisclosureRef} className="record-disclosure evidence-disclosure" onToggle={(event) => setEvidenceOpen(event.currentTarget.open)}><summary><span><strong>原始资料与查看依据</strong><small>用自然语言查看资料与依据</small></span><b>查看资料</b></summary><div className="record-disclosure-body">{evidenceOpen ? <EvidenceWorkspace key={customer.id} customer={customer} historyInitiallyRequested={composerRequest?.customerId !== customer.id} editorRequestId={composerRequest?.customerId === customer.id ? composerRequest.sequence : 0} isAdmin={props.canSeeAll} cachedWorkspace={cachedWorkspace} cachedWorkspaceFresh={cachedWorkspaceFresh} onLoad={loadWorkspace} onWorkspaceChange={setWorkspaceCache} onSourceStatus={props.onSourceStatus} onCreate={props.onCreateSource} onProcess={props.onProcessSource} onDemandAiManualAvailable={props.onDemandAiManualAvailable} onDemandAiAutoAvailable={props.onDemandAiAutoAvailable} onRefreshProfile={() => loadCustomerProfile(true)} onResolveConflict={props.onResolveConflict} onOverrideServiceNecessity={props.onOverrideServiceNecessity} /> : <p className="detail-empty-line">展开后加载该客户的资料与查看依据。</p>}</div></details></div></details>
     {editingEnrollments && <EnrollmentEditor customer={customer} products={sortProductsForSelection(database.products.filter(activeProductForManualEntry))} enrollments={enrollments} onClose={() => setEditingEnrollments(false)} onSave={async (drafts) => { await props.onUpdateEnrollments(customer.id, drafts); setEditingEnrollments(false) }} />}
   </article>
@@ -1441,10 +1573,10 @@ function UnderstandingRefreshProgress({ refreshing }: { refreshing: boolean }) {
     : '正在读取客户资料与测评，并进行 AI 综合分析。'
   return <p className="understanding-refresh-progress" role="status" aria-live="polite">{message} 已等待 {elapsedSeconds} 秒，请勿重复点击。</p>
 }
-function CustomerUnderstandingOverview({ localSummary, refs, loading, processing, error, refreshing, onRefresh }: { localSummary: ReturnType<typeof selectOneLineUnderstanding>; refs: CustomerUnderstandingResponse['evidence_refs']; loading: boolean; processing: boolean; error: boolean; refreshing: boolean; onRefresh: () => void }) {
+function CustomerUnderstandingOverview({ localSummary, refs, status, loading, error, refreshing, onRefresh }: { localSummary: ReturnType<typeof selectOneLineUnderstanding>; refs: CustomerUnderstandingResponse['evidence_refs']; status: string; loading: boolean; error: boolean; refreshing: boolean; onRefresh: () => void }) {
   const display = localSummary
-  const notice = localSummary.sourceNotice || (display.source === 'RULE' ? (error ? 'AI 暂不可用，当前显示即时摘要。' : processing || loading ? 'AI 整理中，当前显示即时摘要。' : '') : '')
-  return <section className="customer-detail-section understanding-overview-section"><div className="understanding-overview"><div className="understanding-overview-heading"><div className="understanding-overview-label">一句话理解</div><button className="secondary-button small" type="button" disabled={refreshing} onClick={onRefresh}>{refreshing ? '理解中…' : '重新理解'}</button></div><div className="understanding-hero"><p>{sanitizeUserVisibleText(display.text)}</p>{notice && <small className="understanding-read-warning">{sanitizeUserVisibleText(notice)}</small>}{display.source === 'AI' && <UnderstandingEvidence ids={display.evidenceIds} refs={refs} />}</div></div></section>
+  const notice = localSummary.sourceNotice || (display.source === 'RULE' ? (error ? 'AI 暂不可用，当前显示即时摘要。' : status === 'PROCESSING' || loading ? 'AI 整理中，当前显示即时摘要。' : status === 'STALE' ? 'AI 尚未更新，当前显示即时摘要。' : '') : '')
+  return <section className="customer-detail-section understanding-overview-section"><div className="understanding-overview"><div className="understanding-overview-heading"><div className="understanding-overview-label">一句话理解</div><button className="secondary-button small" type="button" disabled={refreshing || status === 'PROCESSING'} onClick={onRefresh}>{refreshing || status === 'PROCESSING' ? '理解中…' : '重新理解'}</button></div><div className="understanding-hero"><p>{sanitizeUserVisibleText(display.text)}</p>{notice && <small className="understanding-read-warning">{sanitizeUserVisibleText(notice)}</small>}{display.source === 'AI' && <UnderstandingEvidence ids={display.evidenceIds} refs={refs} />}</div></div></section>
 }
 function safetyStatusLabel(response: SafetyAssessmentResponse | null) {
   if (!response?.assessment) return response?.status === 'PROCESSING' ? '正在确认安全边界' : '尚未形成服务安全判断'

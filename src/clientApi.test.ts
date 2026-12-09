@@ -4,6 +4,19 @@ import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('HTTP environment diagnostics', () => {
+  it('keeps one-line understanding on its own read and refresh endpoints', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ customerId: 'CUS-1', status: 'STALE', oneLineUnderstanding: null, meta: {}, evidence_refs: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ customerId: 'CUS-1', status: 'FRESH', oneLineUnderstanding: { text: '独立的一句话理解', evidence_ids: [] }, meta: {}, evidence_refs: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = createHttpApi('http://127.0.0.1:8788')
+    await api.getCustomerOneLineUnderstanding('STAFF-1', 'CUS-1')
+    await api.refreshCustomerOneLineUnderstanding('STAFF-1', 'CUS-1')
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/customers/CUS-1/one-line-understanding')
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/api/customers/CUS-1/one-line-understanding/refresh')
+    expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain('/api/customers/CUS-1/understanding')
+  })
+
   it('reads the operations.v1 contract through the ASVA session proxy', async () => {
     const payload = { schema_version: 'operations.v1', generated_at: '2026-12-03T00:00:00.000Z', timezone: 'Asia/Shanghai', range: { key: '7d', timezone: 'Asia/Shanghai', start_at: '2026-11-26T00:00:00+08:00', end_at: '2026-12-04T00:00:00+08:00' }, metrics: { active_anonymous_visitors: 4, valid_chat_sessions: 5, average_effective_turns: 2.4, average_effective_interaction_seconds: 96, successful_booking_visitors: 2, chat_attributed_booking_visitors: 1, human_booking_conversion_rate: 25 }, profiles: { first_use_visitors: 3, returning_visitors: 1, primary_concern_categories: [{ code: 'CAREER', sessions: 3, share: 60 }] } }
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }))

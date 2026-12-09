@@ -11,8 +11,9 @@ describe('R043 progressive customer rendering', () => {
     expect(appSource).not.toContain('const customerPage = database ?')
   })
 
-  it('defers AI, safety, and evidence reads until the user asks for them', () => {
+  it('starts the three independent AI reads on detail entry while deferring safety and evidence', () => {
     expect(appSource).toContain('onViewChange={changeUnderstandingView}')
+    expect(appSource).toContain('Promise.all([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])')
     expect(appSource).toContain('const loadUnderstanding = async () =>')
     expect(appSource).toContain('const loadSalesUnderstanding = async () =>')
     expect(appSource).toContain('const load = async () =>')
@@ -56,7 +57,7 @@ describe('R043 progressive customer rendering', () => {
     expect(appSource).toContain('customerProfileCacheKey(props.staffId, props.permissionRole, requestCustomerId, customer.profileVersion ?? 0)')
     expect(appSource).toContain('sourceWorkspaceCacheKey(props.staffId, props.permissionRole, customer.id)')
     expect(appSource).toContain('props.resourceCache.load(cacheKey, async () =>')
-    expect(appSource).toContain('props.resourceCache.load(cacheKey, () => props.onGetSalesUnderstanding(requestCustomerId)')
+    expect(appSource).toContain('props.onGetSalesUnderstanding(requestCustomerId)')
     expect(appSource).toContain('onLoadRef.current(force)')
     expect(appSource).toContain('if (loading || lastLoadedRefreshKeyRef.current === refreshKey) return')
     expect(appSource).toContain('lastLoadedRefreshKeyRef.current = null')
