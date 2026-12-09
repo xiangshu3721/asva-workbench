@@ -104,7 +104,7 @@ describe('customer save contracts', () => {
     const repository = new FeishuRepository({ authRepository: {} })
     repository.load = async () => database
 
-    await expect(repository.customerSaveStatus('MENTOR-1', 'CUS-ADMIN', 'op-admin')).rejects.toMatchObject({ code: 'CUSTOMER_NOT_FOUND', status: 404 })
+    await expect(repository.customerSaveStatus('MENTOR-1', 'CUS-ADMIN', 'op-admin')).resolves.toMatchObject({ status: 'FORBIDDEN', customer: null })
   })
 
   it('keeps PERSISTED distinct from COMMITTED in the public contract', () => {

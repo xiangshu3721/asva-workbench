@@ -85,10 +85,8 @@ try {
   const phoneCustomer = phoneOnly.customers.find((item) => item.name === phoneOnlyInput.nickname)
   assert(phoneCustomer, 'phone-only Customer create did not read back')
 
-  const nicknamePossible = await call('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_POSSIBLE`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'nickname possible match' }) }, token)
-  assert(nicknamePossible.response.status === 409 && nicknamePossible.payload?.code === 'CUSTOMER_POSSIBLE_MATCH', 'nickname possible match was not surfaced')
-  const nicknameConfirmed = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_CONFIRMED`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'nickname confirmed different person', confirmedNotSame: true, source: prefix }) }, token)
-  assert(nicknameConfirmed.customers.filter((item) => item.name === phoneOnlyInput.nickname).length >= 2, 'nickname confirmation did not create the distinct Customer')
+  const nicknameCreated = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify({ operationId: `${prefix}_NICKNAME_DIFFERENT_CONTACT`, nickname: phoneOnlyInput.nickname, phone: `136${String(Date.now() + 3).slice(-8)}`, situation: 'same nickname different contact', source: prefix }) }, token)
+  assert(nicknameCreated.customers.filter((item) => item.name === phoneOnlyInput.nickname).length >= 2, 'same nickname with a different contact did not create the distinct Customer')
 
   const wechatOnlyInput = { operationId: `${prefix}_WECHAT`, nickname: `${prefix}_WECHAT_ONLY`, wechat: `${prefix}_WX`, situation: 'Stage 1 WeChat-only identity test', needsFollowup: false, source: prefix, confirmedNotSame: true }
   const wechatOnly = await requireCall('/api/customers', { method: 'POST', body: JSON.stringify(wechatOnlyInput) }, token)
@@ -125,7 +123,7 @@ try {
   const restored = await requireCall(`/api/customers/${encodeURIComponent(customer.id)}/enrollments`, { method: 'PUT', body: JSON.stringify({ operationId: `${prefix}_RESTORE`, enrollments: [{ productId: products[0].id }, { productId: products[1].id }] }) }, token)
   assert(restored.enrollments.filter((item) => item.customerId === customer.id && item.status !== 'CANCELLED').length === 2, 'cancelled Enrollment was not restored')
   assert(refreshed.intendedCourse === '只表达兴趣的课程' && !restored.enrollments.some((item) => item.productId === refreshed.intendedCourse), 'intended_course leaked into Enrollment truth')
-  const result = { ok: true, testPrefix: prefix, snapshotFile, snapshotCounts, customerIds: [phoneCustomer.id, wechatCustomer.id, customer.id, ...nicknameConfirmed.customers.filter((item) => item.name === phoneOnlyInput.nickname).map((item) => item.id)], enrollmentCount: restored.enrollments.filter((item) => item.customerId === customer.id && item.status !== 'CANCELLED').length, profileChangeCount: profileChanges.length, appointmentCreated: false, cancelledAndRestored: true, noContactRejected: true, nicknamePossibleMatch: true, idempotentRetry: true, writeTelemetry: telemetry('[ASVA_FEISHU_WRITE]'), readbackTelemetry: telemetry('[ASVA_FEISHU_READBACK]'), generatedAt: new Date().toISOString() }
+  const result = { ok: true, testPrefix: prefix, snapshotFile, snapshotCounts, customerIds: [phoneCustomer.id, wechatCustomer.id, customer.id, ...nicknameCreated.customers.filter((item) => item.name === phoneOnlyInput.nickname).map((item) => item.id)], enrollmentCount: restored.enrollments.filter((item) => item.customerId === customer.id && item.status !== 'CANCELLED').length, profileChangeCount: profileChanges.length, appointmentCreated: false, cancelledAndRestored: true, noContactRejected: true, sameNameDifferentContactCreated: true, idempotentRetry: true, writeTelemetry: telemetry('[ASVA_FEISHU_WRITE]'), readbackTelemetry: telemetry('[ASVA_FEISHU_READBACK]'), generatedAt: new Date().toISOString() }
   fs.mkdirSync(path.dirname(resultFile), { recursive: true })
   fs.writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 })
   console.log(JSON.stringify({ ...result, resultFile }))

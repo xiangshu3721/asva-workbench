@@ -514,7 +514,7 @@ export interface DialogueConfirmation { dialogueConfirmation: string; classifica
 
 export interface CustomerDuplicateMatch {
   customer: Customer
-  matchedBy: 'phone' | 'wechat' | 'nickname_exact' | 'nickname_fuzzy'
+  matchedBy: 'phone' | 'wechat' | 'phone_and_wechat' | 'nickname_exact' | 'nickname_fuzzy'
 }
 
 export interface CustomerDraftPreview {

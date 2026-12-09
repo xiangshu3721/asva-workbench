@@ -1,0 +1,60 @@
+name: ASVA Customer Identity PostgreSQL Integration
+
+on:
+  pull_request:
+    paths:
+      - 'cloudbase/migrations/20261208120000_asva_customer_identity_guard.sql'
+      - 'cloudbase/migrations/20261208130000_asva_customer_identity_recovery.sql'
+      - 'server/customer-identity-pg-real.test.mjs'
+      - '.github/workflows/customer-identity-postgres-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: asva_identity_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d asva_identity_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      RUN_ASVA_IDENTITY_PG_TESTS: 'true'
+      ASVA_IDENTITY_PG_DATABASE: asva_identity_test
+      ASVA_IDENTITY_PG_USER: postgres
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Create CloudBase-compatible database roles
+        run: |
+          psql -v ON_ERROR_STOP=1 -h "$PGHOST" -U postgres -d "$ASVA_IDENTITY_PG_DATABASE" <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE ROLE service_role NOLOGIN;
+          CREATE ROLE cloudbase_authenticator NOLOGIN;
+          SQL
+      - name: Apply D2 identity migrations in order
+        run: |
+          psql -v ON_ERROR_STOP=1 -h "$PGHOST" -U postgres -d "$ASVA_IDENTITY_PG_DATABASE" -f cloudbase/migrations/20261208120000_asva_customer_identity_guard.sql
+          psql -v ON_ERROR_STOP=1 -h "$PGHOST" -U postgres -d "$ASVA_IDENTITY_PG_DATABASE" -f cloudbase/migrations/20261208130000_asva_customer_identity_recovery.sql
+      - name: Run real PostgreSQL identity tests
+        run: npm test -- server/customer-identity-pg-real.test.mjs
