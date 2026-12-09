@@ -224,7 +224,7 @@ real('Real PostgreSQL 16 AI budget queue', () => {
 
     await markAttempted(claimed[0].reservation)
     await complete(claimed[0].reservation)
-    const next = waiting[0] === results[0] ? second : first
+    const next = waiting[0] === results[0] ? first : second
     const resumed = await claim(next.reservation, { maxConcurrent: 1 })
     expect(resumed.reservation.status).toBe('RESERVED')
     await markAttempted(resumed.reservation)
