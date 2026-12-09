@@ -86,13 +86,13 @@ describe('manual archive of customer initial notes', () => {
     expect(result.sourceId).toBe('SRC-RACE')
   })
 
-  it('does not process an already completed or in-flight source twice', async () => {
+  it('reconciles completed or review-required sources, but does not re-submit an in-flight source', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const rawText = '客户当前在调整工作节奏。'
     const contentHash = await sha256CustomerContentHash(rawText)
-    for (const status of ['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING']) {
+    for (const status of ['COMPLETED', 'REVIEW_REQUIRED']) {
       const source: CustomerInitialArchiveSource = { id: `SRC-${status}`, customerId: 'CUS-4', contentHash, processingStatus: status }
-      const onProcessSource = vi.fn()
+      const onProcessSource = vi.fn(async () => ({ source }))
       const onRefreshProfile = vi.fn(async () => {})
       const result = await archiveCustomerInitialNotes({
         customerId: 'CUS-4',
@@ -103,10 +103,28 @@ describe('manual archive of customer initial notes', () => {
         onProcessSource,
         onRefreshProfile,
       })
-      expect(onProcessSource).not.toHaveBeenCalled()
+      expect(onProcessSource).toHaveBeenCalledWith(`SRC-${status}`, 'MANUAL')
       expect(result.status).toBe(status)
       expect(onRefreshProfile).toHaveBeenCalledOnce()
     }
+
+    const processingSource: CustomerInitialArchiveSource = {
+      id: 'SRC-PROCESSING',
+      customerId: 'CUS-4',
+      contentHash,
+      processingStatus: 'PROCESSING',
+    }
+    const onProcessProcessing = vi.fn()
+    await archiveCustomerInitialNotes({
+      customerId: 'CUS-4',
+      rawText,
+      manualAvailable: true,
+      onSourceWorkspace: vi.fn(async () => ({ sources: [processingSource] })),
+      onCreateSource: vi.fn(),
+      onProcessSource: onProcessProcessing,
+      onRefreshProfile: vi.fn(async () => {}),
+    })
+    expect(onProcessProcessing).not.toHaveBeenCalled()
   })
 
   it('fails clearly when manual AI is disabled or no raw notes exist', async () => {

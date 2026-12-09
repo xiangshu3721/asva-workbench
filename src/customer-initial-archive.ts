@@ -60,7 +60,11 @@ export async function archiveCustomerInitialNotes(input: CustomerInitialArchiveI
   }
 
   if (!source) throw new Error('原始资料保存结果暂时无法确认，请稍后重试。')
-  if (!['COMPLETED', 'REVIEW_REQUIRED', 'PROCESSING'].includes(source.processingStatus)) {
+  // A completed/review-required source may already have Evidence while its
+  // customer profile was never materialized. The server-side on-demand path
+  // reconciles that state without another model call. Only an in-flight
+  // source must not be submitted again.
+  if (source.processingStatus !== 'PROCESSING') {
     const result = await input.onProcessSource(source.id, 'MANUAL')
     source = result.source
     if (source.processingStatus === 'FAILED') throw new Error(source.processingError || 'AI整理未能完成，请稍后重试。')
