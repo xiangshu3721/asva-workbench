@@ -1,0 +1,73 @@
+name: ASVA Production PostgreSQL Migrations (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview pending migrations first; apply only after inspecting the preview.
+        type: choice
+        required: true
+        default: preview
+        options: [preview, apply]
+      confirm:
+        description: Type APPLY_ASVA_PRODUCTION_MIGRATIONS only for the apply operation.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asva-production-postgres-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrations:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: cloudbase-production
+    env:
+      TCB_ENV_ID: root-journey-prod-d4d7pzd0a8f805
+      TCB_CLOUDBASE_API_KEY: ${{ secrets.CLOUDBASE_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install pinned CloudBase CLI
+        run: npm install --global @cloudbase/cli@3.8.1
+
+      - name: Log in to the fixed CloudBase production environment
+        run: tcb login --cloudbase-api-key "$TCB_CLOUDBASE_API_KEY" -e "$TCB_ENV_ID" --json >/dev/null
+
+      - name: Inspect remote migration history
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
+
+      - name: Preview pending PostgreSQL migrations
+        run: tcb db pg migration up -e "$TCB_ENV_ID" --dry-run --json
+
+      - name: Require explicit production migration confirmation
+        if: inputs.operation == 'apply'
+        run: test "${{ inputs.confirm }}" = "APPLY_ASVA_PRODUCTION_MIGRATIONS"
+
+      - name: Apply pending PostgreSQL migrations
+        if: inputs.operation == 'apply'
+        run: tcb db pg migration up -e "$TCB_ENV_ID" --json
+
+      - name: Verify migration history after apply
+        if: inputs.operation == 'apply'
+        run: tcb db pg migration list -e "$TCB_ENV_ID" --json
+
+      - name: Publish migration summary
+        if: always()
+        run: |
+          {
+            echo '## ASVA PostgreSQL migration'
+            echo '- Operation: ${{ inputs.operation }}'
+            echo '- Target: fixed production CloudBase PostgreSQL environment'
+            echo '- API code, Worker, Cron, routes, and environment variables: not modified by this workflow'
+          } >> "$GITHUB_STEP_SUMMARY"
