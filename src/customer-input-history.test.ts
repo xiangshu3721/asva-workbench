@@ -16,21 +16,27 @@ describe('customer input history', () => {
     expect(records[0].topic).toBe('资料更新')
   })
 
-  it('keeps an initial fallback with explicit unknown operator when source history is absent', () => {
-    const [record] = buildCustomerInputHistory({ ...customer, createdByName: '' }, [], [])
+  it('keeps an initial fallback with explicit unknown operator when source history and notes are absent', () => {
+    const [record] = buildCustomerInputHistory({ ...customer, createdByName: '', notes: '' }, [], [])
     expect(record).toMatchObject({ id: 'customer-initial-CUS-HISTORY-1', kind: '首次录入', operator: '未知', topic: '首次录入资料（原始材料未留存）', rawText: '', rawTextAvailable: false })
   })
 
-  it('does not infer an initial raw material from the customer notes after a later update', () => {
-    const records = buildCustomerInputHistory({ ...customer, notes: '后续修改后的 notes' }, [source('SRC-UPDATE', '2026-12-10T01:02:00.000Z', '后续修改后的 notes')], [])
+  it('reuses the existing profile notes when the initial Source is missing and labels them as cumulative', () => {
+    const records = buildCustomerInputHistory({ ...customer, notes: '当前累计资料' }, [], [], '当前累计资料')
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ kind: '首次录入', topic: '首次录入资料（现有累计资料）', rawText: '当前累计资料', rawTextAvailable: true, rawTextAccessible: true, rawTextNote: '以下为当前客户档案保留的累计资料，无法区分首次录入批次。', submittedAt: customer.createdAt, operator: customer.createdByName })
+  })
+
+  it('keeps later updates separate from the cumulative initial fallback', () => {
+    const records = buildCustomerInputHistory({ ...customer, notes: '后续修改后的 notes' }, [source('SRC-UPDATE', '2026-12-10T01:02:00.000Z', '后续修改后的 notes')], [], '后续修改后的 notes')
     expect(records.find((record) => record.id === 'SRC-UPDATE')).toMatchObject({ kind: '资料更新', rawText: '后续修改后的 notes' })
-    expect(records.find((record) => record.id === 'customer-initial-CUS-HISTORY-1')).toMatchObject({ kind: '首次录入', rawTextAvailable: false })
+    expect(records.find((record) => record.id === 'customer-initial-CUS-HISTORY-1')).toMatchObject({ kind: '首次录入', rawTextAvailable: true, topic: '首次录入资料（现有累计资料）' })
   })
 
   it('does not turn automatic customer-update snapshots into business history', () => {
     const records = buildCustomerInputHistory(customer, [source('SRC-AUTO', '2026-12-10T01:02:00.000Z', '累计 notes 快照', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE')], [])
     expect(records).toHaveLength(1)
-    expect(records[0]).toMatchObject({ kind: '首次录入', rawTextAvailable: false, topic: '首次录入资料（原始材料未留存）' })
+    expect(records[0]).toMatchObject({ kind: '首次录入', rawTextAvailable: true, topic: '首次录入资料（现有累计资料）', rawText: '首次资料' })
   })
 
   it('keeps permission-protected raw material distinct from missing raw material', () => {
@@ -39,7 +45,7 @@ describe('customer input history', () => {
   })
 
   it('recognizes a durable CUSTOMER_SAVE source as the initial submission', () => {
-    const records = buildCustomerInputHistory(customer, [source('SRC-INITIAL', '2026-12-09T00:01:00.000Z', '真正的首次原文', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE')], [])
-    expect(records[0]).toMatchObject({ id: 'SRC-INITIAL', kind: '首次录入', rawText: '真正的首次原文' })
+    const records = buildCustomerInputHistory({ ...customer, createdAt: '2026-12-09T00:00:00.000Z', createdByName: '实际建档人' }, [source('SRC-INITIAL', '2026-12-10T00:01:00.000Z', '真正的首次原文', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE')], [])
+    expect(records[0]).toMatchObject({ id: 'SRC-INITIAL', kind: '首次录入', rawText: '真正的首次原文', submittedAt: '2026-12-09T00:00:00.000Z', operator: '实际建档人' })
   })
 })

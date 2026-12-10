@@ -18,6 +18,8 @@ describe('customer input history UI contract', () => {
     expect(appSource).toContain('profileMaterialization')
     expect(appSource).toContain('补充档案')
     expect(appSource).toContain('原始材料未留存')
+    expect(appSource).toContain('workspace?.profileMaterialization?.rawNotes')
+    expect(appSource).toContain('history-raw-note')
     expect(appSource).not.toContain('原始材料仅在当前权限允许时展示')
   })
 

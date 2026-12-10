@@ -10,6 +10,7 @@ export type CustomerInputHistoryRecord = {
   rawText: string
   rawTextAvailable: boolean
   rawTextAccessible: boolean
+  rawTextNote?: string
   operator: string
   kind: '首次录入' | '资料更新'
   sortTime: number
@@ -82,10 +83,13 @@ function operatorName(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id
 }
 
 function sourceRecord(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id' | 'name'>>, customer: Customer): CustomerInputHistoryRecord {
-  const submittedAt = sourceTime(source)
+  const initial = isCustomerSaveSource(source)
+  const submittedAt = initial ? customer.createdAt || sourceTime(source) : sourceTime(source)
   const sortTime = validTime(submittedAt) ?? 0
   const rawText = normalizeText(source.rawText)
-  const initial = isCustomerSaveSource(source)
+  const operator = initial
+    ? customer.createdByName || staff.find((item) => item.id === customer.createdByStaffId)?.name || operatorName(source, staff)
+    : operatorName(source, staff)
   return {
     id: source.id,
     customerId: customer.id,
@@ -95,35 +99,38 @@ function sourceRecord(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id
     rawText,
     rawTextAvailable: source.rawTextAvailable ?? Boolean(rawText),
     rawTextAccessible: source.rawTextAccessible ?? source.rawText !== undefined,
-    operator: operatorName(source, staff),
+    operator,
     kind: initial ? '首次录入' : '资料更新',
     sortTime,
   }
 }
 
-function initialFallback(customer: Customer): CustomerInputHistoryRecord {
+function initialFallback(customer: Customer, rawNotes?: string | null): CustomerInputHistoryRecord {
   const submittedAt = customer.createdAt || null
+  const rawText = normalizeText(rawNotes ?? customer.notes)
+  const hasCumulativeNotes = Boolean(rawText)
   return {
     id: `customer-initial-${customer.id}`,
     customerId: customer.id,
     submittedAt,
     displayTime: formatBeijingMinute(submittedAt),
-    topic: '首次录入资料（原始材料未留存）',
-    rawText: '',
-    rawTextAvailable: false,
-    rawTextAccessible: false,
+    topic: hasCumulativeNotes ? '首次录入资料（现有累计资料）' : '首次录入资料（原始材料未留存）',
+    rawText,
+    rawTextAvailable: hasCumulativeNotes,
+    rawTextAccessible: hasCumulativeNotes,
+    ...(hasCumulativeNotes ? { rawTextNote: '以下为当前客户档案保留的累计资料，无法区分首次录入批次。' } : {}),
     operator: customer.createdByName || '未知',
     kind: '首次录入',
     sortTime: validTime(submittedAt) ?? 0,
   }
 }
 
-export function buildCustomerInputHistory(customer: Customer, sources: readonly SourceRecord[], staff: ReadonlyArray<Pick<Staff, 'id' | 'name'>> = []) {
+export function buildCustomerInputHistory(customer: Customer, sources: readonly SourceRecord[], staff: ReadonlyArray<Pick<Staff, 'id' | 'name'>> = [], rawNotes?: string | null) {
   const seen = new Set<string>()
   const records = sources
     .filter((source) => source.customerId === customer.id && source.id && isHistorySource(source))
     .filter((source) => !seen.has(source.id) && seen.add(source.id))
     .map((source) => sourceRecord(source, staff, customer))
-  if (!records.some((record) => record.kind === '首次录入')) records.push(initialFallback(customer))
+  if (!records.some((record) => record.kind === '首次录入')) records.push(initialFallback(customer, rawNotes))
   return records.sort((left, right) => right.sortTime - left.sortTime || right.id.localeCompare(left.id))
 }
