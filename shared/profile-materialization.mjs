@@ -22,6 +22,7 @@ const SECTION_DEFINITIONS = [
   { title: '核心价值观', fields: ['core_values', 'family_values', 'career_values', 'growth_attitude'], emptyLabel: '待了解' },
   { title: '当前状态与目标', fields: ['current_core_issue', 'current_expectation', 'current_goal', 'current_barriers'], emptyLabel: '待补充' },
   { title: '当前资源', fields: ['current_resources', 'support_system', 'strengths', 'career_stage'], emptyLabel: '待补充' },
+  { title: '咨询观察', fields: [], emptyLabel: '暂无观察' },
 ]
 
 const CAREER_TERMS = /职业|工作|销售|销冠|互联网|产品|运营|社交|电商|直播|内容|后台|创业|咨询|课程|事业|转型|大学|读书|毕业|房地产|心理成长|艺术疗愈/
@@ -303,9 +304,8 @@ export function materializeCustomerProfile({ customer, evidenceItems = [], summa
     contentSource: item.contentSource || '',
   })) : []
   const reclassifiedSupplementaryEvidenceIds = new Set(evidenceItems.filter(isReadTimeClassifiableEvidence).map((item) => item.id))
-  const supplementaryItems = storedSupplementaryItems.filter((item) => !(item.evidenceIds || []).some((evidenceId) => reclassifiedSupplementaryEvidenceIds.has(evidenceId)))
-  const supplementaryEvidenceIds = new Set(supplementaryItems.flatMap((item) => item.evidenceIds || []))
-  const provisionalItems = uniqueProvisionalItems(evidenceItems.filter(isProvisionalEvidence).filter((item) => !confirmed(item)).filter((item) => fieldMeta[item.fieldKey]?.evidenceId !== item.id).filter((item) => !supplementaryEvidenceIds.has(item.id)).map(provisionalItemFromEvidence))
+  const unclassifiedSupplementaryEvidenceIds = new Set(storedSupplementaryItems.flatMap((item) => item.evidenceIds || []).filter((evidenceId) => !reclassifiedSupplementaryEvidenceIds.has(evidenceId)))
+  const provisionalItems = uniqueProvisionalItems(evidenceItems.filter(isProvisionalEvidence).filter((item) => !confirmed(item)).filter((item) => fieldMeta[item.fieldKey]?.evidenceId !== item.id).filter((item) => !unclassifiedSupplementaryEvidenceIds.has(item.id)).map(provisionalItemFromEvidence))
   const currentSnapshot = Object.fromEntries(Object.entries(fields).filter(([, value]) => present(value)).map(([field, value]) => {
     const evidence = fieldEvidence(evidenceItems, field).slice(0, 4)
     return [field, { value, evidenceIds: evidence.map((item) => item.id), basis: evidence.map(basis) }]
@@ -317,15 +317,23 @@ export function materializeCustomerProfile({ customer, evidenceItems = [], summa
     if (definition.title === '家庭与关系') evidenceItemsForSection = confirmedEvidence.filter((item) => item.semanticKind === 'RELATIONSHIP' && !definition.fields.includes(item.fieldKey))
     if (definition.title === '职业与事业') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'EVENT' && CAREER_TERMS.test(evidenceText(item))) || isWorkLocationOnlyEvidence(item))
     if (definition.title === '兴趣偏好') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'PREFERENCE' || (item.semanticKind === 'EVENT' && INTEREST_TERMS.test(evidenceText(item)))) && !definition.fields.includes(item.fieldKey))
-    if (definition.title === '性格特点') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.evidenceType === 'SELF_MEANING' || item.evidenceType === 'OBSERVATION') && (SUBJECTIVE_FIELDS.has(item.fieldKey) || !item.fieldKey || /性格|沟通|决策|优势|卡点|表达/.test(evidenceText(item))))
+    if (definition.title === '性格特点') evidenceItemsForSection = confirmedEvidence.filter((item) => item.evidenceType === 'SELF_MEANING' && (SUBJECTIVE_FIELDS.has(item.fieldKey) || !item.fieldKey || /性格|沟通|决策|优势|卡点|表达/.test(evidenceText(item))))
     if (definition.title === '核心价值观') evidenceItemsForSection = confirmedEvidence.filter((item) => VALUE_FIELDS.has(item.fieldKey) || (item.evidenceType === 'SELF_MEANING' && /价值|重要|意义|成长|自由|成功|幸福/.test(evidenceText(item))))
     if (definition.title === '当前资源') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'RESOURCE' || (item.semanticKind === 'EVENT' && /创作|销冠|创业|课程|咨询|互联网|父母|哥哥/.test(evidenceText(item)))) && !definition.fields.includes(item.fieldKey))
     if (definition.title === '当前状态与目标') evidenceItemsForSection = confirmedEvidence.filter((item) => ['CURRENT_STATE', 'PROFILE_FIELD', 'NEED', 'GOAL'].includes(item.semanticKind) && !definition.fields.includes(item.fieldKey))
-    const extraItems = evidenceItemsForSection.slice(0, 4).map((item) => itemFromEvidence(item, item.evidenceType === 'OBSERVATION' ? '导师观察' : item.evidenceType === 'SELF_MEANING' ? '客户表达' : '经历线索'))
-    return { title: definition.title, emptyLabel: definition.emptyLabel, items: uniqueItems([...fieldItems, ...extraItems]).slice(0, 4) }
+    if (definition.title === '咨询观察') evidenceItemsForSection = confirmedEvidence.filter((item) => item.semanticKind === 'OBSERVATION' || item.evidenceType === 'OBSERVATION')
+    const extraItems = evidenceItemsForSection.map((item) => itemFromEvidence(item, item.evidenceType === 'OBSERVATION' ? '导师观察' : item.evidenceType === 'SELF_MEANING' ? '客户表达' : '经历线索'))
+    return { title: definition.title, emptyLabel: definition.emptyLabel, items: uniqueItems([...fieldItems, ...extraItems]) }
   })
 
   const lifeEvents = confirmedEvidence.filter((item) => item.semanticKind === 'EVENT').map((item) => ({ id: item.id, title: item.displayText, detail: item.sourceExcerpt, occurredAt: item.occurredAt || null, evidenceIds: [item.id], basis: [basis(item)] }))
+  const visibleEvidenceIds = new Set([
+    ...Object.values(currentSnapshot).flatMap((item) => item.evidenceIds || []),
+    ...sections.flatMap((section) => section.items.flatMap((item) => item.evidenceIds || [])),
+    ...provisionalItems.flatMap((item) => item.evidenceIds || []),
+    ...lifeEvents.flatMap((item) => item.evidenceIds || []),
+  ])
+  const supplementaryItems = storedSupplementaryItems.filter((item) => !(item.evidenceIds || []).some((evidenceId) => visibleEvidenceIds.has(evidenceId)))
   if (supplementaryItems.length) sections.push({ title: '客户补充信息', emptyLabel: '暂无补充信息', items: supplementaryItems })
   return { schemaVersion: 'profile-materialization-v2', currentSnapshot, sections, provisionalItems, supplementaryItems, lifeEvents, rawNotes: present(customer?.notes) ? String(customer.notes) : '', coverage: coverageFor(customer, evidenceItems), aiSummaryStatus: summaryStatus({ customer, confirmedEvidence, summaryMeta, fingerprint }), aiSummaryFingerprint: fingerprint }
 }

@@ -212,6 +212,35 @@ describe('CustomerProfileRenderer materialization', () => {
     expect(result.sections.find((section) => section.title === '当前状态与目标')?.items.map((item) => item.text)).toContain('目前正在准备职业转型')
   })
 
+  it('keeps mentor observations in the consultation-observation module, not personality', () => {
+    const result = materializeCustomerProfile({
+      customer: { profileFields: {}, supplementaryItems: [{ id: 'SUP-OBS', text: '导师观察资料', evidenceId: 'EVD-OBS', sourceRecordId: 'SRC-1' }] },
+      evidenceItems: [evidence({ id: 'EVD-OBS', fieldKey: null, semanticKind: 'OBSERVATION', evidenceType: 'OBSERVATION', reviewStatus: 'CONFIRMED', displayText: '导师评价：本次咨询中能清晰描述服务反馈', sourceExcerpt: '导师评价：本次咨询中能清晰描述服务反馈' })],
+    })
+    expect(result.sections.find((section) => section.title === '性格特点')?.items.some((item) => item.evidenceIds.includes('EVD-OBS'))).toBe(false)
+    expect(result.sections.find((section) => section.title === '咨询观察')?.items).toEqual(expect.arrayContaining([expect.objectContaining({ evidenceIds: ['EVD-OBS'] })]))
+    expect(result.supplementaryItems).toHaveLength(0)
+  })
+
+  it('keeps every classified evidence item visible when a module has more than four items', () => {
+    const evidenceItems = Array.from({ length: 5 }, (_, index) => evidence({
+      id: `EVD-REL-${index}`,
+      fieldKey: null,
+      semanticKind: 'RELATIONSHIP',
+      reviewStatus: 'CONFIRMED',
+      displayText: `关系资料 ${index}`,
+      sourceExcerpt: `关系资料 ${index}`,
+    }))
+    const result = materializeCustomerProfile({
+      customer: { profileFields: {}, supplementaryItems: evidenceItems.map((item) => ({ id: `SUP-${item.id}`, text: item.displayText, evidenceId: item.id, sourceRecordId: item.sourceId })) },
+      evidenceItems,
+    })
+    const family = result.sections.find((section) => section.title === '家庭与关系')
+    expect(family?.items).toHaveLength(5)
+    expect(family?.items.flatMap((item) => item.evidenceIds)).toEqual(evidenceItems.map((item) => item.id))
+    expect(result.supplementaryItems).toHaveLength(0)
+  })
+
   it('labels inference and human verification separately for supplementary information', () => {
     const result = materializeCustomerProfile({
       customer: {
