@@ -74,6 +74,10 @@ describe('durable on-demand AI budget guard over HTTPS RPC', () => {
     expect(chinaDay(new Date('2026-11-20T15:59:59.000Z'))).toBe('2026-11-20')
     expect(chinaDay(new Date('2026-11-20T16:00:00.000Z'))).toBe('2026-11-21')
     expect(operationIdForSource({ id: 'SRC-1', rawText: '原始资料' })).toBe(operationIdForSource({ id: 'SRC-1', rawText: '原始资料' }))
+    const failed = { id: 'SRC-1', rawText: '原始资料', processingStatus: 'FAILED', processingError: 'DEEPSEEK_OUTPUT_TRUNCATED', processingVersion: 2 }
+    expect(operationIdForSource(failed)).toBe(operationIdForSource({ ...failed }))
+    expect(operationIdForSource(failed)).not.toBe(operationIdForSource({ ...failed, processingVersion: 1 }))
+    expect(operationIdForSource({ ...failed, processingError: 'DEEPSEEK_TIMEOUT' })).toBe(operationIdForSource({ id: 'SRC-1', rawText: '原始资料' }))
   })
 
   it('atomically deduplicates concurrent requests from separate instances', async () => {

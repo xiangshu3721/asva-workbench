@@ -12,7 +12,21 @@ const HARD_MAX_CONCURRENT = 2
 
 export const operationIdForSource = (source = {}) => {
   const contentVersion = String(source.contentHash || crypto.createHash('sha256').update(String(source.rawText || '')).digest('hex'))
-  return `source:${source.id}:${contentVersion}:${source.extractorVersion || 'evidence-v1'}`
+  const processingError = String(source.processingError || '')
+  const definiteFailure = source.processingStatus === 'FAILED' && processingError.split(',').some((code) => [
+    'INVALID_SOURCE_TYPE',
+    'SOURCE_TEXT_REQUIRED',
+    'SOURCE_CUSTOMER_REQUIRED',
+    'DEEPSEEK_RATE_LIMIT',
+    'DEEPSEEK_OUTPUT_TRUNCATED',
+    'ON_DEMAND_AI_INPUT_TOO_LARGE',
+    'ON_DEMAND_AI_PROMPT_TOO_LARGE',
+  ].includes(code.trim()))
+  // A persisted, definite failure is safe to retry once per processing
+  // version. Unknown results deliberately keep the original operation id so
+  // a timeout or lost response cannot trigger a second billable model call.
+  const retryVersion = definiteFailure ? `:retry:${Number(source.processingVersion || 1)}` : ''
+  return `source:${source.id}:${contentVersion}:${source.extractorVersion || 'evidence-v1'}${retryVersion}`
 }
 
 // Customer understanding shares the same durable PG budget as source
