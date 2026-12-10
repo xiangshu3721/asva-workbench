@@ -64,6 +64,14 @@ export function codeAddressSnapshot(address) {
   return { remoteCodeSha256: codeSha256 }
 }
 
+export function formatCliFailure(code, output) {
+  const sanitized = String(output || '')
+    .replace(/(api[_-]?key|secret(?:id|key)?|password|token)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .trim()
+    .slice(-4000)
+  return `CloudBase CLI failed (${code})${sanitized ? `: ${sanitized}` : ''}`
+}
+
 function runTcb(args, { tcbBin = process.env.TCB_BIN || 'tcb', cwd = root } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(tcbBin, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -71,7 +79,7 @@ function runTcb(args, { tcbBin = process.env.TCB_BIN || 'tcb', cwd = root } = {}
     child.stdout.on('data', (chunk) => { output += chunk })
     child.stderr.on('data', (chunk) => { output += chunk })
     child.on('error', reject)
-    child.on('exit', (code) => code === 0 ? resolve(output) : reject(new Error(`CloudBase CLI failed (${code})`)))
+    child.on('exit', (code) => code === 0 ? resolve(output) : reject(new Error(formatCliFailure(code, output))))
   })
 }
 

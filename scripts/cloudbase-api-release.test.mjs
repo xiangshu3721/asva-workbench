@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { API_FUNCTION_NAME, PRODUCTION_ENV_ID, apiOnlyCommandPlan, assertApiOnlyTarget, checkHealth, deploy, functionSnapshot, preflight } from './cloudbase-api-release.mjs'
+import { API_FUNCTION_NAME, PRODUCTION_ENV_ID, apiOnlyCommandPlan, assertApiOnlyTarget, checkHealth, deploy, formatCliFailure, functionSnapshot, preflight } from './cloudbase-api-release.mjs'
 
 const detail = (codeSha256) => JSON.stringify({ FunctionName: 'asva-api', Runtime: 'Nodejs20.19', Timeout: 60, CodeSha256: codeSha256 })
 const codeAddress = (codeSha256) => JSON.stringify({ Response: { CodeSha256: codeSha256 } })
@@ -51,6 +51,10 @@ async function fixture() {
 }
 
 describe('CloudBase API-only release plan', () => {
+  it('keeps bounded CLI failure diagnostics while redacting credential-like values', () => {
+    expect(formatCliFailure(1, 'request failed apiKey=secret-value\nprovider: Code update rejected')).toBe('CloudBase CLI failed (1): request failed apiKey=[redacted]\nprovider: Code update rejected')
+  })
+
   it('allows only the fixed production asva-api target', () => {
     expect(assertApiOnlyTarget({ envId: PRODUCTION_ENV_ID, functionName: API_FUNCTION_NAME })).toEqual({ envId: PRODUCTION_ENV_ID, functionName: API_FUNCTION_NAME })
     expect(() => assertApiOnlyTarget({ envId: 'staging', functionName: API_FUNCTION_NAME })).toThrow(/unexpected CloudBase environment/)
