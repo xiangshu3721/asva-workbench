@@ -187,6 +187,42 @@ describe('customer save P0 recovery path', () => {
     }
   })
 
+  it('persists the initial Source even when automatic archiving is disabled', async () => {
+    const originalEnabled = config.features.automaticProfileArchiving
+    config.features.automaticProfileArchiving = false
+    try {
+      const repository = new FeishuRepository()
+      const payload = input('p0-initial-source-independent', { situation: '真正的首次录入原文。' })
+      const created = await repository.createCustomer('MENTOR-1', payload, '', { compactResponse: true })
+      const sourceRows = [...table(state.tableIds.sourceRecords).values()]
+      expect(created.customer.notes).toBe(payload.situation)
+      expect(sourceRows).toHaveLength(1)
+      expect(rowFields(sourceRows[0])).toMatchObject({
+        客户ID: created.createdCustomerId,
+        原始文本: payload.situation,
+      })
+      expect(String(rowFields(sourceRows[0]).备注).trim()).toBe('AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE')
+    } finally {
+      config.features.automaticProfileArchiving = originalEnabled
+    }
+  })
+
+  it('does not report a successful customer save when the initial Source cannot be persisted', async () => {
+    const repository = new FeishuRepository()
+    repository.createAutomaticProfileSource = vi.fn().mockRejectedValue(Object.assign(new Error('模拟首次 Source 写入失败'), { code: 'SOURCE_WRITE_FAILED' }))
+
+    await expect(repository.createCustomer('MENTOR-1', input('p0-initial-source-failure', { situation: '首次资料必须可靠留存。' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'SOURCE_WRITE_FAILED' })
+    expect(repository.createAutomaticProfileSource).toHaveBeenCalledWith(
+      'MENTOR-1',
+      customerIdForOperation('p0-initial-source-failure'),
+      '首次资料必须可靠留存。',
+      'CUSTOMER_SAVE',
+      'p0-initial-source-failure',
+      true,
+      expect.any(Object),
+    )
+  })
+
   it('creates same-name customers when their contacts differ', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-SAME-NAME',
