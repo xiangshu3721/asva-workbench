@@ -17,7 +17,7 @@ describe('customer input history', () => {
   })
 
   it('keeps an initial fallback with explicit unknown operator when source history is absent', () => {
-    const [record] = buildCustomerInputHistory({ ...customer, createdByName: '' }, [], [])
+    const [record] = buildCustomerInputHistory({ ...customer, createdByName: '', notes: '' }, [], [])
     expect(record).toMatchObject({ id: 'customer-initial-CUS-HISTORY-1', kind: '首次录入', operator: '未知', topic: '首次录入资料（原始材料未留存）', rawText: '', rawTextAvailable: false })
   })
 
@@ -30,7 +30,8 @@ describe('customer input history', () => {
   it('does not turn automatic customer-update snapshots into business history', () => {
     const records = buildCustomerInputHistory(customer, [source('SRC-AUTO', '2026-12-10T01:02:00.000Z', '累计 notes 快照', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE')], [])
     expect(records).toHaveLength(1)
-    expect(records[0]).toMatchObject({ kind: '首次录入', rawTextAvailable: false, topic: '首次录入资料（原始材料未留存）' })
+    expect(records[0]).toMatchObject({ kind: '首次录入', rawText: '累计 notes 快照', rawTextAvailable: true, topic: '首次录入资料' })
+    expect(records[0].rawTextNote).toContain('无法确认它是否就是首次提交')
   })
 
   it('keeps permission-protected raw material distinct from missing raw material', () => {
@@ -41,5 +42,21 @@ describe('customer input history', () => {
   it('recognizes a durable CUSTOMER_SAVE source as the initial submission', () => {
     const records = buildCustomerInputHistory(customer, [source('SRC-INITIAL', '2026-12-09T00:01:00.000Z', '真正的首次原文', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE')], [])
     expect(records[0]).toMatchObject({ id: 'SRC-INITIAL', kind: '首次录入', rawText: '真正的首次原文' })
+  })
+
+  it('uses current notes only as an explicitly qualified fallback when no Source exists', () => {
+    const records = buildCustomerInputHistory({ ...customer, notes: '当前累计备注' }, [], [])
+    expect(records[0]).toMatchObject({ kind: '首次录入', rawText: '当前累计备注', rawTextAvailable: true, topic: '首次录入资料' })
+    expect(records[0].rawTextNote).toContain('当前客户备注')
+  })
+
+  it('keeps later manual submissions as updates while using the earliest legacy Source only for the initial fallback', () => {
+    const records = buildCustomerInputHistory(customer, [
+      source('SRC-LEGACY', '2026-12-10T01:00:00.000Z', '历史首次资料', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE'),
+      source('SRC-MANUAL', '2026-12-11T01:00:00.000Z', '后续人工资料'),
+    ], [])
+    expect(records).toHaveLength(2)
+    expect(records.find((record) => record.id === 'SRC-LEGACY')).toMatchObject({ rawText: '历史首次资料', kind: '首次录入' })
+    expect(records.find((record) => record.id === 'SRC-MANUAL')).toMatchObject({ rawText: '后续人工资料', kind: '资料更新' })
   })
 })
