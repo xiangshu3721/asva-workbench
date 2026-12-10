@@ -33,7 +33,8 @@ jobs:
       inputs.candidate_sha == '76427a4978d603cf4cba9f182cb73737f3067467' ||
       inputs.candidate_sha == '511a53068d5c3645275a50bc3a9f78b4d0494735' ||
       inputs.candidate_sha == 'bdac4931c56a309b5fb8409d403192453b9dbbd4' ||
-      inputs.candidate_sha == 'ea398c1a6e2946c846cd4781776eb7ee0e46c184')
+      inputs.candidate_sha == 'ea398c1a6e2946c846cd4781776eb7ee0e46c184' ||
+      inputs.candidate_sha == '98123c9c5a65d9c23c5f8b519233067489eaed20')
     runs-on: ubuntu-latest
     environment: cloudbase-production
     env:
@@ -48,7 +49,7 @@ jobs:
         if: inputs.candidate_sha != ''
         run: |
           case "${{ inputs.candidate_sha }}" in
-            76427a4978d603cf4cba9f182cb73737f3067467|511a53068d5c3645275a50bc3a9f78b4d0494735|bdac4931c56a309b5fb8409d403192453b9dbbd4|ea398c1a6e2946c846cd4781776eb7ee0e46c184) ;;
+            76427a4978d603cf4cba9f182cb73737f3067467|511a53068d5c3645275a50bc3a9f78b4d0494735|bdac4931c56a309b5fb8409d403192453b9dbbd4|ea398c1a6e2946c846cd4781776eb7ee0e46c184|98123c9c5a65d9c23c5f8b519233067489eaed20) ;;
             *) exit 1 ;;
           esac
           test "$(git rev-parse HEAD)" = "${{ inputs.candidate_sha }}"
