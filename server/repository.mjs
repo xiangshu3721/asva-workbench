@@ -2928,8 +2928,12 @@ export class FeishuRepository {
       // CUSTOMER_SAVE operation ID makes this Source distinct and idempotent;
       // the Worker can later reuse it for optional automatic processing.
       if (!existing && automaticText) {
+        // A customer save is not successful until its raw material has a
+        // durable Source. AI extraction is optional, but silently converting a
+        // Source write failure into a pending archive task loses the initial
+        // submission from the history. The operation id keeps retries
+        // idempotent after a response timeout or a transient write failure.
         await this.createAutomaticProfileSource(actorId, customerId, automaticText, 'CUSTOMER_SAVE', sourceOperationId, true, current)
-          .catch((error) => this.audit('QUEUE_AUTOMATIC_CUSTOMER_PROFILE', customerId, actorId, 'PENDING', error?.code || 'AUTO_SOURCE_QUEUE_FAILED'))
       }
       if (input.profileUpdates?.length) {
         phase = 'PROFILE'

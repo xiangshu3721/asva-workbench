@@ -207,6 +207,22 @@ describe('customer save P0 recovery path', () => {
     }
   })
 
+  it('does not report a successful customer save when the initial Source cannot be persisted', async () => {
+    const repository = new FeishuRepository()
+    repository.createAutomaticProfileSource = vi.fn().mockRejectedValue(Object.assign(new Error('模拟首次 Source 写入失败'), { code: 'SOURCE_WRITE_FAILED' }))
+
+    await expect(repository.createCustomer('MENTOR-1', input('p0-initial-source-failure', { situation: '首次资料必须可靠留存。' }), '', { compactResponse: true })).rejects.toMatchObject({ code: 'SOURCE_WRITE_FAILED' })
+    expect(repository.createAutomaticProfileSource).toHaveBeenCalledWith(
+      'MENTOR-1',
+      customerIdForOperation('p0-initial-source-failure'),
+      '首次资料必须可靠留存。',
+      'CUSTOMER_SAVE',
+      'p0-initial-source-failure',
+      true,
+      expect.any(Object),
+    )
+  })
+
   it('creates same-name customers when their contacts differ', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-SAME-NAME',
