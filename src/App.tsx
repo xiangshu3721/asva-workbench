@@ -33,6 +33,7 @@ import { runtimeConfig } from './runtime-config'
 import { createResourceCache, type ResourceCache } from './app-data-cache'
 import { clearSessionSnapshots, readSessionSnapshot, writeSessionSnapshot } from './session-snapshots'
 import { sortProductsForSelection } from './product-order'
+import { buildCustomerInputHistory } from './customer-input-history'
 import { buildMentorCopyText, insertMentorSnapshot, publicMentorSummary, reconcileMentorSnapshot, type TemporaryMentorCredential } from './mentor-account-ux'
 import { isSourceSavePending, shouldStartSourceAi, transitionSourceSaveState, type SourceSaveState } from './save-reliability'
 import { AUTO_PROFILE_REFRESH_INTERVAL_MS, AUTO_PROFILE_REFRESH_MAX_ATTEMPTS, automaticProfileStatusMessage, countProfileVerificationItems, customerProfileCoverageLabel, isAutomaticProfileInProgress } from './customer-profile-status'
@@ -420,8 +421,9 @@ function WorkbenchApp() {
       if (cancelled) return
       if ((status.status === 'PERSISTED' || status.status === 'COMMITTED') && status.customer) {
         applyCustomerMutation({ customer: status.customer, enrollments: status.enrollments || [], profileChanges: status.profileChanges || [], createdCustomerId: status.createdCustomerId || status.customerId, customerCreated: status.customerCreated === true, persistenceStatus: status.persistenceStatus || 'COMMITTED', enrollmentStatus: status.enrollmentStatus || status.mutation?.enrollmentStatus || 'COMPLETED', enrollmentMessage: status.enrollmentMessage, mutation: status.mutation })
+        void refreshCustomerInputHistory(status.customer.id)
         clearPendingCustomerMutation(pending.operationId)
-        showCustomerSaveToast(status.enrollmentStatus === 'PENDING' ? '客户已保存，课程正在后台同步' : '已恢复并确认上一笔客户保存结果。', 'success')
+        showCustomerSaveToast('资料已保存，请到档案变更历史里查询', 'success')
       } else if (status.status === 'UNKNOWN') {
         showCustomerSaveToast('上一笔客户保存结果暂时无法确认，原操作仍保留，请稍后重试。', 'warning')
       } else if (status.status === 'FAILED') {
@@ -550,16 +552,25 @@ function WorkbenchApp() {
     clearPendingCustomerMutation(input.operationId)
     logAppPerformance('CUSTOMER_SAVE_PERSIST_MS', { duration_ms: Math.round(performance.now() - saveStartedAt) })
     applyCustomerMutation(saved)
-    if (saved.automaticProfile?.status === 'PENDING') showCustomerSaveToast('客户已保存，AI整理中', 'success')
-    else if (saved.enrollmentStatus === 'PENDING') showCustomerSaveToast('客户已保存，课程正在后台同步', 'success')
-    else showCustomerSaveToast('客户已保存', 'success')
+    void refreshCustomerInputHistory(saved.createdCustomerId)
+    showCustomerSaveToast('资料已保存，请到档案变更历史里查询', 'success')
     setManualCustomerOpen(false)
     openCustomer(saved.createdCustomerId)
   }
   const previewManualCustomer = (input: ManualCustomerInput): Promise<CustomerDraftPreview> => workbenchApi.previewCustomer(activeStaff.id, input)
-  const updateExistingCustomer = async (customerId: string, input: ManualCustomerInput) => { const saveStartedAt = performance.now(); rememberPendingCustomerMutation({ actorId: activeStaff.id, operationId: input.operationId || '', customerId, kind: 'UPDATE', startedAt: new Date().toISOString() }); let saved: CustomerMutationResult; try { saved = await workbenchApi.updateCustomer(activeStaff.id, customerId, input) } catch (error) { if ((error as { serverCode?: string })?.serverCode !== 'CUSTOMER_SAVE_UNKNOWN') clearPendingCustomerMutation(input.operationId); throw error }; clearPendingCustomerMutation(input.operationId); logAppPerformance('CUSTOMER_SAVE_PERSIST_MS', { duration_ms: Math.round(performance.now() - saveStartedAt) }); applyCustomerMutation(saved); if (saved.enrollmentStatus === 'PENDING') showCustomerSaveToast('客户已保存，课程正在后台同步', 'success'); else showCustomerSaveToast('客户已保存', 'success'); setManualCustomerOpen(false); openCustomer(customerId) }
+  const updateExistingCustomer = async (customerId: string, input: ManualCustomerInput) => { const saveStartedAt = performance.now(); rememberPendingCustomerMutation({ actorId: activeStaff.id, operationId: input.operationId || '', customerId, kind: 'UPDATE', startedAt: new Date().toISOString() }); let saved: CustomerMutationResult; try { saved = await workbenchApi.updateCustomer(activeStaff.id, customerId, input) } catch (error) { if ((error as { serverCode?: string })?.serverCode !== 'CUSTOMER_SAVE_UNKNOWN') clearPendingCustomerMutation(input.operationId); throw error }; clearPendingCustomerMutation(input.operationId); logAppPerformance('CUSTOMER_SAVE_PERSIST_MS', { duration_ms: Math.round(performance.now() - saveStartedAt) }); applyCustomerMutation(saved); void refreshCustomerInputHistory(customerId); showCustomerSaveToast('资料已保存，请到档案变更历史里查询', 'success'); setManualCustomerOpen(false); openCustomer(customerId) }
   const updateCustomerEnrollments = async (customerId: string, enrollments: EnrollmentDraft[]) => { const saved = await workbenchApi.updateCustomerEnrollments(activeStaff.id, customerId, enrollments); setDatabaseSnapshot(saved); refresh() }
   const sourceWorkspace = (customerId: string) => workbenchApi.sourceWorkspace(activeStaff.id, customerId)
+  async function refreshCustomerInputHistory(customerId: string) {
+    if (!activeStaff) return
+    try {
+      const workspace = await workbenchApi.sourceWorkspace(activeStaff.id, customerId)
+      dataCache.set(sourceWorkspaceCacheKey(activeStaff.id, activeStaff.permissionRole, customerId), workspace)
+      setDatabase((current) => current ? { ...current } : current)
+    } catch {
+      // The customer save already succeeded; the next history read remains authoritative.
+    }
+  }
   const sourceStatus = (customerId: string, operationId: string, sourceId?: string) => workbenchApi.sourceStatus(activeStaff.id, customerId, operationId, sourceId)
   const createSource = (input: SourceCreateInput) => workbenchApi.createSource(activeStaff.id, input)
   const processSourceOnDemand = (sourceId: string, trigger: 'AUTO' | 'MANUAL' = 'MANUAL') => workbenchApi.processSourceOnDemand(activeStaff.id, sourceId, trigger).then((result) => { invalidateCustomerResources(result.source.customerId); dataCache.invalidatePrefix(`customer-understanding:${customerResourceScope(activeStaff.id, activeStaff.permissionRole)}:${result.source.customerId}`); refresh(); return result })
@@ -1002,7 +1013,8 @@ function CustomerProfileRenderer({ customer, profile, loading, error, onLoad, on
   const coverage = materialization?.coverage.percentage ?? 0
   const provisionalItems = (materialization?.provisionalItems || []).map((item) => ({ ...item, label: sanitizeUserVisibleText(item.label), text: sanitizeUserVisibleText(item.text), basis: dedupeEvidenceDisplay(item.basis.map((reference) => ({ id: reference.evidenceId, sourceId: reference.sourceId, displayText: reference.displayText, excerpt: reference.excerpt }))) }))
   const provisionalForSection = (title: string) => provisionalItems.filter((item) => item.sectionTitle === title)
-  const displaySections = [...sections, ...[...new Set(provisionalItems.map((item) => item.sectionTitle))].filter((title) => !sections.some((section) => section.title === title)).map((title) => ({ title, emptyLabel: '待补充', items: [] }))]
+  const hiddenSupplementarySection = '客户补充信息'
+  const displaySections = [...sections.filter((section) => section.title !== hiddenSupplementarySection), ...[...new Set(provisionalItems.map((item) => item.sectionTitle))].filter((title) => title !== hiddenSupplementarySection && !sections.some((section) => section.title === title)).map((title) => ({ title, emptyLabel: '待补充', items: [] }))]
   const lifeEvents = materialization?.lifeEvents || []
   const rawNotes = materialization?.rawNotes || ''
   const visibleSectionItemCount = displaySections.reduce((count, section) => count + section.items.filter((item) => item.text.trim()).length + provisionalForSection(section.title).filter((item) => item.text.trim()).length, 0)
@@ -1547,7 +1559,7 @@ function CustomerDetail(props: CustomerDetailProps & { profileRefreshRevision: n
     <CustomerProfileRenderer key={`profile-${customer.id}`} customer={customer} profile={profileResponse} loading={profileLoading} error={profileError} onLoad={loadCustomerProfile} onArchiveOriginalNotes={archiveOriginalCustomerNotes} manualArchiveAvailable={props.onDemandAiManualAvailable} refreshKey={customer.profileVersion ?? 0} />
     <AssessmentPanel key={`assessment-${customer.id}`} customer={customer} api={workbenchApi} actorId={props.staffId} isAdmin={props.canSeeAll} />
     <CustomerUnderstandingPanel key={`understanding-${customer.id}`} response={understandingResponse} fallback={customer.understanding} fallbackTopics={fallbackConsultationTopics} status={panelUnderstandingStatus} error={panelUnderstandingError} loading={understandingLoading} refreshing={understandingRefreshing} onRefresh={() => { void refreshUnderstanding(true).catch(() => { /* error already shown in consultation state */ }) }} customerId={customer.id} onGetSafety={props.onGetSafetyAssessment} onRefreshSafety={props.onRefreshSafetyAssessment} onSafetyResponse={onSafetyResponse} view={understandingView} onViewChange={changeUnderstandingView} salesResponse={salesResponse} salesFallback={customer.salesUnderstanding} salesStatus={panelSalesStatus} salesError={salesError} salesLoading={salesLoading} salesRefreshing={salesRefreshing} onSalesRefresh={() => { void refreshSalesUnderstanding(true).catch(() => { /* error already shown in sales state */ }) }} courses={courses} canEditEnrollments={props.canSeeAll} onEditEnrollments={() => setEditingEnrollments(true)} />
-    <details ref={moreDetailsRef} className="customer-more-details"><summary><span><strong>更多详细资料</strong><small>服务记录、变更历史和原始依据</small></span><b>按需展开</b></summary><div className="customer-more-details-body"><CustomerHistory appointments={appointments} sessions={sessions} database={database} /><ProfileChangeHistory changes={database.profileChanges.filter((item) => item.customerId === customer.id)} /><details ref={evidenceDisclosureRef} className="record-disclosure evidence-disclosure" onToggle={(event) => setEvidenceOpen(event.currentTarget.open)}><summary><span><strong>原始资料与查看依据</strong><small>用自然语言查看资料与依据</small></span><b>查看资料</b></summary><div className="record-disclosure-body">{evidenceOpen ? <EvidenceWorkspace key={customer.id} customer={customer} historyInitiallyRequested={composerRequest?.customerId !== customer.id} editorRequestId={composerRequest?.customerId === customer.id ? composerRequest.sequence : 0} isAdmin={props.canSeeAll} cachedWorkspace={cachedWorkspace} cachedWorkspaceFresh={cachedWorkspaceFresh} onLoad={loadWorkspace} onWorkspaceChange={setWorkspaceCache} onSourceStatus={props.onSourceStatus} onCreate={props.onCreateSource} onProcess={props.onProcessSource} onDemandAiManualAvailable={props.onDemandAiManualAvailable} onDemandAiAutoAvailable={props.onDemandAiAutoAvailable} onRefreshProfile={() => loadCustomerProfile(true)} onResolveConflict={props.onResolveConflict} onOverrideServiceNecessity={props.onOverrideServiceNecessity} /> : <p className="detail-empty-line">展开后加载该客户的资料与查看依据。</p>}</div></details></div></details>
+    <details ref={moreDetailsRef} className="customer-more-details"><summary><span><strong>更多详细资料</strong><small>服务记录、变更历史和原始依据</small></span><b>按需展开</b></summary><div className="customer-more-details-body"><CustomerHistory appointments={appointments} sessions={sessions} database={database} /><details ref={evidenceDisclosureRef} className="record-disclosure evidence-disclosure" onToggle={(event) => setEvidenceOpen(event.currentTarget.open)}><summary><span><strong>原始资料与查看依据</strong><small>用自然语言查看资料与依据</small></span><b>查看资料</b></summary><div className="record-disclosure-body">{evidenceOpen ? <EvidenceWorkspace key={customer.id} customer={customer} historyInitiallyRequested={composerRequest?.customerId !== customer.id} editorRequestId={composerRequest?.customerId === customer.id ? composerRequest.sequence : 0} isAdmin={props.canSeeAll} cachedWorkspace={cachedWorkspace} cachedWorkspaceFresh={cachedWorkspaceFresh} onLoad={loadWorkspace} onWorkspaceChange={setWorkspaceCache} onSourceStatus={props.onSourceStatus} onCreate={props.onCreateSource} onProcess={props.onProcessSource} onDemandAiManualAvailable={props.onDemandAiManualAvailable} onDemandAiAutoAvailable={props.onDemandAiAutoAvailable} onRefreshProfile={() => loadCustomerProfile(true)} onResolveConflict={props.onResolveConflict} onOverrideServiceNecessity={props.onOverrideServiceNecessity} /> : <p className="detail-empty-line">展开后加载该客户的资料与查看依据。</p>}</div></details><CustomerInputHistory customer={customer} sources={cachedWorkspace?.sources || []} staff={database.staff} /><ProfileChangeHistory changes={database.profileChanges.filter((item) => item.customerId === customer.id)} /></div></details>
     {editingEnrollments && <EnrollmentEditor customer={customer} products={sortProductsForSelection(database.products.filter(activeProductForManualEntry))} enrollments={enrollments} onClose={() => setEditingEnrollments(false)} onSave={async (drafts) => { await props.onUpdateEnrollments(customer.id, drafts); setEditingEnrollments(false) }} />}
   </article>
 }
@@ -2160,6 +2172,12 @@ function EnrollmentEditor({ customer, products, enrollments, onClose, onSave }: 
 
 function CustomerHistory({ appointments, sessions, database }: { appointments: Database['appointments']; sessions: Database['sessions']; database: Database }) { const events = [...appointments.map((item) => ({ id: item.id, date: item.createdAt, type: '预约', title: item.topic, body: item.description || item.expectation, mentorId: item.assignedMentorId })), ...sessions.map((item) => ({ id: item.id, date: item.date, type: '服务记录', title: item.topic, body: item.aiSummary || item.note, mentorId: item.mentorId }))].sort((a, b) => b.date.localeCompare(a.date)); return <section className="customer-detail-section"><SectionHeading title="历史记录" meta={`${events.length} 条`} icon="◷" action={<span className="history-filter">全部</span>} />{events.length ? <div className="history-timeline">{events.map((event) => { const mentor = database.staff.find((item) => item.id === event.mentorId); return <article className="history-event" key={event.id}><time>{detailDate(event.date)}</time><span className="history-dot" /><div><div className="history-event-title"><strong>{event.title}</strong></div><small>{event.type}{mentor ? ` · ${mentor.name}` : ''}</small><p>{event.body || '暂无详细记录。'}</p></div></article> })}</div> : <div className="detail-empty-line">还没有预约或服务记录。</div>}</section> }
 
+function CustomerInputHistory({ customer, sources, staff }: { customer: Customer; sources: SourceRecord[]; staff: Staff[] }) {
+  const records = buildCustomerInputHistory(customer, sources, staff)
+  const meta = sources.length ? `${records.length} 条资料提交，按时间倒序` : '首次录入已保留；展开原始资料后加载后续提交'
+  return <section className="customer-detail-section customer-input-history"><SectionHeading title="档案变更历史" meta={meta} icon="◷" />{records.length ? <div className="history-timeline">{records.map((record) => <article className="history-event" key={record.id}><time>{record.displayTime}</time><span className="history-dot" /><div><div className="history-event-title"><strong>{record.topic}</strong></div><small>{record.kind} · 录入人：{record.operator}</small><details className="history-raw-material"><summary>查看原始材料</summary>{record.rawTextAvailable ? <pre>{record.rawText || '当时未记录原始文字。'}</pre> : <p>原始材料仅在当前权限允许时展示。</p>}</details></div></article>)}</div> : <div className="detail-empty-line">暂无资料提交记录。</div>}</section>
+}
+
 function EvidenceWorkspace({ customer, isAdmin, cachedWorkspace, cachedWorkspaceFresh = true, historyInitiallyRequested = true, editorRequestId = 0, onLoad, onWorkspaceChange, onSourceStatus, onCreate, onProcess, onDemandAiManualAvailable, onDemandAiAutoAvailable, onRefreshProfile, onResolveConflict, onOverrideServiceNecessity }: { customer: Customer; isAdmin: boolean; cachedWorkspace?: SourceWorkspace; cachedWorkspaceFresh?: boolean; historyInitiallyRequested?: boolean; editorRequestId?: number; onLoad: (customerId: string, options?: { refresh?: boolean }) => Promise<SourceWorkspace>; onWorkspaceChange?: (customerId: string, workspace: SourceWorkspace) => void; onSourceStatus: (customerId: string, operationId: string, sourceId?: string) => Promise<SourceSaveStatus>; onCreate: (input: SourceCreateInput) => Promise<SourceRecord>; onProcess: (sourceId: string, trigger?: 'AUTO' | 'MANUAL') => Promise<{ source: SourceRecord; evidenceItems: SourceWorkspace['evidenceItems']; proposals: SourceWorkspace['proposals']; conflicts: SourceWorkspace['conflicts'] }>; onDemandAiManualAvailable: boolean; onDemandAiAutoAvailable: boolean; onRefreshProfile?: () => Promise<void>; onResolveConflict: (conflictId: string, resolution: 'USE_NEW' | 'KEEP_CURRENT' | 'KEEP_BOTH' | 'MARK_UNKNOWN') => Promise<void>; onOverrideServiceNecessity: (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => Promise<SourceWorkspace> }) {
   const emptyWorkspace: SourceWorkspace = { sources: [], evidenceItems: [], proposals: [], conflicts: [] }
   const [workspace, setWorkspace] = useState<SourceWorkspace>(() => cachedWorkspace || emptyWorkspace)
@@ -2290,6 +2308,7 @@ function EvidenceWorkspace({ customer, isAdmin, cachedWorkspace, cachedWorkspace
   }
   const confirmSourceSave = (source: SourceRecord, saveStartedAt: number) => {
     const nextState = updateSaveState('PERSISTED')
+    setWorkspaceSnapshot({ ...workspaceRef.current, sources: [source, ...workspaceRef.current.sources.filter((item) => item.id !== source.id)] })
     if (!shouldStartSourceAi(nextState)) return
     pendingSaveRef.current = null
     setSaving(false)

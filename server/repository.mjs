@@ -970,12 +970,13 @@ function automaticProfileTextFromCustomer(customer) {
   }, customer?.notes || '')
 }
 
-function automaticProfilePendingMarker(rawText, actorId, reason) {
+function automaticProfilePendingMarker(rawText, actorId, reason, operationId = '') {
   return {
     contentHash: contentHash(rawText),
     actorId: text(actorId),
     reason: text(reason),
     createdAt: now(),
+    ...(text(operationId) ? { operationId: text(operationId) } : {}),
     sourceReference: { kind: 'CUSTOMER_FIELDS', fields: ['notes', 'current_issue', 'help_expectation', 'current_goal'] },
   }
 }
@@ -999,9 +1000,9 @@ function automaticProfileSourceIdForContentHash(customerId, hash) {
   return stableId('SRC', `${customerId}:${operationId}`)
 }
 
-function findMatchingAutomaticProfileSource(sourceRecords, customerId, hash) {
-  const expectedId = automaticProfileSourceIdForContentHash(customerId, hash)
-  return (sourceRecords || []).find((item) => item.customerId === customerId && (item.id === expectedId || (item.contentHash === hash && isAutomaticProfileSource(item)))) || null
+function findMatchingAutomaticProfileSource(sourceRecords, customerId, hash, operationId = '') {
+  const expectedId = text(operationId) ? stableId('SRC', `${customerId}:${operationId}`) : automaticProfileSourceIdForContentHash(customerId, hash)
+  return (sourceRecords || []).find((item) => item.customerId === customerId && (item.id === expectedId || (!text(operationId) && item.contentHash === hash && isAutomaticProfileSource(item)))) || null
 }
 
 function automaticProfileAvailability(customerId, hasText) {
@@ -1407,21 +1408,21 @@ export class FeishuRepository {
     }
   }
 
-  async createAutomaticProfileSource(actorId, customerId, rawText, reason) {
+  async createAutomaticProfileSource(actorId, customerId, rawText, reason, operationId = '', inCustomerWriteQueue = false) {
     const normalizedText = normalizeSourceRawText(rawText)
     if (!normalizedText) return { status: 'NOT_REQUIRED' }
     const hash = contentHash(normalizedText)
     const database = await this.load({ force: true })
-    const existing = findMatchingAutomaticProfileSource(database.sourceRecords, customerId, hash)
+    const existing = findMatchingAutomaticProfileSource(database.sourceRecords, customerId, hash, operationId)
     if (existing) return { status: 'SOURCE_REUSED', source: existing, reused: true }
-    const operationId = stableOperationId(`${customerId}:${hash}`, 'AUTO-SOURCE')
+    const sourceOperationId = text(operationId) || stableOperationId(`${customerId}:${hash}`, 'AUTO-SOURCE')
     try {
-      const source = await this.createSource(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` })
+      const source = await (inCustomerWriteQueue ? this.createSourceUnsafe(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }) : this.createSource(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }))
       return { status: 'SOURCE_CREATED', source, reused: false }
     } catch (error) {
       if (error?.code === 'SOURCE_DUPLICATE') {
         const recovered = await this.load({ force: true })
-        const duplicate = findMatchingAutomaticProfileSource(recovered.sourceRecords, customerId, hash)
+        const duplicate = findMatchingAutomaticProfileSource(recovered.sourceRecords, customerId, hash, operationId)
         if (duplicate) return { status: 'SOURCE_REUSED', source: duplicate, reused: true }
       }
       throw error
@@ -1728,7 +1729,7 @@ export class FeishuRepository {
       const rawText = automaticProfileTextFromCustomer(pendingCustomer)
       if (!rawText) continue
       if (contentHash(rawText) !== pending.contentHash) continue
-      const candidate = { customerId: pendingCustomer.id, actorId: pending.actorId, sourceId: automaticProfileSourceIdForContentHash(pendingCustomer.id, pending.contentHash), contentHash: pending.contentHash, stage: 'create', reason: pending.reason }
+      const candidate = { customerId: pendingCustomer.id, actorId: pending.actorId, sourceId: pending.operationId ? stableId('SRC', `${pendingCustomer.id}:${pending.operationId}`) : automaticProfileSourceIdForContentHash(pendingCustomer.id, pending.contentHash), contentHash: pending.contentHash, operationId: pending.operationId || '', stage: 'create', reason: pending.reason }
       const reason = candidate.reason
       if (reason === 'CUSTOMER_SAVE') return candidate
       deferredUpdateCandidate ||= candidate
@@ -1748,13 +1749,15 @@ export class FeishuRepository {
         const customerRecord = workspace.customers.find((item) => item.id === candidate.customerId)
         const recoveredText = automaticProfileTextFromCustomer(customerRecord)
         if (candidate.contentHash && contentHash(recoveredText) !== candidate.contentHash) return { status: 'FAILED', customerId: candidate.customerId, sourceId: candidate.sourceId, phase: 'CREATE_PENDING', errorCode: 'AUTOMATIC_PROFILE_CONTENT_CHANGED', durationMs: Date.now() - startedAt }
-        const existingSource = workspace.sourceRecords.find((item) => item.id === candidate.sourceId && item.customerId === candidate.customerId && isAutomaticProfileSource(item)) || findMatchingAutomaticProfileSource(workspace.sourceRecords, candidate.customerId, contentHash(recoveredText))
+        const existingSource = workspace.sourceRecords.find((item) => item.id === candidate.sourceId && item.customerId === candidate.customerId && isAutomaticProfileSource(item)) || (!candidate.operationId ? findMatchingAutomaticProfileSource(workspace.sourceRecords, candidate.customerId, contentHash(recoveredText)) : null)
         if (existingSource && ['COMPLETED', 'REVIEW_REQUIRED'].includes(existingSource.processingStatus)) {
           if (customerRecord?.automaticProfilePending) await this.clearAutomaticProfilePending(candidate.customerId, customerRecord.automaticProfilePending).catch((error) => this.audit('CLEAR_AUTOMATIC_PROFILE_PENDING', candidate.customerId, candidate.actorId, 'PENDING', error?.code || 'AUTO_PENDING_CLEAR_FAILED'))
           return { status: 'SKIPPED_ALREADY_ARCHIVED', customerId: candidate.customerId, sourceId: existingSource.id, phase: 'CREATE_ALREADY_ARCHIVED', durationMs: Date.now() - startedAt }
         }
         if (!recoveredText) return { status: 'NOT_REQUIRED', customerId: candidate.customerId, phase: 'CREATE', durationMs: Date.now() - startedAt }
-        const ensured = await this.createAutomaticProfileSource(candidate.actorId, candidate.customerId, recoveredText, candidate.reason || 'CUSTOMER_SAVE')
+        const ensured = candidate.operationId
+          ? await this.createAutomaticProfileSource(candidate.actorId, candidate.customerId, recoveredText, candidate.reason || 'CUSTOMER_SAVE', candidate.operationId)
+          : await this.createAutomaticProfileSource(candidate.actorId, candidate.customerId, recoveredText, candidate.reason || 'CUSTOMER_SAVE')
         if (ensured.source?.id && ensured.source.id !== candidate.sourceId) return { status: 'FAILED', customerId: candidate.customerId, sourceId: candidate.sourceId, phase: 'SOURCE_CREATED', errorCode: 'AUTOMATIC_SOURCE_ID_MISMATCH', durationMs: Date.now() - startedAt }
         if (ensured.source?.id && customerRecord?.automaticProfilePending) await this.clearAutomaticProfilePending(candidate.customerId, customerRecord.automaticProfilePending).catch((error) => this.audit('CLEAR_AUTOMATIC_PROFILE_PENDING', candidate.customerId, candidate.actorId, 'PENDING', error?.code || 'AUTO_PENDING_CLEAR_FAILED'))
         return { status: ensured.status, customerId: candidate.customerId, sourceId: ensured.source?.id || '', phase: 'SOURCE_CREATED', durationMs: Date.now() - startedAt }
@@ -2881,6 +2884,7 @@ export class FeishuRepository {
       timings.identity_resolution_ms = Date.now() - identityStartedAt
       const customerId = existing?.id || existingId || `CUS-${Date.now()}`
       const automaticText = automaticProfileText(input, normalized.situation)
+      const sourceOperationId = operationId || (automaticText ? `customer-save-${crypto.randomUUID()}` : '')
       const automaticProfile = automaticProfileAvailability(customerId, Boolean(automaticText))
       let automaticProfilePending = null
       const hasEnrollments = Array.isArray(input.enrollments) && input.enrollments.length > 0
@@ -2893,7 +2897,7 @@ export class FeishuRepository {
         const assignedMentorId = actor?.permissionRole === 'MENTOR' ? actor.id : text(input?.mentorId).trim()
         if (assignedMentorId && !database.staff.some((item) => item.id === assignedMentorId && item.permissionRole === 'MENTOR' && item.status === 'ACTIVE')) throw Object.assign(new Error('所选导师不存在或已停用'), { status: 400, code: 'INVALID_MENTOR_ASSIGNMENT' })
         const mutationStates = operationId ? { [operationId]: { operationId, kind: 'CREATE', customerId, status: 'PERSISTED', payloadHash: inputHash, enrollmentStatus: hasEnrollments ? 'PENDING' : 'COMPLETED', enrollmentDrafts: normalizeMutationEnrollments(input.enrollments).items, updatedAt: createdAt } } : {}
-        automaticProfilePending = automaticProfile.status === 'PENDING' ? automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_SAVE') : null
+        automaticProfilePending = automaticProfile.status === 'PENDING' ? automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_SAVE', sourceOperationId) : null
         const writeValues = { customer_id: customerId, nickname: normalized.nickname, created_by_staff_id: actorId, created_by_name: actor?.name || '', current_mentor_id: assignedMentorId, source: text(input.source).trim() || '管理员手动录入', notes: normalized.situation, current_issue: '', help_expectation: '', current_goal: '', sabc: 'C', is_paid: false, created_at: createdAt, profile_field_meta_json: JSON.stringify({ _profile_version: 1, _fields: initialFields, _automatic_profile_pending: automaticProfilePending, _mutation_states: sanitizeMutationStates(mutationStates) }), profile_schema_version: CUSTOMER_PROFILE_SCHEMA_VERSION, profile_updated_at: createdAt }
         if (normalized.phone) writeValues.phone = normalized.phone
         if (normalized.wechat) writeValues.wechat = normalized.wechat
@@ -3031,6 +3035,7 @@ export class FeishuRepository {
     const situationProvided = Object.prototype.hasOwnProperty.call(input || {}, 'situation')
     const normalized = { nickname: text(input.nickname || current.name).trim(), phone: normalizePhone(nextPhone), wechat: text(nextWechat).trim(), introducer: introducerProvided ? text(input.introducer).trim() : text(current.introducer || current.referrerName).trim(), situation: situationProvided ? text(input.situation).trim() : text(current.notes).trim() }
     const automaticText = automaticProfileText(input, situationProvided && normalized.situation !== String(current.notes || '').trim() ? normalized.situation : '')
+    const sourceOperationId = operationId || (automaticText ? `customer-update-${crypto.randomUUID()}` : '')
     const identity = resolveCustomerIdentity(database.customers.filter((item) => item.id !== customerId), normalized)
     const identitySummary = { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence }
     const duplicates = duplicateMatches(visibleDatabase, normalized, { contactOnly: true })
@@ -3057,28 +3062,28 @@ export class FeishuRepository {
         const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
           ...customerValues,
           profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, {
-            ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') } : {}),
+            ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE', sourceOperationId) } : {}),
             mutationStates: { ...latestCustomer.mutationStates, [operationId]: persistedState },
           }),
         }), (latestCustomer) => latestCustomer.mutationStates?.[operationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[operationId]?.payloadHash === inputHash)
         customerWriteResult = { record: safeWrite.row, record_id: safeWrite.row.record_id }
       } else {
         const values = automaticProfileArchivingAllowedForCustomer(customerId) && automaticText
-          ? { ...customerValues, profile_field_meta_json: serializeCustomerDerivedMeta(current, { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') }) }
+          ? { ...customerValues, profile_field_meta_json: serializeCustomerDerivedMeta(current, { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE', sourceOperationId) }) }
           : customerValues
         customerWriteResult = await updateRecord(config.feishu.tables.customers, row.record_id, mapFields('customers', values))
       }
     } else if (operationId) {
       const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
         profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, {
-          ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') } : {}),
+          ...(automaticProfileArchivingAllowedForCustomer(customerId) && automaticText ? { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE', sourceOperationId) } : {}),
           mutationStates: { ...latestCustomer.mutationStates, [operationId]: persistedState },
         }),
       }), (latestCustomer) => latestCustomer.mutationStates?.[operationId]?.status === 'PERSISTED' && latestCustomer.mutationStates?.[operationId]?.payloadHash === inputHash)
       customerWriteResult = { record: safeWrite.row, record_id: safeWrite.row.record_id }
     } else if (automaticProfileArchivingAllowedForCustomer(customerId) && automaticText) {
       const safeWrite = await updateCustomerRecordSafely(row.record_id, customerId, (latestCustomer) => mapFields('customers', {
-        profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE') }),
+        profile_field_meta_json: serializeCustomerDerivedMeta(latestCustomer, { automaticProfilePending: automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_UPDATE', sourceOperationId) }),
       }), (latestCustomer) => latestCustomer.automaticProfilePending?.contentHash === contentHash(normalizeSourceRawText(automaticText)))
       customerWriteResult = { record: safeWrite.row, record_id: safeWrite.row.record_id }
     }
@@ -3108,6 +3113,9 @@ export class FeishuRepository {
     if (operationId) {
       const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, updatedAt: now() })
       if (mutationWrite) latest = await this.loadCustomerAfterWrite(mutationWrite, customerId, latest)
+    }
+    if (automaticText) {
+      await this.createAutomaticProfileSource(actorId, customerId, automaticText, 'CUSTOMER_UPDATE', sourceOperationId, true).catch((error) => this.audit('QUEUE_AUTOMATIC_CUSTOMER_PROFILE', customerId, actorId, 'PENDING', error?.code || 'AUTO_SOURCE_QUEUE_FAILED'))
     }
     const response = compactResponse ? publicCustomerMutationDto(latest, actorId, customerId, false, operationId) : scope(latest, actorId)
     return { ...response, automaticProfile }
@@ -3245,14 +3253,14 @@ export class FeishuRepository {
       const fileHash = text(document.fileHash || document.file_hash)
       const extractedText = normalizeSourceRawText(document.extractedText || document.extracted_text)
       if (!fileHash || !extractedText) throw Object.assign(new Error('资料读取失败，请检查文件后重新上传。'), { code: 'DOCUMENT_TEXT_EMPTY', status: 422 })
-      const duplicate = database.sourceRecords.find((item) => item.customerId === requestedCustomerId && parseDocumentFileRef(item.fileRef)?.file_hash === fileHash)
+      const duplicate = !requestedOperationId && database.sourceRecords.find((item) => item.customerId === requestedCustomerId && parseDocumentFileRef(item.fileRef)?.file_hash === fileHash)
       if (duplicate) throw Object.assign(new Error('这份资料已经记录过了'), { code: 'SOURCE_DUPLICATE', status: 409, sourceId: duplicate.id })
       const fileRef = documentFileRef({ filename: document.filename, mimeType: document.mimeType, extension: document.extension, size: document.size, fileHash, charCount: document.charCount || Array.from(extractedText).length })
       sourceInputValue = { ...input, rawText: extractedText, contentHash: contentHash(extractedText), fileRef }
     }
     const normalized = sourceInput(sourceInputValue, actorId)
     if (!visibleDatabase.customers.some((item) => item.id === normalized.customerId)) throw new Error('客户不存在')
-    const duplicate = database.sourceRecords.find((item) => item.customerId === normalized.customerId && item.contentHash === normalized.contentHash)
+    const duplicate = !requestedOperationId && database.sourceRecords.find((item) => item.customerId === normalized.customerId && item.contentHash === normalized.contentHash)
     if (duplicate) throw Object.assign(new Error('这份资料已经记录过了'), { code: 'SOURCE_DUPLICATE', status: 409, sourceId: duplicate.id })
     const sourceId = requestedSourceId || (normalized.operationId ? stableId('SRC', `${normalized.customerId}:${normalized.operationId}`) : stableId('SRC', `${normalized.customerId}:${normalized.contentHash}`))
     const existingSource = database.sourceRecords.find((item) => item.id === sourceId)
