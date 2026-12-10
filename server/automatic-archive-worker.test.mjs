@@ -113,6 +113,23 @@ describe('automatic archive timer worker', () => {
     expect(repository.runCustomerAutoArchive).not.toHaveBeenCalled()
   })
 
+  it('matches automatic Source markers after Feishu adds trailing whitespace', async () => {
+    config.features.automaticProfileArchiving = true
+    config.features.automaticProfileArchivingMode = 'off'
+    const customerId = 'CUS-WORKER-TRAILING-NEWLINE'
+    const sourceRow = { record_id: 'rec-trailing-source', fields: {
+      资料ID: rich('SRC-TRAILING'), 客户ID: rich(customerId), 上传人: rich('ADMIN-1'), 备注: rich('AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE\n'),
+      处理状态: rich('UPLOADED'), 原始文本: rich('合成资料'), 创建时间: new Date().toISOString(), 上传时间: new Date().toISOString(),
+    } }
+    const search = vi.fn(async (tableId, filter) => {
+      if (tableId === config.feishu.tables.sourceRecords && filter.conditions.some((item) => item.field_name === '处理状态' && item.value[0] === 'UPLOADED')) return [sourceRow]
+      return []
+    })
+    const repository = new FeishuRepository({ authRepository: {}, archiveSearch: search })
+
+    await expect(repository.nextAutomaticArchiveCandidate()).resolves.toMatchObject({ customerId, sourceId: 'SRC-TRAILING', stage: 'extract', reason: 'CUSTOMER_SAVE' })
+  })
+
   it('fails closed when the shared AI budget gate is not enabled', async () => {
     config.features.automaticProfileArchiving = true
     config.features.onDemandAiProcessing = true

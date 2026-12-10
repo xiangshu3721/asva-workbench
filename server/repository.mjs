@@ -985,7 +985,10 @@ function isAutomaticProfileSource(source) {
 }
 
 function automaticProfileTaskReason(source) {
-  const notes = String(source?.notes || '')
+  // Feishu multiline text fields may round-trip the marker with a trailing
+  // newline. Normalize presentation whitespace before matching the durable
+  // automatic-archive reason.
+  const notes = String(source?.notes || '').trim()
   if (notes === AUTO_PROFILE_CUSTOMER_UPDATE_PREFIX) return 'CUSTOMER_UPDATE'
   if (notes === AUTO_PROFILE_CUSTOMER_SAVE_PREFIX) return 'CUSTOMER_SAVE'
   return ''
