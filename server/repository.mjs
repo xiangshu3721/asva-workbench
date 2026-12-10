@@ -209,11 +209,14 @@ const mentorCreateLocks = new Map()
 const AUTO_PROFILE_SOURCE_PREFIX = 'AUTO_PROFILE_ORGANIZE:'
 const AUTO_PROFILE_CUSTOMER_SAVE_PREFIX = `${AUTO_PROFILE_SOURCE_PREFIX}CUSTOMER_SAVE`
 const AUTO_PROFILE_CUSTOMER_UPDATE_PREFIX = `${AUTO_PROFILE_SOURCE_PREFIX}CUSTOMER_UPDATE`
+const MANUAL_SOURCE_SUBMISSION_MARKER = 'SOURCE_ORIGIN:MANUAL_SUBMISSION'
 const AUTO_PROCESSING_INTERVAL_MS = 30_000
 const ENROLLMENT_RECOVERY_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes as per PRD
 const publicSource = (source, { includeRaw = false } = {}) => {
   const { rawText, _recordId, processingError, ...safe } = source || {}
-  return { ...safe, notes: stripDialogueContext(safe.notes), ...(includeRaw ? { rawText: rawText || '' } : {}), processingError: processingErrorMessage(processingError) || null }
+  const rawTextAvailable = source?.rawTextAvailable ?? Boolean(String(rawText || '').trim())
+  const rawTextAccessible = includeRaw ? rawTextAvailable : Boolean(String(rawText || '').trim())
+  return { ...safe, notes: stripDialogueContext(safe.notes), rawTextAvailable, rawTextAccessible, ...(includeRaw ? { rawText: rawText || '' } : {}), processingError: processingErrorMessage(processingError) || null }
 }
 const cloneDatabase = (database) => typeof structuredClone === 'function' ? structuredClone(database) : JSON.parse(JSON.stringify(database))
 const pickDefined = (item, keys) => Object.fromEntries(keys.filter((key) => item?.[key] !== undefined).map((key) => [key, item[key]]))
@@ -559,7 +562,7 @@ function mentorVisibleSource(source) {
   const meta = source?.privacyMeta || {}
   const policy = resolvePrivacyPolicy({ privacyLevel: source?.privacyLevel, categories: meta.categories, safetyFlags: meta.safetyFlags, currentRole: 'MENTOR', assertionType: meta.assertionType, verification: meta.verification, serviceNecessity: source?.serviceNecessity || meta.serviceNecessity, serviceNecessityOverride: meta.serviceNecessityOverride, temporalType: source?.temporalType || meta.temporalType })
   if (policy.canViewRaw) return source
-  return { ...source, rawText: '', mentorSafeSummary: source.mentorSafeSummary || privacySafeText(meta), mentorServiceDetail: policy.canViewServiceDetail ? (source.mentorServiceDetail || meta.mentorServiceDetail || '') : '', necessaryExcerpt: policy.canViewNecessaryExcerpt ? (source.necessaryExcerpt || meta.necessaryExcerpt || '') : '', salesSafeSummary: meta.salesSafeSummary || '', privacyPolicy: policy }
+  return { ...source, rawTextAvailable: Boolean(String(source?.rawText || '').trim()), rawText: '', mentorSafeSummary: source.mentorSafeSummary || privacySafeText(meta), mentorServiceDetail: policy.canViewServiceDetail ? (source.mentorServiceDetail || meta.mentorServiceDetail || '') : '', necessaryExcerpt: policy.canViewNecessaryExcerpt ? (source.necessaryExcerpt || meta.necessaryExcerpt || '') : '', salesSafeSummary: meta.salesSafeSummary || '', privacyPolicy: policy }
 }
 
 function mentorVisibleEvidence(evidence, source) {
@@ -987,9 +990,9 @@ function isAutomaticProfileSource(source) {
 
 function automaticProfileTaskReason(source) {
   // Feishu multiline text fields may round-trip the marker with a trailing
-  // newline. Normalize presentation whitespace before matching the durable
-  // automatic-archive reason.
-  const notes = String(source?.notes || '').trim()
+  // newline or a provenance marker. Read the first line so the Worker keeps
+  // recognizing the existing CUSTOMER_SAVE/CUSTOMER_UPDATE contract.
+  const notes = String(source?.notes || '').trim().split(/\r?\n/, 1)[0].trim()
   if (notes === AUTO_PROFILE_CUSTOMER_UPDATE_PREFIX) return 'CUSTOMER_UPDATE'
   if (notes === AUTO_PROFILE_CUSTOMER_SAVE_PREFIX) return 'CUSTOMER_SAVE'
   return ''
@@ -1372,7 +1375,7 @@ export class FeishuRepository {
       }
       let scheduledSources = 0
       for (const source of database.sourceRecords.filter((item) => automaticProfileArchivingAllowedForCustomer(item.customerId) && automaticProfileEventAllowed(item.createdAt || item.uploadedAt || item.occurredAt || item.processingStartedAt))) {
-        if (isAutomaticProfileSource(source) && String(source.notes || '').endsWith('CUSTOMER_SAVE')) continue
+        if (automaticProfileTaskReason(source) === 'CUSTOMER_SAVE') continue
         if (!shouldAutoRecoverSource(source)) {
           if (hasReachedAutoRetryCap(source) && ['FAILED', 'PROCESSING'].includes(source.processingStatus)) await this.stampAutoRetryCapReached(source)
           continue
@@ -3222,7 +3225,7 @@ export class FeishuRepository {
       let sourceInputValue = input
       const archiveIntent = text(input?.archiveIntent).trim().toUpperCase()
       if (archiveIntent && archiveIntent !== 'CUSTOMER_UPDATE') throw Object.assign(new Error('不支持的归档意图'), { code: 'INVALID_ARCHIVE_INTENT', status: 400 })
-      if (archiveIntent === 'CUSTOMER_UPDATE') sourceInputValue = { ...sourceInputValue, notes: AUTO_PROFILE_CUSTOMER_UPDATE_PREFIX }
+      if (archiveIntent === 'CUSTOMER_UPDATE') sourceInputValue = { ...sourceInputValue, notes: `${AUTO_PROFILE_CUSTOMER_UPDATE_PREFIX}\n${MANUAL_SOURCE_SUBMISSION_MARKER}` }
       const rawText = normalizeSourceRawText(input?.rawText || input?.document?.extractedText || input?.document?.extracted_text)
       let hasValidConfirmation = false
       if (typeof input?.dialogueConfirmation === 'string' && input.dialogueConfirmation) {

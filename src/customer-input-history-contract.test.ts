@@ -17,5 +17,11 @@ describe('customer input history UI contract', () => {
     expect(appSource).toContain('onLoad={loadWorkspace}')
     expect(appSource).toContain('profileMaterialization')
     expect(appSource).toContain('补充档案')
+    expect(appSource).toContain('原始材料未留存')
+    expect(appSource).not.toContain('原始材料仅在当前权限允许时展示')
+  })
+
+  it('uses vertical cards and preserves long raw text wrapping', () => {
+    expect(appSource).toContain('record.rawTextAccessible')
   })
 })

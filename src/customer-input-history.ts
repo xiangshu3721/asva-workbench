@@ -9,12 +9,15 @@ export type CustomerInputHistoryRecord = {
   topic: string
   rawText: string
   rawTextAvailable: boolean
+  rawTextAccessible: boolean
   operator: string
   kind: '首次录入' | '资料更新'
   sortTime: number
 }
 
 const genericTitles = new Set(['客户补充资料', '档案记录', '文字资料'])
+const automaticSourcePrefix = 'AUTO_PROFILE_ORGANIZE:'
+const manualSubmissionMarker = 'SOURCE_ORIGIN:MANUAL_SUBMISSION'
 
 function normalizeText(value: unknown) {
   return String(value || '').replace(/\r\n/g, '\n').trim()
@@ -26,6 +29,21 @@ function sourceNotes(source: SourceRecord) {
 
 function isCustomerSaveSource(source: SourceRecord) {
   return sourceNotes(source).includes('CUSTOMER_SAVE')
+}
+
+function isAutomaticSource(source: SourceRecord) {
+  return sourceNotes(source).startsWith(automaticSourcePrefix)
+}
+
+function isManualSubmission(source: SourceRecord) {
+  return sourceNotes(source).includes(manualSubmissionMarker)
+}
+
+function isHistorySource(source: SourceRecord) {
+  // CUSTOMER_SAVE is the durable first-entry Source created by customer
+  // creation. Subsequent automatic snapshots are not business submissions;
+  // only explicitly marked manual Source submissions enter this history.
+  return isCustomerSaveSource(source) || isManualSubmission(source) || !isAutomaticSource(source)
 }
 
 function sourceTime(source: SourceRecord) {
@@ -55,11 +73,7 @@ export function formatBeijingMinute(value: string | null | undefined) {
 function conciseTopic(source: SourceRecord) {
   const title = normalizeText(source.title)
   if (title && !genericTitles.has(title)) return title
-  const rawText = normalizeText(source.rawText)
-  const firstLine = rawText.split('\n').map((line) => line.trim()).find(Boolean) || ''
-  const firstSentence = firstLine.split(/[。！？!?]/)[0].trim()
-  if (firstSentence) return firstSentence.length > 32 ? `${firstSentence.slice(0, 32)}…` : firstSentence
-  return '待整理'
+  return '资料更新'
 }
 
 function operatorName(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id' | 'name'>>) {
@@ -79,7 +93,8 @@ function sourceRecord(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id
     displayTime: formatBeijingMinute(submittedAt),
     topic: initial ? '首次录入资料' : conciseTopic(source),
     rawText,
-    rawTextAvailable: source.rawText !== undefined,
+    rawTextAvailable: source.rawTextAvailable ?? Boolean(rawText),
+    rawTextAccessible: source.rawTextAccessible ?? source.rawText !== undefined,
     operator: operatorName(source, staff),
     kind: initial ? '首次录入' : '资料更新',
     sortTime,
@@ -96,6 +111,7 @@ function initialFallback(customer: Customer): CustomerInputHistoryRecord {
     topic: '首次录入资料（原始材料未留存）',
     rawText: '',
     rawTextAvailable: false,
+    rawTextAccessible: false,
     operator: customer.createdByName || '未知',
     kind: '首次录入',
     sortTime: validTime(submittedAt) ?? 0,
@@ -105,7 +121,7 @@ function initialFallback(customer: Customer): CustomerInputHistoryRecord {
 export function buildCustomerInputHistory(customer: Customer, sources: readonly SourceRecord[], staff: ReadonlyArray<Pick<Staff, 'id' | 'name'>> = []) {
   const seen = new Set<string>()
   const records = sources
-    .filter((source) => source.customerId === customer.id && source.id)
+    .filter((source) => source.customerId === customer.id && source.id && isHistorySource(source))
     .filter((source) => !seen.has(source.id) && seen.add(source.id))
     .map((source) => sourceRecord(source, staff, customer))
   if (!records.some((record) => record.kind === '首次录入')) records.push(initialFallback(customer))

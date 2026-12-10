@@ -130,6 +130,20 @@ describe('automatic archive timer worker', () => {
     await expect(repository.nextAutomaticArchiveCandidate()).resolves.toMatchObject({ customerId, sourceId: 'SRC-TRAILING', stage: 'extract', reason: 'CUSTOMER_SAVE' })
   })
 
+  it('keeps the Worker compatible with a manual submission provenance marker', async () => {
+    config.features.automaticProfileArchiving = true
+    config.features.automaticProfileArchivingMode = 'off'
+    const customerId = 'CUS-WORKER-MANUAL-MARKER'
+    const sourceRow = { record_id: 'rec-manual-marker-source', fields: {
+      资料ID: rich('SRC-MANUAL-MARKER'), 客户ID: rich(customerId), 上传人: rich('ADMIN-1'), 备注: splitRich('AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE\nSOURCE_ORIGIN:MANUAL_SUBMISSION'),
+      处理状态: rich('UPLOADED'), 原始文本: rich('人工补充资料'), 创建时间: new Date().toISOString(), 上传时间: new Date().toISOString(),
+    } }
+    const search = vi.fn(async (tableId, filter) => tableId === config.feishu.tables.sourceRecords && filter.conditions.some((item) => item.field_name === '处理状态' && item.value[0] === 'UPLOADED') ? [sourceRow] : [])
+    const repository = new FeishuRepository({ authRepository: {}, archiveSearch: search })
+
+    await expect(repository.nextAutomaticArchiveCandidate()).resolves.toMatchObject({ customerId, sourceId: 'SRC-MANUAL-MARKER', stage: 'extract', reason: 'CUSTOMER_UPDATE' })
+  })
+
   it('fails closed when the shared AI budget gate is not enabled', async () => {
     config.features.automaticProfileArchiving = true
     config.features.onDemandAiProcessing = true

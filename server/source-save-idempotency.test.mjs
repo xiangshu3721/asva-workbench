@@ -70,7 +70,8 @@ describe('source save idempotency', () => {
 
     const source = await repository.createSource('ADMIN-1', { customerId: 'CUS-SAVE-1', sourceType: 'TEXT_INPUT', rawText: '目前在广州', operationId: 'customer-update-intent-1', archiveIntent: 'CUSTOMER_UPDATE' })
 
-    expect(source.notes.trim()).toBe('AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE')
+    expect(source.notes.trim()).toContain('AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE')
+    expect(source.notes).toContain('SOURCE_ORIGIN:MANUAL_SUBMISSION')
     expect(createRecordMock).toHaveBeenCalledTimes(1)
   })
 

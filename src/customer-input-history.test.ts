@@ -4,7 +4,7 @@ import type { SourceRecord } from './clientApi'
 import { buildCustomerInputHistory, formatBeijingMinute } from './customer-input-history'
 
 const customer = { id: 'CUS-HISTORY-1', createdAt: '2026-12-09T00:00:00.000Z', createdByName: '创建人', name: '客户', notes: '首次资料' } as Customer
-const source = (id: string, uploadedAt: string, rawText: string, notes = 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE') => ({ id, customerId: customer.id, uploadedAt, rawText, title: '客户补充资料', notes, uploadedBy: 'STAFF-1', processingStatus: 'UPLOADED' } as SourceRecord)
+const source = (id: string, uploadedAt: string, rawText: string, notes = 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE\nSOURCE_ORIGIN:MANUAL_SUBMISSION') => ({ id, customerId: customer.id, uploadedAt, rawText, title: '客户补充资料', notes, uploadedBy: 'STAFF-1', processingStatus: 'UPLOADED' } as SourceRecord)
 
 describe('customer input history', () => {
   it('uses Beijing minute precision and keeps same-text submissions with different IDs', () => {
@@ -13,6 +13,7 @@ describe('customer input history', () => {
     expect(records.filter((record) => record.kind === '资料更新')).toHaveLength(2)
     expect(records.slice(0, 2).map((record) => record.id)).toEqual(['SRC-2', 'SRC-1'])
     expect(records[0]).toMatchObject({ rawText: '同一份资料', operator: '录入人', kind: '资料更新' })
+    expect(records[0].topic).toBe('资料更新')
   })
 
   it('keeps an initial fallback with explicit unknown operator when source history is absent', () => {
@@ -24,6 +25,17 @@ describe('customer input history', () => {
     const records = buildCustomerInputHistory({ ...customer, notes: '后续修改后的 notes' }, [source('SRC-UPDATE', '2026-12-10T01:02:00.000Z', '后续修改后的 notes')], [])
     expect(records.find((record) => record.id === 'SRC-UPDATE')).toMatchObject({ kind: '资料更新', rawText: '后续修改后的 notes' })
     expect(records.find((record) => record.id === 'customer-initial-CUS-HISTORY-1')).toMatchObject({ kind: '首次录入', rawTextAvailable: false })
+  })
+
+  it('does not turn automatic customer-update snapshots into business history', () => {
+    const records = buildCustomerInputHistory(customer, [source('SRC-AUTO', '2026-12-10T01:02:00.000Z', '累计 notes 快照', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_UPDATE')], [])
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ kind: '首次录入', rawTextAvailable: false, topic: '首次录入资料（原始材料未留存）' })
+  })
+
+  it('keeps permission-protected raw material distinct from missing raw material', () => {
+    const records = buildCustomerInputHistory(customer, [{ ...source('SRC-PROTECTED', '2026-12-10T01:02:00.000Z', '', 'SOURCE_ORIGIN:MANUAL_SUBMISSION'), rawText: '', rawTextAvailable: true, rawTextAccessible: false }], [])
+    expect(records[0]).toMatchObject({ rawTextAvailable: true, rawTextAccessible: false })
   })
 
   it('recognizes a durable CUSTOMER_SAVE source as the initial submission', () => {
