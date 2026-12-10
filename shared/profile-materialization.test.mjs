@@ -180,6 +180,38 @@ describe('CustomerProfileRenderer materialization', () => {
     expect(result.sections.find((section) => section.title === '客户补充信息')?.items[0].text).toContain('希望逐步尝试')
   })
 
+  it('reclassifies linked semantic evidence at read time without rewriting stored supplements', () => {
+    const result = materializeCustomerProfile({
+      customer: {
+        profileFields: {},
+        supplementaryItems: [
+          { id: 'SUP-REL', text: '关系资料', source: 'AI_EXTRACTED', sourceRecordId: 'SRC-1', evidenceId: 'EVD-REL' },
+          { id: 'SUP-EVENT', text: '经历资料', source: 'AI_EXTRACTED', sourceRecordId: 'SRC-1', evidenceId: 'EVD-EVENT' },
+          { id: 'SUP-UNKNOWN', text: '无法安全归类的资料', source: 'AI_EXTRACTED', sourceRecordId: 'SRC-1', evidenceId: 'EVD-UNKNOWN' },
+        ],
+      },
+      evidenceItems: [
+        evidence({ id: 'EVD-REL', fieldKey: null, semanticKind: 'RELATIONSHIP', reviewStatus: 'PENDING_REVIEW', displayText: '与家人沟通方式正在调整', sourceExcerpt: '与家人沟通方式正在调整' }),
+        evidence({ id: 'EVD-EVENT', fieldKey: null, semanticKind: 'EVENT', reviewStatus: 'PENDING_REVIEW', displayText: '近期开始新的职业尝试', sourceExcerpt: '近期开始新的职业尝试' }),
+        evidence({ id: 'EVD-UNKNOWN', fieldKey: null, semanticKind: 'OTHER', reviewStatus: 'PENDING_REVIEW', displayText: '无法安全归类的资料', sourceExcerpt: '无法安全归类的资料' }),
+      ],
+    })
+    expect(result.supplementaryItems.map((item) => item.evidenceId)).toEqual(['EVD-UNKNOWN'])
+    expect(result.provisionalItems.map((item) => item.evidenceId)).toEqual(expect.arrayContaining(['EVD-REL', 'EVD-EVENT']))
+    expect(result.provisionalItems.find((item) => item.evidenceId === 'EVD-REL').sectionTitle).toBe('家庭与关系')
+    expect(result.provisionalItems.find((item) => item.evidenceId === 'EVD-EVENT').sectionTitle).toBe('职业与事业')
+    expect(result.sections.find((section) => section.title === '客户补充信息')?.items.map((item) => item.evidenceIds).flat()).toEqual(['EVD-UNKNOWN'])
+  })
+
+  it('renders confirmed current-state evidence from a legacy supplement in the current-state module', () => {
+    const result = materializeCustomerProfile({
+      customer: { profileFields: {}, supplementaryItems: [{ id: 'SUP-STATE', text: '当前状态资料', evidenceId: 'EVD-STATE', sourceRecordId: 'SRC-1' }] },
+      evidenceItems: [evidence({ id: 'EVD-STATE', fieldKey: null, semanticKind: 'CURRENT_STATE', reviewStatus: 'CONFIRMED', displayText: '目前正在准备职业转型', sourceExcerpt: '目前正在准备职业转型' })],
+    })
+    expect(result.supplementaryItems).toHaveLength(0)
+    expect(result.sections.find((section) => section.title === '当前状态与目标')?.items.map((item) => item.text)).toContain('目前正在准备职业转型')
+  })
+
   it('labels inference and human verification separately for supplementary information', () => {
     const result = materializeCustomerProfile({
       customer: {

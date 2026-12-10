@@ -28,6 +28,8 @@ const CAREER_TERMS = /职业|工作|销售|销冠|互联网|产品|运营|社交
 const INTEREST_TERMS = /创作|小说|作词|作曲|写作|音乐|绘画|艺术|阅读|旅行|摄影|运动|表达/
 const SUMMARY_STATUSES = new Set(['FRESH', 'STALE', 'PROCESSING', 'FAILED'])
 const PROVISIONAL_EXCLUDED_STATUSES = new Set(['CONFIRMED', 'SUPERSEDED', 'REJECTED'])
+const CLASSIFIABLE_SEMANTIC_KINDS = new Set(['PROFILE_FIELD', 'CURRENT_STATE', 'RELATIONSHIP', 'RESOURCE', 'NEED', 'GOAL', 'PREFERENCE', 'OBSERVATION', 'EVENT'])
+const VALUE_TERMS = /价值|重要|意义|成长|自由|成功|幸福|信念|原则|选择/
 
 function present(value) {
   return value !== null && value !== undefined && value !== '' && !(Array.isArray(value) && value.length === 0)
@@ -135,11 +137,20 @@ function sectionTitleForEvidence(evidence) {
   if (evidence?.semanticKind === 'RELATIONSHIP') return '家庭与关系'
   if (evidence?.semanticKind === 'PREFERENCE' || INTEREST_TERMS.test(evidenceText(evidence))) return '兴趣偏好'
   if (evidence?.semanticKind === 'RESOURCE') return '当前资源'
-  if (evidence?.semanticKind === 'GOAL' || evidence?.semanticKind === 'NEED') return '目标与需要'
+  if (evidence?.semanticKind === 'GOAL' || evidence?.semanticKind === 'NEED' || evidence?.semanticKind === 'CURRENT_STATE' || evidence?.semanticKind === 'PROFILE_FIELD') return '当前状态与目标'
   if (evidence?.semanticKind === 'OBSERVATION' || evidence?.evidenceType === 'OBSERVATION') return '咨询观察'
+  if (evidence?.evidenceType === 'SELF_MEANING') return VALUE_TERMS.test(evidenceText(evidence)) ? '核心价值观' : '性格特点'
   if (evidence?.semanticKind === 'EVENT' && CAREER_TERMS.test(evidenceText(evidence))) return '职业与事业'
   if (evidence?.semanticKind === 'EVENT') return '人生经历与变化'
-  return '当前状态'
+  return '当前状态与目标'
+}
+
+function isReadTimeClassifiableEvidence(evidence) {
+  if (!evidence || !evidence.displayText || !evidence.sourceId || !evidence.customerId) return false
+  if (MATERIALIZATION_FIELD_KEYS.has(evidence.fieldKey)) return true
+  if (CLASSIFIABLE_SEMANTIC_KINDS.has(evidence.semanticKind)) return true
+  if (evidence.evidenceType === 'OBSERVATION' || evidence.evidenceType === 'SELF_MEANING') return true
+  return false
 }
 
 function supplementaryStatusLabel(item) {
@@ -274,7 +285,7 @@ export function materializeCustomerProfile({ customer, evidenceItems = [], summa
   const fingerprint = summaryInputFingerprint({ customer, evidenceItems })
   const fields = materializationFields(customer)
   const fieldMeta = customer?.profileFieldMeta && typeof customer.profileFieldMeta === 'object' && !Array.isArray(customer.profileFieldMeta) ? customer.profileFieldMeta : {}
-  const supplementaryItems = Array.isArray(customer?.supplementaryItems) ? customer.supplementaryItems.filter((item) => present(item?.text)).map((item) => ({
+  const storedSupplementaryItems = Array.isArray(customer?.supplementaryItems) ? customer.supplementaryItems.filter((item) => present(item?.text)).map((item) => ({
     id: String(item.id || hashText(`${item.sourceRecordId || ''}:${item.text}`)),
     label: '客户补充信息',
     text: String(item.text),
@@ -291,6 +302,8 @@ export function materializeCustomerProfile({ customer, evidenceItems = [], summa
     evidenceType: item.evidenceType || '',
     contentSource: item.contentSource || '',
   })) : []
+  const reclassifiedSupplementaryEvidenceIds = new Set(evidenceItems.filter(isReadTimeClassifiableEvidence).map((item) => item.id))
+  const supplementaryItems = storedSupplementaryItems.filter((item) => !(item.evidenceIds || []).some((evidenceId) => reclassifiedSupplementaryEvidenceIds.has(evidenceId)))
   const supplementaryEvidenceIds = new Set(supplementaryItems.flatMap((item) => item.evidenceIds || []))
   const provisionalItems = uniqueProvisionalItems(evidenceItems.filter(isProvisionalEvidence).filter((item) => !confirmed(item)).filter((item) => fieldMeta[item.fieldKey]?.evidenceId !== item.id).filter((item) => !supplementaryEvidenceIds.has(item.id)).map(provisionalItemFromEvidence))
   const currentSnapshot = Object.fromEntries(Object.entries(fields).filter(([, value]) => present(value)).map(([field, value]) => {
@@ -304,9 +317,10 @@ export function materializeCustomerProfile({ customer, evidenceItems = [], summa
     if (definition.title === '家庭与关系') evidenceItemsForSection = confirmedEvidence.filter((item) => item.semanticKind === 'RELATIONSHIP' && !definition.fields.includes(item.fieldKey))
     if (definition.title === '职业与事业') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'EVENT' && CAREER_TERMS.test(evidenceText(item))) || isWorkLocationOnlyEvidence(item))
     if (definition.title === '兴趣偏好') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'PREFERENCE' || (item.semanticKind === 'EVENT' && INTEREST_TERMS.test(evidenceText(item)))) && !definition.fields.includes(item.fieldKey))
-    if (definition.title === '性格特点') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.evidenceType === 'SELF_MEANING' || item.evidenceType === 'OBSERVATION') && (SUBJECTIVE_FIELDS.has(item.fieldKey) || /性格|沟通|决策|优势|卡点|表达/.test(evidenceText(item))))
+    if (definition.title === '性格特点') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.evidenceType === 'SELF_MEANING' || item.evidenceType === 'OBSERVATION') && (SUBJECTIVE_FIELDS.has(item.fieldKey) || !item.fieldKey || /性格|沟通|决策|优势|卡点|表达/.test(evidenceText(item))))
     if (definition.title === '核心价值观') evidenceItemsForSection = confirmedEvidence.filter((item) => VALUE_FIELDS.has(item.fieldKey) || (item.evidenceType === 'SELF_MEANING' && /价值|重要|意义|成长|自由|成功|幸福/.test(evidenceText(item))))
     if (definition.title === '当前资源') evidenceItemsForSection = confirmedEvidence.filter((item) => (item.semanticKind === 'RESOURCE' || (item.semanticKind === 'EVENT' && /创作|销冠|创业|课程|咨询|互联网|父母|哥哥/.test(evidenceText(item)))) && !definition.fields.includes(item.fieldKey))
+    if (definition.title === '当前状态与目标') evidenceItemsForSection = confirmedEvidence.filter((item) => ['CURRENT_STATE', 'PROFILE_FIELD', 'NEED', 'GOAL'].includes(item.semanticKind) && !definition.fields.includes(item.fieldKey))
     const extraItems = evidenceItemsForSection.slice(0, 4).map((item) => itemFromEvidence(item, item.evidenceType === 'OBSERVATION' ? '导师观察' : item.evidenceType === 'SELF_MEANING' ? '客户表达' : '经历线索'))
     return { title: definition.title, emptyLabel: definition.emptyLabel, items: uniqueItems([...fieldItems, ...extraItems]).slice(0, 4) }
   })
