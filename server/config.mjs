@@ -40,7 +40,11 @@ const onDemandAiMaxChars = Math.min(4000, Math.max(1, Number(value('ON_DEMAND_AI
 // current profile snapshot that are appended to the model prompt.
 const onDemandAiMaxPromptChars = Math.min(16_000, Math.max(4_000, Number(value('ON_DEMAND_AI_MAX_PROMPT_CHARS', '16000')) || 16_000))
 const onDemandAiTimeoutMs = Math.min(45_000, Math.max(1_000, Number(value('ON_DEMAND_AI_TIMEOUT_MS', '45000')) || 45_000))
-const onDemandAiMaxTokens = Math.min(2048, Math.max(256, Number(value('ON_DEMAND_AI_MAX_TOKENS', '2048')) || 2048))
+// Evidence extraction returns a bounded structured JSON object. 2048 tokens
+// is below the safe response size for multi-field customer notes and causes
+// valid sources to fail closed at finish_reason=length. Keep an explicit
+// upper bound while allowing the verified 8192-token extraction budget.
+const onDemandAiMaxTokens = Math.min(8192, Math.max(256, Number(value('ON_DEMAND_AI_MAX_TOKENS', '8192')) || 8192))
 // V1 has one shared hard budget for MANUAL and AUTO. Keep the application
 // fail-closed on zero, and never let an environment edit raise this ceiling.
 const onDemandAiDailyLimit = Math.min(100, Math.max(0, Number(value('ON_DEMAND_AI_DAILY_LIMIT', '0')) || 0))
