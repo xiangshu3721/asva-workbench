@@ -28,10 +28,6 @@ function isCustomerSaveSource(source: SourceRecord) {
   return sourceNotes(source).includes('CUSTOMER_SAVE')
 }
 
-function isCustomerUpdateSource(source: SourceRecord) {
-  return sourceNotes(source).includes('CUSTOMER_UPDATE')
-}
-
 function sourceTime(source: SourceRecord) {
   return source.uploadedAt || source.createdAt || source.occurredAt || null
 }
@@ -75,7 +71,7 @@ function sourceRecord(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id
   const submittedAt = sourceTime(source)
   const sortTime = validTime(submittedAt) ?? 0
   const rawText = normalizeText(source.rawText)
-  const initial = isCustomerSaveSource(source) || (!isCustomerUpdateSource(source) && Boolean(customer.notes) && rawText === normalizeText(customer.notes))
+  const initial = isCustomerSaveSource(source)
   return {
     id: source.id,
     customerId: customer.id,
@@ -92,15 +88,14 @@ function sourceRecord(source: SourceRecord, staff: ReadonlyArray<Pick<Staff, 'id
 
 function initialFallback(customer: Customer): CustomerInputHistoryRecord {
   const submittedAt = customer.createdAt || null
-  const rawText = normalizeText(customer.notes)
   return {
     id: `customer-initial-${customer.id}`,
     customerId: customer.id,
     submittedAt,
     displayTime: formatBeijingMinute(submittedAt),
-    topic: rawText ? '首次录入资料' : '首次录入资料（待整理）',
-    rawText,
-    rawTextAvailable: true,
+    topic: '首次录入资料（原始材料未留存）',
+    rawText: '',
+    rawTextAvailable: false,
     operator: customer.createdByName || '未知',
     kind: '首次录入',
     sortTime: validTime(submittedAt) ?? 0,

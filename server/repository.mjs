@@ -1408,16 +1408,16 @@ export class FeishuRepository {
     }
   }
 
-  async createAutomaticProfileSource(actorId, customerId, rawText, reason, operationId = '', inCustomerWriteQueue = false) {
+  async createAutomaticProfileSource(actorId, customerId, rawText, reason, operationId = '', inCustomerWriteQueue = false, databaseOverride = null) {
     const normalizedText = normalizeSourceRawText(rawText)
     if (!normalizedText) return { status: 'NOT_REQUIRED' }
     const hash = contentHash(normalizedText)
-    const database = await this.load({ force: true })
+    const database = databaseOverride || await this.load({ force: true })
     const existing = findMatchingAutomaticProfileSource(database.sourceRecords, customerId, hash, operationId)
     if (existing) return { status: 'SOURCE_REUSED', source: existing, reused: true }
     const sourceOperationId = text(operationId) || stableOperationId(`${customerId}:${hash}`, 'AUTO-SOURCE')
     try {
-      const source = await (inCustomerWriteQueue ? this.createSourceUnsafe(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }) : this.createSource(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }))
+      const source = await (inCustomerWriteQueue ? this.createSourceUnsafe(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }, { database }) : this.createSource(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }))
       return { status: 'SOURCE_CREATED', source, reused: false }
     } catch (error) {
       if (error?.code === 'SOURCE_DUPLICATE') {
@@ -2924,6 +2924,13 @@ export class FeishuRepository {
         timings.readback_ms = Date.now() - readbackStartedAt
         timings.customer_write_ms = timings.write_ack_ms + timings.readback_ms
       }
+      // Persist the initial raw material independently of AI availability. The
+      // CUSTOMER_SAVE operation ID makes this Source distinct and idempotent;
+      // the Worker can later reuse it for optional automatic processing.
+      if (!existing && automaticText) {
+        await this.createAutomaticProfileSource(actorId, customerId, automaticText, 'CUSTOMER_SAVE', sourceOperationId, true, current)
+          .catch((error) => this.audit('QUEUE_AUTOMATIC_CUSTOMER_PROFILE', customerId, actorId, 'PENDING', error?.code || 'AUTO_SOURCE_QUEUE_FAILED'))
+      }
       if (input.profileUpdates?.length) {
         phase = 'PROFILE'
         const profileStartedAt = Date.now()
@@ -3224,12 +3231,12 @@ export class FeishuRepository {
       return this.createSourceUnsafe(actorId, sourceInputValue)
     })
   }
-  async createSourceUnsafe(actorId, input) {
+  async createSourceUnsafe(actorId, input, { database: suppliedDatabase } = {}) {
     this.invalidateDatabaseCache()
     requireStage2Tables()
     const startedAt = Date.now()
     const requestedCustomerId = text(input?.customerId).trim()
-    let database = await this.load()
+    let database = suppliedDatabase || await this.load()
     let visibleDatabase = scope(database, actorId)
     if (!visibleDatabase.customers.some((item) => item.id === requestedCustomerId)) {
       const recentWriteAt = this.recentCustomerWrites.get(requestedCustomerId) || 0
