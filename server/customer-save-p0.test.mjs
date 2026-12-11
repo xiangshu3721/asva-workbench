@@ -220,7 +220,31 @@ describe('customer save P0 recovery path', () => {
       'p0-initial-source-failure',
       true,
       expect.any(Object),
+      { manualSubmission: false },
     )
+  })
+
+  it('does not report a successful update when its Source cannot be persisted, then recovers one Source on retry', async () => {
+    const repository = new FeishuRepository()
+    await repository.createCustomer('MENTOR-1', input('p0-update-source-baseline'), '', { compactResponse: true })
+    const createAutomaticProfileSource = repository.createAutomaticProfileSource.bind(repository)
+    const sourceWrite = Object.assign(new Error('模拟更新 Source 写入失败'), { code: 'SOURCE_WRITE_FAILED' })
+    repository.createAutomaticProfileSource = vi.fn()
+      .mockRejectedValueOnce(sourceWrite)
+      .mockImplementation((...args) => createAutomaticProfileSource(...args))
+
+    const payload = input('p0-update-source-failure', { situation: '首次更新的真实原文。' })
+    const customerId = customerIdForOperation('p0-update-source-baseline')
+    await expect(repository.updateCustomer('ADMIN-1', customerId, payload, { compactResponse: true })).rejects.toMatchObject({ code: 'SOURCE_WRITE_FAILED' })
+    expect(mutationOf(rowFor(customerId), payload.operationId)).toMatchObject({ status: 'PERSISTED', sourceRequired: true })
+
+    const retried = await repository.updateCustomer('ADMIN-1', customerId, payload, { compactResponse: true })
+    expect(retried.customer.id).toBe(customerId)
+    expect(mutationOf(rowFor(customerId), payload.operationId)).toMatchObject({ status: 'COMMITTED', sourceRequired: true })
+    const sourceRows = [...table(state.tableIds.sourceRecords).values()].filter((row) => String(rowFields(row)['客户ID'] ?? '') === customerId)
+    expect(sourceRows).toHaveLength(1)
+    expect(rowFields(sourceRows[0])).toMatchObject({ '原始文本': payload.situation })
+    expect(String(rowFields(sourceRows[0]).备注)).toContain('SOURCE_ORIGIN:MANUAL_SUBMISSION')
   })
 
   it('creates same-name customers when their contacts differ', async () => {

@@ -190,6 +190,8 @@ export const sanitizeMutationStates = (value) => {
     resultFingerprint: typeof state.resultFingerprint === 'string' ? state.resultFingerprint : '',
     enrollmentStatus: state.enrollmentStatus === 'PENDING' ? 'PENDING' : 'COMPLETED',
     enrollmentDrafts: Array.isArray(state.enrollmentDrafts) ? normalizeMutationEnrollments(state.enrollmentDrafts).items : [],
+    sourceRequired: state.sourceRequired === true,
+    sourceId: typeof state.sourceId === 'string' ? state.sourceId : '',
     enrollmentErrorCode: typeof state.enrollmentErrorCode === 'string' ? state.enrollmentErrorCode : '',
     enrollmentRetryCount: Number.isFinite(state.enrollmentRetryCount) ? state.enrollmentRetryCount : 0,
     enrollmentLastAttemptAt: typeof state.enrollmentLastAttemptAt === 'string' ? state.enrollmentLastAttemptAt : null,
@@ -203,6 +205,13 @@ export const sanitizeMutationStates = (value) => {
   return Object.fromEntries([...pending, ...committed])
 }
 const publicMutationState = (state) => state ? { operationId: state.operationId, customerId: state.customerId, kind: state.kind, status: state.status, enrollmentStatus: state.enrollmentStatus || 'COMPLETED', updatedAt: state.updatedAt || null } : null
+const mutationSourceId = (state, customerId) => state?.sourceId || (state?.sourceRequired ? stableId('SRC', `${customerId}:${state.operationId}`) : '')
+const hasDurableMutationSource = (database, customerId, state) => {
+  if (!state?.sourceRequired) return true
+  const sourceId = mutationSourceId(state, customerId)
+  const source = (database?.sourceRecords || []).find((item) => item.customerId === customerId && item.id === sourceId)
+  return Boolean(source && String(source.rawText || '').trim())
+}
 const incompleteMutationError = (state) => Object.assign(new Error('该保存操作尚未完成，请查询原操作状态后再继续。'), { code: 'CUSTOMER_SAVE_INCOMPLETE', status: 409, mutationStatus: state?.status || 'UNKNOWN' })
 const confirmedMutationFailureError = () => Object.assign(new Error('客户保存已确认失败，不能自动重放原操作。'), { code: 'CUSTOMER_SAVE_CONFIRMED_FAILED', status: 409 })
 const mentorCreateLocks = new Map()
@@ -1411,7 +1420,7 @@ export class FeishuRepository {
     }
   }
 
-  async createAutomaticProfileSource(actorId, customerId, rawText, reason, operationId = '', inCustomerWriteQueue = false, databaseOverride = null) {
+  async createAutomaticProfileSource(actorId, customerId, rawText, reason, operationId = '', inCustomerWriteQueue = false, databaseOverride = null, { manualSubmission = false } = {}) {
     const normalizedText = normalizeSourceRawText(rawText)
     if (!normalizedText) return { status: 'NOT_REQUIRED' }
     const hash = contentHash(normalizedText)
@@ -1420,7 +1429,9 @@ export class FeishuRepository {
     if (existing) return { status: 'SOURCE_REUSED', source: existing, reused: true }
     const sourceOperationId = text(operationId) || stableOperationId(`${customerId}:${hash}`, 'AUTO-SOURCE')
     try {
-      const source = await (inCustomerWriteQueue ? this.createSourceUnsafe(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }, { database }) : this.createSource(actorId, { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes: `${AUTO_PROFILE_SOURCE_PREFIX}${reason}` }))
+      const notes = `${AUTO_PROFILE_SOURCE_PREFIX}${reason}${manualSubmission ? `\n${MANUAL_SOURCE_SUBMISSION_MARKER}` : ''}`
+      const sourceInput = { customerId, sourceType: 'TEXT_INPUT', rawText: normalizedText, operationId: sourceOperationId, sourcePerspective: 'STAFF_REPORTED', notes }
+      const source = await (inCustomerWriteQueue ? this.createSourceUnsafe(actorId, sourceInput, { database }) : this.createSource(actorId, sourceInput))
       return { status: 'SOURCE_CREATED', source, reused: false }
     } catch (error) {
       if (error?.code === 'SOURCE_DUPLICATE') {
@@ -1430,6 +1441,17 @@ export class FeishuRepository {
       }
       throw error
     }
+  }
+
+  async ensureCustomerMutationSource(actorId, customerId, rawText, reason, operationId = '', { inCustomerWriteQueue = false, database = null, manualSubmission = false } = {}) {
+    const normalizedText = normalizeSourceRawText(rawText)
+    if (!normalizedText) throw Object.assign(new Error('原始资料不能为空，无法确认客户保存完整性。'), { code: 'SOURCE_TEXT_REQUIRED', status: 409 })
+    const ensured = await this.createAutomaticProfileSource(actorId, customerId, normalizedText, reason, operationId, inCustomerWriteQueue, database, { manualSubmission })
+    const source = ensured?.source
+    if (!source || normalizeSourceRawText(source.rawText) !== normalizedText) {
+      throw Object.assign(new Error('原始资料保存结果暂时无法确认，请查询原操作状态后再继续。'), { code: 'SOURCE_PERSISTENCE_UNCONFIRMED', status: 409 })
+    }
+    return source
   }
 
   async runCustomerAutoArchive(actorId, customerId, { stage = 'extract', sourceId = '' } = {}) {
@@ -2720,6 +2742,7 @@ export class FeishuRepository {
     const state = customerRecord.mutationStates?.[normalizedOperationId]
     if (!state) return { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: 'UNKNOWN', customer: null }
     const response = { operationId: normalizedOperationId, customerId: resolvedCustomerId, status: state.status, updatedAt: state.updatedAt || null, customer: null }
+    if (!hasDurableMutationSource(database, resolvedCustomerId, state)) return { ...response, status: 'PERSISTED', sourceStatus: 'PENDING', mutation: publicMutationState(state) }
     if (state.status === 'PERSISTED') return { ...response, ...publicCustomerMutationDto(database, actorId, resolvedCustomerId, state.kind === 'CREATE', normalizedOperationId) }
     if (state.status === 'COMMITTED') {
       const resultMatchesCurrent = state.resultFingerprint && state.resultFingerprint === customerResultFingerprint(customerRecord)
@@ -2773,6 +2796,10 @@ export class FeishuRepository {
       const resultMatchesCurrent = state.resultFingerprint && state.resultFingerprint === customerResultFingerprint(context.customer)
       if (!resultMatchesCurrent) return { ...response, mutation: publicMutationState(state), resultSnapshotAvailable: false, resultChangedSinceOperation: Boolean(state.resultFingerprint) }
     }
+    const sourceRecords = state.sourceRequired && config.feishu.tables.sourceRecords
+      ? (await listRecords(config.feishu.tables.sourceRecords)).map(sourceRecord)
+      : []
+    if (!hasDurableMutationSource({ sourceRecords }, resolvedCustomerId, state)) return { ...response, status: 'PERSISTED', sourceStatus: 'PENDING', mutation: publicMutationState(state) }
     // The fast create path has no enrollments or profile changes to hydrate.
     const collections = state.kind === 'CREATE' && state.status === 'PERSISTED' && state.enrollmentStatus === 'COMPLETED'
       ? { enrollments: [], profileChanges: [] }
@@ -2844,11 +2871,15 @@ export class FeishuRepository {
       const existingId = operationId ? customerIdForOperation(operationId) : ''
       const existing = existingId ? database.customers.find((item) => item.id === existingId) : null
       const inputHash = mutationPayloadHash(input)
+      const automaticText = automaticProfileText(input, normalized.situation)
       if (existing && operationId) {
         const previousMutation = existing.mutationStates?.[operationId]
         if (!previousMutation) throw Object.assign(new Error('保存结果暂时无法确认，请查询原操作状态后再继续。'), { code: 'CUSTOMER_SAVE_UNKNOWN', status: 409 })
         if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
         if (previousMutation.status === 'FAILED') throw confirmedMutationFailureError()
+        if (previousMutation.status === 'PERSISTED' && previousMutation.sourceRequired === true) {
+          await this.ensureCustomerMutationSource(actorId, existing.id, automaticText, 'CUSTOMER_SAVE', operationId)
+        }
         if (previousMutation.status === 'PERSISTED' && previousMutation.enrollmentStatus === 'PENDING') {
           result = 'RECOVERING_ENROLLMENT'
           return this.resumePendingCustomerEnrollment(actorId, existing.id, input, operationId, inputHash, { compactResponse })
@@ -2886,7 +2917,6 @@ export class FeishuRepository {
       validateEnrollmentDrafts(database, input.enrollments)
       timings.identity_resolution_ms = Date.now() - identityStartedAt
       const customerId = existing?.id || existingId || `CUS-${Date.now()}`
-      const automaticText = automaticProfileText(input, normalized.situation)
       const sourceOperationId = operationId || (automaticText ? `customer-save-${crypto.randomUUID()}` : '')
       const automaticProfile = automaticProfileAvailability(customerId, Boolean(automaticText))
       let automaticProfilePending = null
@@ -2899,7 +2929,7 @@ export class FeishuRepository {
         const actor = database.staff.find((item) => item.id === actorId)
         const assignedMentorId = actor?.permissionRole === 'MENTOR' ? actor.id : text(input?.mentorId).trim()
         if (assignedMentorId && !database.staff.some((item) => item.id === assignedMentorId && item.permissionRole === 'MENTOR' && item.status === 'ACTIVE')) throw Object.assign(new Error('所选导师不存在或已停用'), { status: 400, code: 'INVALID_MENTOR_ASSIGNMENT' })
-        const mutationStates = operationId ? { [operationId]: { operationId, kind: 'CREATE', customerId, status: 'PERSISTED', payloadHash: inputHash, enrollmentStatus: hasEnrollments ? 'PENDING' : 'COMPLETED', enrollmentDrafts: normalizeMutationEnrollments(input.enrollments).items, updatedAt: createdAt } } : {}
+        const mutationStates = operationId ? { [operationId]: { operationId, kind: 'CREATE', customerId, status: 'PERSISTED', payloadHash: inputHash, enrollmentStatus: hasEnrollments ? 'PENDING' : 'COMPLETED', enrollmentDrafts: normalizeMutationEnrollments(input.enrollments).items, sourceRequired: Boolean(automaticText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: createdAt } } : {}
         automaticProfilePending = automaticProfile.status === 'PENDING' ? automaticProfilePendingMarker(automaticText, actorId, 'CUSTOMER_SAVE', sourceOperationId) : null
         const writeValues = { customer_id: customerId, nickname: normalized.nickname, created_by_staff_id: actorId, created_by_name: actor?.name || '', current_mentor_id: assignedMentorId, source: text(input.source).trim() || '管理员手动录入', notes: normalized.situation, current_issue: '', help_expectation: '', current_goal: '', sabc: 'C', is_paid: false, created_at: createdAt, profile_field_meta_json: JSON.stringify({ _profile_version: 1, _fields: initialFields, _automatic_profile_pending: automaticProfilePending, _mutation_states: sanitizeMutationStates(mutationStates) }), profile_schema_version: CUSTOMER_PROFILE_SCHEMA_VERSION, profile_updated_at: createdAt }
         if (normalized.phone) writeValues.phone = normalized.phone
@@ -2936,7 +2966,7 @@ export class FeishuRepository {
         // Source write failure into a pending archive task loses the initial
         // submission from the history. The operation id keeps retries
         // idempotent after a response timeout or a transient write failure.
-        await this.createAutomaticProfileSource(actorId, customerId, automaticText, 'CUSTOMER_SAVE', sourceOperationId, true, current)
+        await this.ensureCustomerMutationSource(actorId, customerId, automaticText, 'CUSTOMER_SAVE', sourceOperationId, { inCustomerWriteQueue: true, database: current })
       }
       if (input.profileUpdates?.length) {
         phase = 'PROFILE'
@@ -3021,21 +3051,33 @@ export class FeishuRepository {
     if (!current || !row) throw new Error('客户不存在')
     const operationId = text(input?.operationId).trim()
     const inputHash = mutationPayloadHash(input)
+    const phoneProvided = Object.prototype.hasOwnProperty.call(input || {}, 'phone')
+    const wechatProvided = Object.prototype.hasOwnProperty.call(input || {}, 'wechat')
+    const nextPhone = phoneProvided ? input.phone : current.phone
+    const nextWechat = wechatProvided ? input.wechat : current.wechat
+    const situationProvided = Object.prototype.hasOwnProperty.call(input || {}, 'situation')
+    const normalized = { nickname: text(input.nickname || current.name).trim(), phone: normalizePhone(nextPhone), wechat: text(nextWechat).trim(), introducer: introducerProvided ? text(input.introducer).trim() : text(current.introducer || current.referrerName).trim(), situation: situationProvided ? text(input.situation).trim() : text(current.notes).trim() }
+    const automaticText = automaticProfileText(input, situationProvided && normalized.situation !== String(current.notes || '').trim() ? normalized.situation : '')
+    const recoveryText = automaticText || (situationProvided ? automaticProfileText(input, normalized.situation) : '')
+    const sourceOperationId = operationId || (automaticText ? `customer-update-${crypto.randomUUID()}` : '')
     const previousMutation = operationId ? current.mutationStates?.[operationId] : null
     if (previousMutation) {
       if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
       if (previousMutation.status === 'FAILED') throw confirmedMutationFailureError()
+      if (previousMutation.status === 'PERSISTED' && previousMutation.sourceRequired === true) {
+        await this.ensureCustomerMutationSource(actorId, customerId, recoveryText, 'CUSTOMER_UPDATE', operationId, { inCustomerWriteQueue: true, database, manualSubmission: true })
+        const recovered = await this.load({ force: true })
+        const mutationWrite = await this.persistCustomerMutationState(recovered, customerId, operationId, { ...previousMutation, kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, sourceRequired: true, sourceId: previousMutation.sourceId || stableId('SRC', `${customerId}:${operationId}`), updatedAt: now() })
+        const latest = mutationWrite ? await this.loadCustomerAfterWrite(mutationWrite, customerId, recovered) : recovered
+        return compactResponse ? publicCustomerMutationDto(latest, actorId, customerId, false, operationId) : scope(latest, actorId)
+      }
       if (previousMutation.status !== 'COMMITTED') throw incompleteMutationError(previousMutation)
       return compactResponse ? publicCustomerMutationDto(database, actorId, customerId, false, operationId) : scope(database, actorId)
     }
     assertMentorAssignmentAuthority(database, actorId, input.profileUpdates)
     validateEnrollmentDrafts(database, input.enrollments)
-    const phoneProvided = Object.prototype.hasOwnProperty.call(input || {}, 'phone')
-    const wechatProvided = Object.prototype.hasOwnProperty.call(input || {}, 'wechat')
     const phoneChanged = phoneProvided && String(input.phone || '').trim() !== String(current.phone || '').trim()
     const wechatChanged = wechatProvided && String(input.wechat || '').trim() !== String(current.wechat || '').trim()
-    const nextPhone = phoneProvided ? input.phone : current.phone
-    const nextWechat = wechatProvided ? input.wechat : current.wechat
     if (phoneChanged || wechatChanged) {
       const changedFields = [phoneChanged ? ['phone', nextPhone] : null, wechatChanged ? ['wechat', nextWechat] : null].filter(Boolean)
       for (const [field, value] of changedFields) {
@@ -3046,10 +3088,6 @@ export class FeishuRepository {
         throw Object.assign(new Error('手机号或微信号至少填写一个联系方式。'), { code: 'CUSTOMER_CONTACT_REQUIRED', status: 400, field: 'contact' })
       }
     }
-    const situationProvided = Object.prototype.hasOwnProperty.call(input || {}, 'situation')
-    const normalized = { nickname: text(input.nickname || current.name).trim(), phone: normalizePhone(nextPhone), wechat: text(nextWechat).trim(), introducer: introducerProvided ? text(input.introducer).trim() : text(current.introducer || current.referrerName).trim(), situation: situationProvided ? text(input.situation).trim() : text(current.notes).trim() }
-    const automaticText = automaticProfileText(input, situationProvided && normalized.situation !== String(current.notes || '').trim() ? normalized.situation : '')
-    const sourceOperationId = operationId || (automaticText ? `customer-update-${crypto.randomUUID()}` : '')
     const identity = resolveCustomerIdentity(database.customers.filter((item) => item.id !== customerId), normalized)
     const identitySummary = { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence }
     const duplicates = duplicateMatches(visibleDatabase, normalized, { contactOnly: true })
@@ -3069,7 +3107,7 @@ export class FeishuRepository {
     const requestedSource = text(input.source).trim()
     if (requestedSource && requestedSource !== current.source) customerValues.source = requestedSource
     if (introducerChanged) customerValues.referrer_name = normalized.introducer
-    const persistedState = operationId ? { operationId, kind: 'UPDATE', customerId, status: 'PERSISTED', payloadHash: inputHash, updatedAt: now() } : null
+    const persistedState = operationId ? { operationId, kind: 'UPDATE', customerId, status: 'PERSISTED', payloadHash: inputHash, sourceRequired: Boolean(automaticText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() } : null
     let customerWriteResult = null
     if (Object.keys(customerValues).length) {
       if (operationId) {
@@ -3124,12 +3162,12 @@ export class FeishuRepository {
     const automaticProfile = automaticText && automaticProfileArchivingAllowedForCustomer(customerId)
       ? { status: 'PENDING', reason: 'CUSTOMER_UPDATE', contentHash: contentHash(normalizeSourceRawText(automaticText)) }
       : { status: automaticText ? 'DISABLED' : 'NOT_REQUIRED' }
-    if (operationId) {
-      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, updatedAt: now() })
-      if (mutationWrite) latest = await this.loadCustomerAfterWrite(mutationWrite, customerId, latest)
-    }
     if (automaticText) {
-      await this.createAutomaticProfileSource(actorId, customerId, automaticText, 'CUSTOMER_UPDATE', sourceOperationId, true).catch((error) => this.audit('QUEUE_AUTOMATIC_CUSTOMER_PROFILE', customerId, actorId, 'PENDING', error?.code || 'AUTO_SOURCE_QUEUE_FAILED'))
+      await this.ensureCustomerMutationSource(actorId, customerId, automaticText, 'CUSTOMER_UPDATE', sourceOperationId, { inCustomerWriteQueue: true, database: latest, manualSubmission: true })
+    }
+    if (operationId) {
+      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, sourceRequired: Boolean(automaticText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() })
+      if (mutationWrite) latest = await this.loadCustomerAfterWrite(mutationWrite, customerId, latest)
     }
     const response = compactResponse ? publicCustomerMutationDto(latest, actorId, customerId, false, operationId) : scope(latest, actorId)
     return { ...response, automaticProfile }
@@ -3283,7 +3321,7 @@ export class FeishuRepository {
     if (recentSourceWriteAt && Date.now() - recentSourceWriteAt <= RECENT_WRITE_WINDOW_MS) {
       const existingRecentSource = await waitForSourceVisibility(sourceId)
       if (existingRecentSource) return existingRecentSource
-      return { id: sourceId, sourceId, customerId: normalized.customerId, subjectType: normalized.subjectType, subjectId: normalized.subjectId, sourceType: normalized.sourceType, title: normalized.title, rawText: normalized.rawText, fileRef: normalized.fileRef, sourceRole: normalized.sourceRole, contentHash: normalized.contentHash, processingStatus: 'UPLOADED', _persistenceStatus: 'COMMITTED', _dataFreshness: 'DELAYED' }
+      throw Object.assign(new Error('资料保存结果暂时无法确认，请稍后查询或重试。'), { code: 'SOURCE_PERSISTENCE_UNCONFIRMED', status: 409, sourceId })
     }
     const timestamp = now()
     const sourceWriteResult = await createMappedRecord('sourceRecords', 'source.create', { source_id: sourceId, subject_type: normalized.subjectType, subject_id: normalized.subjectId, customer_id: normalized.customerId, source_type: normalized.sourceType, title: normalized.title, raw_text: normalized.rawText, file_ref: normalized.fileRef, occurred_at: '', uploaded_at: timestamp, uploaded_by: normalized.uploadedBy, source_role: normalized.sourceRole, service_record_id: normalized.serviceRecordId, content_hash: normalized.contentHash, processing_status: 'UPLOADED', processing_version: 1, sensitivity_level: 'HIGH', privacy_level: 'NORMAL', privacy_status: 'PROCESSING', privacy_meta_json: '{}', mentor_safe_summary: '', notes: normalized.notes, source_version: 1, extractor_version: 'evidence-v1', last_batch_id: '', processing_started_at: '', last_processing_at: '', processing_error: '', created_at: timestamp, updated_at: timestamp })
@@ -3301,9 +3339,8 @@ export class FeishuRepository {
       if (!isAutomaticProfileSource(normalized)) this.scheduleAutomaticProcessing(actorId, sourceId)
       return result
     }
-    console.warn('[ASVA_FEISHU_READBACK]', JSON.stringify({ write_record_id: sourceWriteResult?.record?.record_id || sourceWriteResult?.record_id, source_id: sourceId, readback_status: 'READBACK_DELAYED', write_status: 'WRITE_COMMITTED', final_result: 'SUCCESS' }))
-    if (!isAutomaticProfileSource(normalized)) this.scheduleAutomaticProcessing(actorId, sourceId)
-    return { id: sourceId, sourceId, customerId: normalized.customerId, subjectType: normalized.subjectType, subjectId: normalized.subjectId, sourceType: normalized.sourceType, title: normalized.title, rawText: normalized.rawText, fileRef: normalized.fileRef, sourceRole: normalized.sourceRole, contentHash: normalized.contentHash, processingStatus: 'UPLOADED', _persistenceStatus: 'COMMITTED', _dataFreshness: 'DELAYED' }
+    console.warn('[ASVA_FEISHU_READBACK]', JSON.stringify({ write_record_id: sourceWriteResult?.record?.record_id || sourceWriteResult?.record_id, source_id: sourceId, readback_status: 'READBACK_DELAYED', write_status: 'WRITE_COMMITTED', final_result: 'PENDING_CONFIRMATION' }))
+    throw Object.assign(new Error('资料保存结果暂时无法确认，请稍后查询或重试。'), { code: 'SOURCE_PERSISTENCE_UNCONFIRMED', status: 409, sourceId })
   }
   async sourceWorkspace(actorId, customerId) {
     requireStage2Tables()

@@ -112,6 +112,15 @@ describe('customer save contracts', () => {
     expect(publicCustomerMutationDto(database, 'ADMIN-1', 'CUS-1', false, 'op-1')).toMatchObject({ persistenceStatus: 'PERSISTED', mutation: { status: 'PERSISTED' } })
   })
 
+  it('keeps a source-required save pending until the raw Source is durable', async () => {
+    const operationId = 'op-source-pending'
+    const database = customerDatabase({ id: 'CUS-1', name: 'Synthetic Customer', mutationStates: { [operationId]: { operationId, customerId: 'CUS-1', kind: 'UPDATE', status: 'COMMITTED', sourceRequired: true, sourceId: 'SRC-1', updatedAt: '2026-01-01T00:00:00.000Z' } } })
+    const repository = new FeishuRepository({ authRepository: {} })
+    repository.load = async () => database
+
+    await expect(repository.customerSaveStatus('ADMIN-1', 'CUS-1', operationId)).resolves.toMatchObject({ status: 'PERSISTED', sourceStatus: 'PENDING', customer: null, mutation: { operationId, status: 'COMMITTED' } })
+  })
+
   it('does not replay an incomplete PATCH and rejects a changed payload', async () => {
     const operationId = 'patch-persisted-1'
     const originalInput = { operationId, nickname: 'Synthetic Customer', phone: '13800000001', wechat: '', situation: 'same', enrollments: [] }

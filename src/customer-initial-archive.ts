@@ -17,8 +17,8 @@ export type CustomerInitialArchiveInput = {
     rawText: string
     operationId: string
     dialogueConfirmation: string
-    archiveIntent: 'CUSTOMER_UPDATE'
     sourcePerspective: 'STAFF_REPORTED'
+    notes?: string
   }) => Promise<CustomerInitialArchiveSource>
   onProcessSource: (sourceId: string, trigger: 'MANUAL') => Promise<{ source: CustomerInitialArchiveSource }>
   onRefreshProfile: () => Promise<void>
@@ -49,8 +49,8 @@ export async function archiveCustomerInitialNotes(input: CustomerInitialArchiveI
         rawText,
         operationId,
         dialogueConfirmation: '',
-        archiveIntent: 'CUSTOMER_UPDATE',
         sourcePerspective: 'STAFF_REPORTED',
+        notes: 'AUTO_PROFILE_ORGANIZE:HISTORICAL_REPAIR',
       })
     } catch (createError) {
       workspace = await input.onSourceWorkspace(input.customerId)

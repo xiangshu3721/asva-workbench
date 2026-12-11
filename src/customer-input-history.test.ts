@@ -34,6 +34,13 @@ describe('customer input history', () => {
     expect(records[0].rawTextNote).toContain('无法确认它是否就是首次提交')
   })
 
+  it('does not turn an administrator historical repair Source into a submission', () => {
+    const records = buildCustomerInputHistory(customer, [{ ...source('SRC-REPAIR', '2026-12-10T01:02:00.000Z', '管理员补归档资料', 'AUTO_PROFILE_ORGANIZE:HISTORICAL_REPAIR') }], [])
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ id: 'customer-initial-CUS-HISTORY-1', kind: '首次录入', rawText: '首次资料', rawTextAvailable: true })
+    expect(records[0].rawText).not.toBe('管理员补归档资料')
+  })
+
   it('keeps permission-protected raw material distinct from missing raw material', () => {
     const records = buildCustomerInputHistory(customer, [{ ...source('SRC-PROTECTED', '2026-12-10T01:02:00.000Z', '', 'SOURCE_ORIGIN:MANUAL_SUBMISSION'), rawText: '', rawTextAvailable: true, rawTextAccessible: false }], [])
     expect(records[0]).toMatchObject({ rawTextAvailable: true, rawTextAccessible: false })
@@ -48,6 +55,13 @@ describe('customer input history', () => {
     const records = buildCustomerInputHistory({ ...customer, notes: '当前累计备注' }, [], [])
     expect(records[0]).toMatchObject({ kind: '首次录入', rawText: '当前累计备注', rawTextAvailable: true, topic: '首次录入资料' })
     expect(records[0].rawTextNote).toContain('当前客户备注')
+  })
+
+  it('uses qualified current notes when a legacy initial Source exists without raw text', () => {
+    const records = buildCustomerInputHistory({ ...customer, notes: '历史客户累计资料' }, [{ ...source('SRC-LEGACY-NO-RAW', '2026-12-09T00:01:00.000Z', '', 'AUTO_PROFILE_ORGANIZE:CUSTOMER_SAVE') }], [])
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ id: 'SRC-LEGACY-NO-RAW', kind: '首次录入', rawText: '历史客户累计资料', rawTextAvailable: true })
+    expect(records[0].rawTextNote).toContain('累计资料')
   })
 
   it('keeps later manual submissions as updates while using the earliest legacy Source only for the initial fallback', () => {

@@ -2413,7 +2413,7 @@ function EvidenceWorkspace({ customer, isAdmin, cachedWorkspace, cachedWorkspace
       confirmSourceSave(source, pendingSaveRef.current?.startedAt || saveStartedAt)
     } catch (saveError) {
       const code = (saveError as { code?: string; serverCode?: string })?.code || (saveError as { serverCode?: string })?.serverCode
-      if (code === 'REQUEST_TIMEOUT' || code === 'NETWORK_UNREACHABLE' || code === 'CORS_ERROR') {
+      if (code === 'REQUEST_TIMEOUT' || code === 'NETWORK_UNREACHABLE' || code === 'CORS_ERROR' || code === 'SOURCE_PERSISTENCE_UNCONFIRMED') {
         const pending = pendingSaveRef.current
         if (pending) await recoverPendingSave(pending)
         else { updateSaveState('STATUS_UNKNOWN'); setSaving(false); setMessage('保存结果暂未确认，原内容仍保留，可重新确认保存。') }

@@ -37,7 +37,12 @@ function isAutomaticSource(source: SourceRecord) {
 }
 
 function isManualSubmission(source: SourceRecord) {
-  return sourceNotes(source).includes(manualSubmissionMarker)
+  return !isHistoricalRepairSource(source) && sourceNotes(source).includes(manualSubmissionMarker)
+}
+
+function isHistoricalRepairSource(source: SourceRecord) {
+  const operationId = normalizeText(source.operationId)
+  return sourceNotes(source).includes('HISTORICAL_REPAIR') || operationId.startsWith('customer-initial-profile-')
 }
 
 function isHistorySource(source: SourceRecord) {
@@ -130,18 +135,22 @@ export function buildCustomerInputHistory(customer: Customer, sources: readonly 
   const orderedSources = sources
     .filter((source) => source.customerId === customer.id && source.id)
     .sort((left, right) => (validTime(sourceTime(left)) ?? Number.MAX_SAFE_INTEGER) - (validTime(sourceTime(right)) ?? Number.MAX_SAFE_INTEGER) || left.id.localeCompare(right.id))
-  const explicitInitial = orderedSources.find((source) => isCustomerSaveSource(source))
-  const firstRawSource = orderedSources.find((source) => Boolean(normalizeText(source.rawText)) && source.rawTextAvailable !== false && !isManualSubmission(source))
-  const initialSource = explicitInitial || firstRawSource
+  const hasUsableRaw = (source: SourceRecord) => Boolean(normalizeText(source.rawText)) && source.rawTextAvailable !== false
+  const explicitInitial = orderedSources.find((source) => isCustomerSaveSource(source) && hasUsableRaw(source))
+  const initialMarkerSource = orderedSources.find((source) => isCustomerSaveSource(source))
+  const firstRawSource = orderedSources.find((source) => hasUsableRaw(source) && !isHistoricalRepairSource(source) && !isManualSubmission(source))
+  const initialSource = explicitInitial || firstRawSource || initialMarkerSource
   const initialSourceIsExact = Boolean(explicitInitial)
-  const canUseCustomerNotes = !orderedSources.length && Boolean(normalizeText(customer.notes))
+  const canUseCustomerNotes = Boolean(normalizeText(customer.notes)) && !orderedSources.some((source) => isManualSubmission(source))
   const initialNote = initialSourceIsExact
     ? undefined
-    : initialSource
+    : initialSource && hasUsableRaw(initialSource)
       ? '历史资料原文已找到，但无法确认它是否就是首次提交，未将 Source 的归档时间和人员冒充建档信息。'
       : canUseCustomerNotes
         ? '当前客户备注仍可能是累计资料，无法区分历史批次。'
-        : undefined
+        : initialSource
+          ? '首次录入 Source 已找到，但原始材料未留存。'
+          : undefined
   const records = customerSources
     .filter((source) => !initialSource || source.id !== initialSource.id)
     .map((source) => sourceRecord(source, staff, customer))

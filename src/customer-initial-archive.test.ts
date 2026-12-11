@@ -53,8 +53,8 @@ describe('manual archive of customer initial notes', () => {
       rawText,
       sourceType: 'TEXT_INPUT',
       operationId: `customer-initial-profile-CUS-2-${contentHash.slice(0, 24)}`,
-      archiveIntent: 'CUSTOMER_UPDATE',
       sourcePerspective: 'STAFF_REPORTED',
+      notes: 'AUTO_PROFILE_ORGANIZE:HISTORICAL_REPAIR',
     }))
     expect(onProcessSource).toHaveBeenCalledWith('SRC-NEW', 'MANUAL')
     expect(result).toEqual({ sourceId: 'SRC-NEW', status: 'COMPLETED' })
