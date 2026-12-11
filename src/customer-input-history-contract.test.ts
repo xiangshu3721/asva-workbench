@@ -6,9 +6,19 @@ const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
 describe('customer input history UI contract', () => {
   it('places submission history after original materials and keeps field audit below it', () => {
     expect(appSource.indexOf('<details ref={evidenceDisclosureRef}')).toBeLessThan(appSource.indexOf('<CustomerInputHistory'))
+    expect(appSource.indexOf('<CustomerInputHistory')).toBeLessThan(appSource.indexOf('<CustomerEnrollmentHistory'))
     expect(appSource).not.toContain('<ProfileChangeHistory')
+    expect(appSource).not.toContain('<CustomerHistory')
     expect(appSource).toContain('资料已保存，请到档案变更历史里查询')
     expect(appSource).toContain('setWorkspaceSnapshot({ ...workspaceRef.current, sources: [source')
+  })
+
+  it('keeps enrollment management out of sales AI and preserves Beijing minute display', () => {
+    const salesView = appSource.slice(appSource.indexOf('function SalesUnderstandingView'), appSource.indexOf('function SalesCommercialCard'))
+    expect(salesView).not.toContain('历史报名与服务')
+    expect(appSource).toContain('function CustomerEnrollmentHistory')
+    expect(appSource).toContain('formatBeijingMinute(enrollment.enrolledAt || enrollment.date)')
+    expect(appSource).toContain('onUpdateEnrollments(customer.id, drafts)')
   })
 
   it('removes only the redundant source row and keeps the structured category', () => {

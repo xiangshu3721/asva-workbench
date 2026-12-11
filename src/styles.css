@@ -622,6 +622,8 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .evidence-disclosure { border: 1px solid #d8ebe4; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(39,143,111,.045); }
 .evidence-disclosure .record-disclosure-body { padding-top: 0; }
 .evidence-disclosure .profile-supplement { border: 0; box-shadow: none; padding: 0; }
+.customer-input-history.record-disclosure { border: 1px solid #d8ebe4; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(39,143,111,.045); }
+.customer-input-history .record-disclosure-body { padding-top: 0; }
 
 .customer-profile-update-button { flex: 0 0 auto; }
 .customer-detail-identity > div { min-width: 0; flex: 1; }
