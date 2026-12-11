@@ -247,6 +247,20 @@ describe('customer save P0 recovery path', () => {
     expect(String(rowFields(sourceRows[0]).备注)).toContain('SOURCE_ORIGIN:MANUAL_SUBMISSION')
   })
 
+  it('keeps distinct same-text manual updates as separate Sources', async () => {
+    const repository = new FeishuRepository()
+    const created = await repository.createCustomer('ADMIN-1', input('p0-same-text-baseline'), '', { compactResponse: true })
+    const first = input('p0-same-text-update-1', { situation: '同一份资料文本的真实提交。' })
+    const second = input('p0-same-text-update-2', { situation: first.situation })
+
+    await repository.updateCustomer('ADMIN-1', created.createdCustomerId, first, { compactResponse: true })
+    await repository.updateCustomer('ADMIN-1', created.createdCustomerId, second, { compactResponse: true })
+
+    const sourceRows = [...table(state.tableIds.sourceRecords).values()].filter((row) => String(rowFields(row)['客户ID'] ?? '') === created.createdCustomerId)
+    expect(sourceRows.filter((row) => rowFields(row)['原始文本'] === first.situation)).toHaveLength(2)
+    expect(sourceRows.every((row) => String(rowFields(row).备注 || '').includes('SOURCE_ORIGIN:MANUAL_SUBMISSION'))).toBe(true)
+  })
+
   it('creates same-name customers when their contacts differ', async () => {
     const existingFields = fields('customers', {
       customer_id: 'CUS-SAME-NAME',

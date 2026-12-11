@@ -3057,9 +3057,14 @@ export class FeishuRepository {
     const nextWechat = wechatProvided ? input.wechat : current.wechat
     const situationProvided = Object.prototype.hasOwnProperty.call(input || {}, 'situation')
     const normalized = { nickname: text(input.nickname || current.name).trim(), phone: normalizePhone(nextPhone), wechat: text(nextWechat).trim(), introducer: introducerProvided ? text(input.introducer).trim() : text(current.introducer || current.referrerName).trim(), situation: situationProvided ? text(input.situation).trim() : text(current.notes).trim() }
-    const automaticText = automaticProfileText(input, situationProvided && normalized.situation !== String(current.notes || '').trim() ? normalized.situation : '')
-    const recoveryText = automaticText || (situationProvided ? automaticProfileText(input, normalized.situation) : '')
-    const sourceOperationId = operationId || (automaticText ? `customer-update-${crypto.randomUUID()}` : '')
+    // Every explicit notes submission is a business input event, even when
+    // its text matches the current cumulative notes. Keep the automatic
+    // pending marker change-sensitive, but keep Source persistence submission-
+    // sensitive so distinct operation IDs remain distinct history records.
+    const submittedText = situationProvided ? automaticProfileText(input, normalized.situation) : ''
+    const automaticText = submittedText && normalized.situation !== String(current.notes || '').trim() ? submittedText : ''
+    const recoveryText = automaticText || submittedText
+    const sourceOperationId = operationId || (submittedText ? `customer-update-${crypto.randomUUID()}` : '')
     const previousMutation = operationId ? current.mutationStates?.[operationId] : null
     if (previousMutation) {
       if (previousMutation.payloadHash && previousMutation.payloadHash !== inputHash) throw Object.assign(new Error('同一操作编号对应的资料已发生变化，请使用新的操作编号。'), { code: 'CUSTOMER_SAVE_OPERATION_CONFLICT', status: 409 })
@@ -3107,7 +3112,7 @@ export class FeishuRepository {
     const requestedSource = text(input.source).trim()
     if (requestedSource && requestedSource !== current.source) customerValues.source = requestedSource
     if (introducerChanged) customerValues.referrer_name = normalized.introducer
-    const persistedState = operationId ? { operationId, kind: 'UPDATE', customerId, status: 'PERSISTED', payloadHash: inputHash, sourceRequired: Boolean(automaticText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() } : null
+    const persistedState = operationId ? { operationId, kind: 'UPDATE', customerId, status: 'PERSISTED', payloadHash: inputHash, sourceRequired: Boolean(submittedText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() } : null
     let customerWriteResult = null
     if (Object.keys(customerValues).length) {
       if (operationId) {
@@ -3162,11 +3167,11 @@ export class FeishuRepository {
     const automaticProfile = automaticText && automaticProfileArchivingAllowedForCustomer(customerId)
       ? { status: 'PENDING', reason: 'CUSTOMER_UPDATE', contentHash: contentHash(normalizeSourceRawText(automaticText)) }
       : { status: automaticText ? 'DISABLED' : 'NOT_REQUIRED' }
-    if (automaticText) {
-      await this.ensureCustomerMutationSource(actorId, customerId, automaticText, 'CUSTOMER_UPDATE', sourceOperationId, { inCustomerWriteQueue: true, database: latest, manualSubmission: true })
+    if (submittedText) {
+      await this.ensureCustomerMutationSource(actorId, customerId, submittedText, 'CUSTOMER_UPDATE', sourceOperationId, { inCustomerWriteQueue: true, database: latest, manualSubmission: true })
     }
     if (operationId) {
-      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, sourceRequired: Boolean(automaticText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() })
+      const mutationWrite = await this.persistCustomerMutationState(latest, customerId, operationId, { kind: 'UPDATE', status: 'COMMITTED', payloadHash: inputHash, sourceRequired: Boolean(submittedText), sourceId: sourceOperationId ? stableId('SRC', `${customerId}:${sourceOperationId}`) : '', updatedAt: now() })
       if (mutationWrite) latest = await this.loadCustomerAfterWrite(mutationWrite, customerId, latest)
     }
     const response = compactResponse ? publicCustomerMutationDto(latest, actorId, customerId, false, operationId) : scope(latest, actorId)
