@@ -1178,3 +1178,7 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .understanding-refresh-progress { margin: 8px 0 0; color: #526ca8; font-size: 12px; line-height: 1.6; }
 .understanding-verification-success { display: block; margin-top: 6px; color: #317d69; font-size: 11px; line-height: 1.6; }
 .understanding-verification-note { display: block; margin-top: 6px; color: #9a6b27; font-size: 11px; line-height: 1.6; }
+.compact-modal:has(.enrollment-editor-list) { display: flex; flex-direction: column; overflow: hidden; }
+.compact-modal:has(.enrollment-editor-list) .enrollment-editor-list { min-height: 0; max-height: min(52dvh, 430px); overflow-y: auto; overscroll-behavior: contain; }
+.compact-modal:has(.enrollment-editor-list) .form-actions { position: sticky; bottom: 0; flex: 0 0 auto; margin: auto -29px -29px; padding: 14px 29px 20px; border-top: 1px solid var(--line); background: #fff; }
+@media (max-width: 780px) { .compact-modal:has(.enrollment-editor-list) .enrollment-editor-list { max-height: min(48dvh, 360px); } .compact-modal:has(.enrollment-editor-list) .form-actions { margin: auto -19px -22px; padding: 12px 19px max(16px, env(safe-area-inset-bottom)); } }

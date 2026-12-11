@@ -761,25 +761,27 @@ function activeProduct(database, productId) {
   return database.products.find((item) => item.id === productId && item.active !== false && item.status === '在售')
 }
 
-function validateEnrollmentDrafts(database, drafts) {
+function validateEnrollmentDrafts(database, drafts, customerId = '') {
   if (!drafts?.length) return
   for (const draft of new Map(drafts.map((item) => [item.productId, item])).values()) {
-    if (!activeProduct(database, draft.productId)) throw new Error('只能选择 ASVA 产品中的有效课程')
+    const historical = customerId && database.enrollments.some((item) => item.customerId === customerId && item.productId === draft.productId)
+    if (!activeProduct(database, draft.productId) && !historical) throw new Error('只能选择 ASVA 产品中的有效课程')
   }
 }
 
 async function mergeEnrollments(database, customerId, drafts, operatorId, operationId, { replace = false } = {}) {
   if (!Array.isArray(drafts)) return false
   if (!config.feishu.tables.enrollments) throw new Error('报名记录表尚未配置，暂时不能保存已报名课程')
-  validateEnrollmentDrafts(database, drafts)
+  validateEnrollmentDrafts(database, drafts, customerId)
   const uniqueDrafts = new Map(drafts.map((draft) => [draft.productId, draft]))
   let changed = false
   for (const draft of uniqueDrafts.values()) {
-    const product = activeProduct(database, draft.productId)
+    const product = activeProduct(database, draft.productId) || database.products.find((item) => item.id === draft.productId)
     if (!product) throw new Error('只能选择 ASVA 产品中的有效课程')
     const existing = database.enrollments.find((item) => item.customerId === customerId && item.productId === product.id && item.status !== 'CANCELLED')
     const cancelled = database.enrollments.find((item) => item.customerId === customerId && item.productId === product.id && item.status === 'CANCELLED')
-    const paymentStatus = draft.paymentStatus || existing?.paymentStatus || 'UNRECORDED'
+    if (!activeProduct(database, product.id) && !existing && !cancelled) throw new Error('不能新增已下架课程')
+    const paymentStatus = draft.paymentStatus || existing?.paymentStatus || cancelled?.paymentStatus || (cancelled?.paid ? 'PAID' : 'UNRECORDED')
     const fields = { payment_status: paymentStatus, paid: paymentStatus === 'PAID' }
     if (draft.amount !== undefined && draft.amount !== null) fields.amount = draft.amount
     if (draft.enrolledAt) fields.enrolled_at = draft.enrolledAt
@@ -795,7 +797,11 @@ async function mergeEnrollments(database, customerId, drafts, operatorId, operat
       continue
     }
     if (cancelled?._recordId) {
-      await updateRecord(config.feishu.tables.enrollments, cancelled._recordId, mapFields('enrollments', { ...fields, status: 'ACTIVE' }))
+      const restoreFields = { ...fields, status: 'ACTIVE' }
+      if (draft.amount === undefined && cancelled.amount != null) restoreFields.amount = cancelled.amount
+      if (!draft.enrolledAt && cancelled.enrolledAt) restoreFields.enrolled_at = cancelled.enrolledAt
+      if (!draft.paidAt && cancelled.paidAt) restoreFields.paid_at = cancelled.paidAt
+      await updateRecord(config.feishu.tables.enrollments, cancelled._recordId, mapFields('enrollments', restoreFields))
       changed = true
       continue
     }
@@ -3182,14 +3188,23 @@ export class FeishuRepository {
   async updateCustomerEnrollmentsUnsafe(actorId, customerId, drafts, operationId = '') {
     this.invalidateDatabaseCache()
     const database = await this.load()
-    scope(database, actorId)
+    const actor = database.staff.find((item) => item.id === actorId)
+    if (!actor || actor.status !== 'ACTIVE' || actor.permissionRole !== 'ADMIN' || actor.loginEnabled !== true) throw Object.assign(new Error('只有管理员可以编辑报名'), { code: 'FORBIDDEN', status: 403 })
+    if (!Array.isArray(drafts)) throw Object.assign(new Error('enrollments 必须是数组'), { code: 'INVALID_ENROLLMENTS', status: 400 })
     if (!database.customers.some((item) => item.id === customerId)) throw new Error('客户不存在')
+    for (const draft of drafts) {
+      if (!draft || typeof draft !== 'object' || Array.isArray(draft) || typeof draft.productId !== 'string' || !draft.productId.trim() || Object.keys(draft).some((key) => !['productId', 'paymentStatus', 'amount', 'enrolledAt', 'paidAt'].includes(key))) throw Object.assign(new Error('报名课程数据无效'), { code: 'INVALID_ENROLLMENTS', status: 400 })
+    }
+    const historicalProductIds = new Set(database.enrollments.filter((item) => item.customerId === customerId).map((item) => item.productId))
+    for (const { productId } of drafts) if (!activeProduct(database, productId) && !historicalProductIds.has(productId)) throw Object.assign(new Error('不能新增已下架或无效课程'), { code: 'INVALID_ENROLLMENTS', status: 400 })
     const current = database.enrollments.filter((item) => item.customerId === customerId && item.status !== 'CANCELLED').map((item) => item.productId).sort()
     const next = (Array.isArray(drafts) ? drafts : []).map((item) => item.productId).filter(Boolean).sort()
     const changed = await mergeEnrollments(database, customerId, Array.isArray(drafts) ? drafts : [], actorId, text(operationId).trim(), { replace: true })
-    if (!changed) return scope(database, actorId)
-    const change = await createManualProfileChange(database, { customerId, field: 'enrollments', fieldName: '报名课程', oldValue: current, newValue: next, operatorId: actorId, operationId: text(operationId).trim() })
     const latest = await this.loadAfterWrite(undefined, customerId)
+    const actual = latest.enrollments.filter((item) => item.customerId === customerId && item.status !== 'CANCELLED').map((item) => item.productId).sort()
+    if (JSON.stringify(actual) !== JSON.stringify([...new Set(next)].sort())) throw Object.assign(new Error('报名结果暂未确认，请保留选择后重试'), { code: 'ENROLLMENT_RESULT_UNKNOWN', status: 503 })
+    if (!changed) return scope(latest, actorId)
+    const change = await createManualProfileChange(database, { customerId, field: 'enrollments', fieldName: '报名课程', oldValue: current, newValue: next, operatorId: actorId, operationId: text(operationId).trim() })
     if (change) latest.profileChanges = [...latest.profileChanges, change]
     return scope(latest, actorId)
   }
