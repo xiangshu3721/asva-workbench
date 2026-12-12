@@ -389,9 +389,10 @@ export function createLocalRepository(): AsvaRepository {
       const database = readDatabase()
       const actor = getStaff(database, actorId)
       assertActive(actor)
-      assertAdmin(actor)
       const customer = database.customers.find((item) => item.id === customerId)
+      if (actor.loginEnabled !== true || !['ADMIN', 'MENTOR'].includes(permissionRole(actor)) || (permissionRole(actor) === 'MENTOR' && customer?.mentorId !== actor.id)) throw Object.assign(new Error('无权编辑该客户的报名'), { code: 'FORBIDDEN', status: 403 })
       if (!customer) throw new Error('客户不存在')
+      if (permissionRole(actor) === 'MENTOR' && drafts.some((draft) => Object.keys(draft).some((key) => key !== 'productId'))) throw Object.assign(new Error('导师仅可编辑报名课程，不能修改付款信息'), { code: 'FORBIDDEN', status: 403 })
       const selected = new Map(drafts.map((draft) => [draft.productId, draft]))
       for (const enrollment of database.enrollments.filter((item) => item.customerId === customerId && item.status !== 'CANCELLED')) {
         if (!selected.has(enrollment.productId)) enrollment.status = 'CANCELLED'
