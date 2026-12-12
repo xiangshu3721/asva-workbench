@@ -2444,7 +2444,7 @@ function EvidenceWorkspace({ customer, isAdmin, cachedWorkspace, cachedWorkspace
       {message && <small className="status-note">{message}</small>}
       {error && <p className="form-error">{error}</p>}
     </>}
-    {workspace.sources.filter((source) => source.title !== '客户补充资料').slice(0, 8).map((source) => {
+    {workspace.sources.filter((source) => source.title !== '客户补充资料' && source.processingStatus !== 'COMPLETED').slice(0, 8).map((source) => {
       const file = sourceFileInfo(source.fileRef)
       const stale = isStaleProcessing(source)
       const presentation = sourceProcessingPresentation(source.processingStatus, source.processingError || '', stale)

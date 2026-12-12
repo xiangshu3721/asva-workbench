@@ -24,4 +24,8 @@ describe('stage 3 unified archive entry', () => {
   it('only exposes automatic processing when the server has AUTO trigger enabled', () => {
     expect(appSource).toContain('flags.onDemandAiAutoTrigger === true')
   })
+
+  it('hides completed sources while keeping rows with unfinished processing statuses', () => {
+    expect(workspaceSource).toContain("workspace.sources.filter((source) => source.title !== '客户补充资料' && source.processingStatus !== 'COMPLETED')")
+  })
 })
