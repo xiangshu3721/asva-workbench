@@ -3189,12 +3189,14 @@ export class FeishuRepository {
     this.invalidateDatabaseCache()
     const database = await this.load()
     const actor = database.staff.find((item) => item.id === actorId)
-    if (!actor || actor.status !== 'ACTIVE' || actor.permissionRole !== 'ADMIN' || actor.loginEnabled !== true) throw Object.assign(new Error('只有管理员可以编辑报名'), { code: 'FORBIDDEN', status: 403 })
+    const customer = database.customers.find((item) => item.id === customerId)
+    if (!actor || actor.status !== 'ACTIVE' || actor.loginEnabled !== true || !['ADMIN', 'MENTOR'].includes(actor.permissionRole) || (actor.permissionRole === 'MENTOR' && !customerBelongsToStaff(customer, actor.id))) throw Object.assign(new Error('无权编辑该客户的报名'), { code: 'FORBIDDEN', status: 403 })
     if (!Array.isArray(drafts)) throw Object.assign(new Error('enrollments 必须是数组'), { code: 'INVALID_ENROLLMENTS', status: 400 })
-    if (!database.customers.some((item) => item.id === customerId)) throw new Error('客户不存在')
+    if (!customer) throw new Error('客户不存在')
     for (const draft of drafts) {
       if (!draft || typeof draft !== 'object' || Array.isArray(draft) || typeof draft.productId !== 'string' || !draft.productId.trim() || Object.keys(draft).some((key) => !['productId', 'paymentStatus', 'amount', 'enrolledAt', 'paidAt'].includes(key))) throw Object.assign(new Error('报名课程数据无效'), { code: 'INVALID_ENROLLMENTS', status: 400 })
     }
+    if (actor.permissionRole === 'MENTOR' && drafts.some((draft) => Object.keys(draft).some((key) => key !== 'productId'))) throw Object.assign(new Error('导师仅可编辑报名课程，不能修改付款信息'), { code: 'FORBIDDEN', status: 403 })
     const historicalProductIds = new Set(database.enrollments.filter((item) => item.customerId === customerId).map((item) => item.productId))
     for (const { productId } of drafts) if (!activeProduct(database, productId) && !historicalProductIds.has(productId)) throw Object.assign(new Error('不能新增已下架或无效课程'), { code: 'INVALID_ENROLLMENTS', status: 400 })
     const current = database.enrollments.filter((item) => item.customerId === customerId && item.status !== 'CANCELLED').map((item) => item.productId).sort()
