@@ -73,6 +73,16 @@ export function normalizeDatabaseDto(value: unknown): Database {
   }
 }
 
+// Verify the requested course set, not merely a successful HTTP status.
+export function enrollmentSelectionMatches(value: unknown, customerId: string, drafts: EnrollmentDraft[]): boolean {
+  const database = objectValue(value)
+  if (database._dataFreshness === 'DELAYED' || !Array.isArray(database.customers) || !Array.isArray(database.enrollments)) return false
+  if (!database.customers.some((item) => item?.id === customerId)) return false
+  const actual = database.enrollments.filter((item) => item?.customerId === customerId && item.status !== 'CANCELLED').map((item) => item.productId).sort()
+  const expected = [...new Set(drafts.map((item) => item.productId))].sort()
+  return JSON.stringify(actual) === JSON.stringify(expected)
+}
+
 export interface AiDraft { summary: string; currentStatus: string; nextStep: string }
 export interface CustomerIntelligence { summary: AiCoreSummary; brief: AiBrief }
 export function buildLocalConsultationTopics(customer: Customer, sessions: ServiceSession[] = []): ConsultationTopicsResponse {
@@ -645,7 +655,29 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
       }
     },
     customerSaveStatus: (actorId, operationId, customerId) => request<CustomerSaveStatusResponse>(customerId ? `/api/customers/${encodeURIComponent(customerId)}/save-status?operationId=${encodeURIComponent(operationId)}` : `/api/customer-save-status?operationId=${encodeURIComponent(operationId)}`, actorId),
-    updateCustomerEnrollments: (actorId, customerId, enrollments) => request<Database>(`/api/customers/${encodeURIComponent(customerId)}/enrollments`, actorId, { method: 'PUT', body: JSON.stringify({ enrollments, operationId: `enrollments-${customerId}-${Date.now()}` }) }),
+    updateCustomerEnrollments: async (actorId, customerId, enrollments) => {
+      const path = `/api/customers/${encodeURIComponent(customerId)}`
+      let uncertain = false
+      try {
+        const saved = await request<Database>(`${path}/enrollments`, actorId, { method: 'PUT', body: JSON.stringify({ enrollments, operationId: `enrollments-${customerId}-${Date.now()}` }) })
+        if (enrollmentSelectionMatches(saved, customerId, enrollments)) return normalizeDatabaseDto(saved)
+        uncertain = true
+      } catch (error) {
+        if (!(error instanceof ApiError) || !(['REQUEST_TIMEOUT', 'NETWORK_UNREACHABLE', 'INVALID_RESPONSE'].includes(error.code) || (error.httpStatus !== undefined && error.httpStatus >= 500))) throw error
+        uncertain = true
+      }
+      // Read back once. Never repeat a write just because its response was lost.
+      // Course-set equality cannot verify a payment-field edit.
+      if (uncertain && enrollments.every((draft) => Object.keys(draft).every((key) => key === 'productId'))) {
+        try {
+          const detail = await request<Database>(`${path}/detail`, actorId)
+          if (enrollmentSelectionMatches(detail, customerId, enrollments)) return normalizeDatabaseDto(detail)
+        } catch (error) {
+          if (error instanceof ApiError && [401, 403, 404].includes(error.httpStatus ?? 0)) throw error
+        }
+      }
+      throw new ApiError({ code: 'ENROLLMENT_RESULT_UNKNOWN', message: '暂未核实报名结果，请保留当前选择，刷新客户档案核对后再试。' })
+    },
     assignAppointment: (actorId, appointmentId, mentorId) => request<Database>(`/api/appointments/${encodeURIComponent(appointmentId)}/assign`, actorId, { method: 'POST', body: JSON.stringify({ mentorId }) }),
     markFollowupDone: (actorId, appointmentId) => request<Database>(`/api/appointments/${encodeURIComponent(appointmentId)}/complete-followup`, actorId, { method: 'POST', body: '{}' }),
     saveFeedback: (actorId, feedback) => request<Database>(`/api/appointments/${encodeURIComponent(feedback.appointmentId)}/feedback`, actorId, { method: 'POST', body: JSON.stringify(feedback) }),
