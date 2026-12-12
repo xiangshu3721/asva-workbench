@@ -4,6 +4,55 @@ import { CLIENT_CUSTOMER_SAVE_HARD_TIMEOUT_MS, CLIENT_CUSTOMER_SAVE_TIMEOUT_MS, 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('HTTP environment diagnostics', () => {
+  describe('enrollment save feedback', () => {
+    const detail = (productIds: string[]) => ({
+      customers: [{ id: 'CUS-1', name: 'Synthetic' }],
+      enrollments: productIds.map((productId) => ({ customerId: 'CUS-1', productId, status: 'ACTIVE', paymentStatus: 'UNRECORDED' })),
+    })
+    const response = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } })
+    const drafts = [{ productId: 'P1' }, { productId: 'P2' }]
+    it('returns a verified successful save without a second request', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response(detail(['P2', 'P1'])))
+      vi.stubGlobal('fetch', fetchMock)
+      const saved = await createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', drafts)
+      expect(saved.enrollments).toHaveLength(2)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    it('recovers a lost save response through one read-only detail request', async () => {
+      const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(response(detail(['P1', 'P2'])))
+      vi.stubGlobal('fetch', fetchMock)
+      const saved = await createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', drafts)
+      expect(saved.enrollments).toHaveLength(2)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls[0][1].method).toBe('PUT')
+      expect(String(fetchMock.mock.calls[1][0])).toContain('/api/customers/CUS-1/detail')
+      expect(fetchMock.mock.calls[1][1].method ?? 'GET').toBe('GET')
+    })
+    it('keeps a mismatched readback unconfirmed without repeating the write', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response(detail(['P1']))).mockResolvedValueOnce(response(detail(['P1'])))
+      vi.stubGlobal('fetch', fetchMock)
+      await expect(createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', drafts)).rejects.toMatchObject({ code: 'ENROLLMENT_RESULT_UNKNOWN' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+    it('does not recover a forbidden request as success', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response({ code: 'FORBIDDEN', message: '无权编辑' }, 403))
+      vi.stubGlobal('fetch', fetchMock)
+      await expect(createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', drafts)).rejects.toMatchObject({ httpStatus: 403 })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    it('does not treat a missing customer or missing enrollment list as an empty successful save', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response({ customers: [] })).mockResolvedValueOnce(response({ customers: [{ id: 'CUS-1' }] }))
+      vi.stubGlobal('fetch', fetchMock)
+      await expect(createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', [])).rejects.toMatchObject({ code: 'ENROLLMENT_RESULT_UNKNOWN' })
+    })
+    it('does not infer payment changes from course-set equality after a lost response', async () => {
+      const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      vi.stubGlobal('fetch', fetchMock)
+      await expect(createHttpApi('http://127.0.0.1:8788').updateCustomerEnrollments('STAFF-1', 'CUS-1', [{ productId: 'P1', amount: 100 }])).rejects.toMatchObject({ code: 'ENROLLMENT_RESULT_UNKNOWN' })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('keeps one-line understanding on its own read and refresh endpoints', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ customerId: 'CUS-1', status: 'STALE', oneLineUnderstanding: null, meta: {}, evidence_refs: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
