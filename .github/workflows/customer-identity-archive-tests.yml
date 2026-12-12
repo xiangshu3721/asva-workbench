@@ -8,6 +8,8 @@ on:
       - 'shared/customer-foundation.mjs'
       - 'shared/customer-foundation.test.mjs'
       - 'src/App.tsx'
+      - 'src/clientApi.ts'
+      - 'src/clientApi.test.ts'
       - 'src/customer-identity-errors.ts'
       - 'src/customer-identity-errors.test.ts'
       - 'src/customer-profile-status.ts'
@@ -30,6 +32,6 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test -- server/customer-save-p0.test.mjs shared/customer-foundation.test.mjs src/customer-identity-errors.test.ts src/customer-profile-status.test.ts src/customer-initial-archive.test.ts
+      - run: npm test -- server/customer-save-p0.test.mjs shared/customer-foundation.test.mjs src/customer-identity-errors.test.ts src/customer-profile-status.test.ts src/customer-initial-archive.test.ts src/clientApi.test.ts server/enrollment-edit.test.mjs
       - run: npm run typecheck
       - run: npm run build
