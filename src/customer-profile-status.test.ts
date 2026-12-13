@@ -5,6 +5,7 @@ import {
   countProfileVerificationItems,
   customerProfileCoverageLabel,
   isAutomaticProfileInProgress,
+  shouldOfferManualProfileArchive,
 } from './customer-profile-status'
 
 describe('customer profile archive status', () => {
@@ -22,6 +23,15 @@ describe('customer profile archive status', () => {
     expect(isAutomaticProfileInProgress('FAILED', false, false)).toBe(false)
     expect(isAutomaticProfileInProgress('REVIEW_REQUIRED', true)).toBe(false)
     expect(isAutomaticProfileInProgress('COMPLETED', true)).toBe(false)
+  })
+
+  it('keeps manual archive available for raw-only profiles and failed automatic archives', () => {
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: false })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'FAILED' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'NO_USABLE_OUTPUT' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'DISABLED' })).toBe(true)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '原始资料', hasStructuredContent: true, status: 'COMPLETED' })).toBe(false)
+    expect(shouldOfferManualProfileArchive({ rawNotes: '   ', hasStructuredContent: false })).toBe(false)
   })
 
   it('counts visible items that need verification and deduplicates the same evidence', () => {
@@ -87,6 +97,8 @@ describe('customer profile archive status', () => {
   it('explains completed extraction separately from information still awaiting confirmation', () => {
     expect(automaticProfileStatusMessage('REVIEW_REQUIRED', 1)).toBe('AI整理已完成，档案已更新；另有 1 条信息待核实。')
     expect(automaticProfileStatusMessage('COMPLETED', 0)).toBe('AI整理完成，档案已更新。')
+    expect(automaticProfileStatusMessage('DISABLED', 0)).toContain('可使用手动整理')
+    expect(automaticProfileStatusMessage('NOT_REQUIRED', 0)).toBe('')
     expect(automaticProfileStatusMessage('NOT_STARTED', 0, true)).toContain('等待后台开始整理')
     expect(automaticProfileStatusMessage('FAILED', 0, false, false)).toContain('查看详情')
   })

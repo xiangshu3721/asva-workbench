@@ -21,6 +21,6 @@
 
 ## 冲突边界
 
-手机号命中 Customer A、微信号命中 Customer B 时返回 `IDENTITY_CONFLICT`，阻止创建或覆盖，不自动合并、不自动选择。重复手机号/微信号同样阻止自动写入；同名只提示并允许管理员确认后新建。
+手机号命中 Customer A、微信号命中 Customer B 时返回 `IDENTITY_CONFLICT`，阻止创建或覆盖，不自动合并、不自动选择。重复手机号/微信号同样阻止自动写入；同名不是唯一标识，联系方式不同即可直接新建。
 
 Stage 1 不做 Customer Merge；只识别、提示、阻止继续产生重复。

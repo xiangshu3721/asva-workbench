@@ -19,6 +19,21 @@ export function isAutomaticProfileInProgress(
   return false
 }
 
+
+/**
+ * Keep a manual recovery path visible for any customer whose raw notes have
+ * not yet been archived, or whose automatic archive ended in a recoverable
+ * failure. Completed profiles do not show a redundant action.
+ */
+export function shouldOfferManualProfileArchive(state: {
+  rawNotes?: string | null
+  hasStructuredContent: boolean
+  status?: AutomaticProfileStatus
+}): boolean {
+  if (!String(state.rawNotes || '').trim()) return false
+  return !state.hasStructuredContent || state.status === 'FAILED' || state.status === 'NO_USABLE_OUTPUT' || state.status === 'DISABLED'
+}
+
 export function countProfileVerificationItems(
   materialization?: Pick<ProfileMaterialization, 'sections' | 'provisionalItems'>,
 ): number {
@@ -54,6 +69,10 @@ export function automaticProfileStatusMessage(
     ? `另有 ${pendingVerificationCount} 条信息待核实。`
     : ''
   switch (status) {
+    case 'NOT_REQUIRED':
+      return ''
+    case 'DISABLED':
+      return '自动归档当前未开启，原始资料仍保留；可使用手动整理。'
     case 'NOT_STARTED':
       return hasPendingMarker ? '资料已保存，等待后台开始整理；页面会自动检查进度。' : ''
     case 'PENDING':

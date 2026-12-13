@@ -69,18 +69,15 @@ function validateManualCustomer(input: ManualCustomerInput) {
   return { nickname, phone: contacts.phone, wechat: contacts.wechat, introducer: input.introducer?.trim() ?? '' }
 }
 
-function customerDuplicates(database: Database, input: ManualCustomerInput): CustomerDuplicateMatch[] {
+function customerDuplicates(database: Database, input: ManualCustomerInput, { contactOnly = false } = {}): CustomerDuplicateMatch[] {
   const { nickname, phone, wechat } = validateManualCustomer(input)
-  const normalizedNickname = nickname.trim().replace(/\s+/g, ' ').toLowerCase()
   return database.customers.flatMap((customer) => {
-    const matchedBy = normalizePhone(customer.phone) === phone && phone
-      ? 'phone'
-      : normalizeWechat(customer.wechat) === wechat && wechat
-        ? 'wechat'
-        : customer.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedNickname
-          ? 'nickname_exact'
-          : ''
-    return matchedBy ? [{ customer: customer as Customer, matchedBy: matchedBy as CustomerDuplicateMatch['matchedBy'] }] : []
+    const phoneMatched = Boolean(phone && normalizePhone(customer.phone) === phone)
+    const wechatMatched = Boolean(wechat && normalizeWechat(customer.wechat) === wechat)
+    const nicknameMatched = Boolean(!contactOnly && nickname && customer.name.trim().toLowerCase() === nickname.trim().toLowerCase())
+    if (!phoneMatched && !wechatMatched && !nicknameMatched) return []
+    const matchedBy = phoneMatched && wechatMatched ? 'phone_and_wechat' : phoneMatched ? 'phone' : wechatMatched ? 'wechat' : 'nickname_exact'
+    return [{ customer: customer as Customer, matchedBy }]
   })
 }
 
@@ -330,11 +327,15 @@ export function createLocalRepository(): AsvaRepository {
       const actor = getStaff(database, actorId)
       assertActive(actor)
       assertCustomerManager(actor)
-      const identity = resolveCustomerIdentity(database.customers, input)
-      const duplicates = customerDuplicates(database, input)
-      const identitySummary = { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence }
-      if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别匹配到了不同客户，请人工确认。'), { code: 'IDENTITY_CONFLICT', matches: duplicates, identity: identitySummary })
-      if (identity.result === 'EXACT_MATCH') throw Object.assign(new Error('该联系方式已匹配到现有客户，请打开原档案更新。'), { code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: identitySummary })
+      const visible = scopedDatabase(database, actor)
+      const identity = resolveCustomerIdentity(visible.customers, input)
+      const duplicates = customerDuplicates(visible, input, { contactOnly: identity.result === 'EXACT_MATCH' || identity.result === 'CONFLICT' })
+      const matchedBy = new Set(duplicates.map((item) => item.matchedBy))
+      if (identity.result === 'CONFLICT') throw Object.assign(new Error('手机号和微信号分别对应不同客户，请人工核对。'), { code: 'IDENTITY_CONFLICT', matches: duplicates, identity: { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence } })
+      if (identity.result === 'EXACT_MATCH') {
+        const message = matchedBy.has('phone_and_wechat') ? '手机号和微信号已对应已有客户。' : matchedBy.has('phone') ? '手机号已被使用。' : matchedBy.has('wechat') ? '微信号已被使用。' : '联系方式已被系统占用，无法查看已有客户。'
+        throw Object.assign(new Error(message), { code: 'CUSTOMER_DUPLICATE', matches: duplicates, identity: { result: identity.result, match_reasons: identity.match_reasons, confidence: identity.confidence } })
+      }
       const updates = input.profileUpdates ?? []
       const customer = createManualCustomer(database, input, updates, actor)
       mergeEnrollments(database, customer.id, input.enrollments, actor.id)
