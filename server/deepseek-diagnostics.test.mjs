@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./config.mjs', () => ({ config: { appEnv: 'test', deepseek: { apiKey: 'synthetic-test-key', model: 'legacy-model', evidenceModel: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' } } }))
 
-const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS, EVIDENCE_EXTRACT_MAX_TOKENS } = await import('./deepseek.mjs')
+const { classifyDeepSeekResponse, createCustomerUnderstanding, createCustomerOneLineUnderstanding, createCustomerSalesUnderstanding, createEvidenceCandidates, CUSTOMER_UNDERSTANDING_MAX_TOKENS, CUSTOMER_UNDERSTANDING_THINKING, CUSTOMER_ONE_LINE_UNDERSTANDING_TIMEOUT_MS, CUSTOMER_ONE_LINE_UNDERSTANDING_MAX_TOKENS, EVIDENCE_EXTRACT_TIMEOUT_MS, EVIDENCE_EXTRACT_MAX_ATTEMPTS, EVIDENCE_EXTRACT_MAX_TOKENS } = await import('./deepseek.mjs')
 
 describe('DeepSeek processing diagnostics', () => {
   it('keeps Evidence extraction within the CloudBase request budget', () => {
@@ -99,6 +99,17 @@ describe('DeepSeek processing diagnostics', () => {
     expect(promptInput.evidence_refs).toEqual([expect.objectContaining({ evidence_ref: 'E1' })])
     expect(serialized).not.toContain('MUST_NOT_BE_SENT')
     expect(serialized).not.toContain('RAW_CONSULTATION_SNAPSHOT_MUST_NOT_BE_SENT')
+  })
+
+  it('sends existing service catalog and bounded matching guidance to sales analysis', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await createCustomerSalesUnderstanding({ context: { available_services: [{ name: '合成课程', description: '合成课程说明' }], evidence_refs: [] } })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const input = JSON.parse(body.messages.find((message) => message.role === 'user').content)
+    expect(input.available_services).toEqual([{ name: '合成课程', description: '合成课程说明' }])
+    expect(body.messages.filter((message) => message.role === 'system').map((message) => message.content).join(' ')).toContain('目录未说明的适用人群、效果和承诺不得补写')
   })
 
   it('fails closed on empty and truncated structured-understanding output', async () => {
