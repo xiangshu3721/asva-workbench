@@ -1,7 +1,7 @@
 import { buildCustomerUnderstandingContext } from './customer-understanding.mjs'
 
 export const CUSTOMER_SALES_UNDERSTANDING_VERSION = 'customer-sales-understanding-v1'
-export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v1'
+export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2'
 export const SALES_STRATEGIES = new Set(['STABILIZE_BEFORE_SALE', 'DISCOVER_BEFORE_SALE', 'EXPERIENCE_NURTURE', 'COGNITIVE_GROWTH_READY', 'LONG_TERM_SERVICE_EXPLORABLE'])
 export const SALES_TIMINGS = new Set(['PAUSE', 'NURTURE', 'READY', 'HIGH_READINESS'])
 export const COMMERCIAL_LEVELS = new Set(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'])
@@ -44,6 +44,15 @@ function hash(value) {
   let hashValue = 2166136261
   for (const character of JSON.stringify(stable(value))) { hashValue ^= character.codePointAt(0); hashValue = Math.imul(hashValue, 16777619) }
   return (hashValue >>> 0).toString(16).padStart(8, '0')
+}
+
+function availableServiceCatalog(products = []) {
+  return products
+    .filter((item) => item && item.active !== false && item.status === '在售')
+    .map((item) => ({ name: text(item.name, 100), description: text(item.summary, 500) }))
+    .filter((item) => item.name)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    .slice(0, 30)
 }
 
 function normalizeHistory({ enrollments = [], products = [], sessions = [] } = {}) {
@@ -246,6 +255,7 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
   const confirmed = evidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' && item.evidenceType !== 'HYPOTHESIS')
   const signals = commercialSignals(confirmed, enrollments)
   const history = normalizeHistory({ enrollments, products, sessions })
+  const availableServices = availableServiceCatalog(products)
   const context = {
     schema_version: CUSTOMER_SALES_UNDERSTANDING_VERSION,
     generated_at: now,
@@ -268,9 +278,10 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
     paid_history_count: signals.paidHistory.length,
     historical_enrollments: history.enrollmentHistory,
     service_history: history.serviceHistory,
+    available_services: availableServices,
     safety: safetyAssessment ? { service_gate: safetyAssessment.service_gate, commercial_block: safetyAssessment.commercial_block, risk_level: safetyAssessment.risk_level, next_action: safetyAssessment.next_action } : null,
   }
-  context.input_fingerprint = hash({ customerId: customer.id, profileVersion: customer.profileVersion || 0, evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue })), enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount })), sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic })), safety: context.safety })
+  context.input_fingerprint = hash({ customerId: customer.id, profileVersion: customer.profileVersion || 0, evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue })), enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount })), sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic })), availableServices, safety: context.safety })
   return context
 }
 

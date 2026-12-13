@@ -37,6 +37,18 @@ describe('CustomerSalesUnderstandingV1 contract', () => {
     expect(context.historical_enrollments[0].payment_status).toBe('UNRECORDED')
   })
 
+  it('injects only active existing course descriptions and fingerprints catalog changes', () => {
+    const customer = { id: 'CUS-1', profileVersion: 1, profileFields: {} }
+    const products = [
+      { id: 'P-1', name: '成长课程', summary: '面向成长目标的课程介绍', status: '在售', active: true },
+      { id: 'P-2', name: '已下架课程', summary: '不应进入分析目录', status: '筹备中', active: false },
+      { id: 'P-3', name: '无效状态课程', summary: '状态未知', status: '筹备中', active: true },
+    ]
+    const context = buildCustomerSalesContext({ customer, products })
+    expect(context.available_services).toEqual([{ name: '成长课程', description: '面向成长目标的课程介绍' }])
+    expect(buildCustomerSalesContext({ customer, products: [{ ...products[0], summary: '更新后的介绍' }] }).input_fingerprint).not.toBe(context.input_fingerprint)
+  })
+
   it('normalizes financial evidence into stable categories with provenance', () => {
     const financial = [
       evidence({ id: 'E-INCOME', displayText: '过去3个月平均月收入约7000～9000元', sourceExcerpt: '过去3个月平均月收入约7000～9000元' }),
