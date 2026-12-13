@@ -14,7 +14,7 @@ describe('R043 customer archive and understanding persistence', () => {
   })
 
   it('restores persisted consultation understanding with a read on customer mount', () => {
-    expect(appSource).toContain('Promise.allSettled([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])')
+    expect(appSource).toContain('Promise.all([loadOneLineUnderstanding(), loadUnderstanding(), loadSalesUnderstanding()])')
     expect(appSource).toContain('const result = await props.resourceCache.load(cacheKey, async () =>')
     expect(appSource).not.toContain("setUnderstandingByCustomerId((current) => ({ ...current, [requestCustomerId]: { ...current[requestCustomerId], value: undefined")
   })
@@ -26,7 +26,6 @@ describe('R043 customer archive and understanding persistence', () => {
     expect(repositorySource).toContain('this.salesUnderstandingRefreshInFlight = new Map()')
     expect(repositorySource).toContain('const request = this.refreshCustomerSalesUnderstandingUnsafe(actorId, customerId, { force })')
     expect(repositorySource).toContain("return this.customerWriteQueue.run(customerId, () => this.refreshCustomerSafetyAssessmentUnsafe(actorId, customerId, { force }))")
-    expect(repositorySource).toContain('this.understandingRefreshInFlight.set(customerId, request)')
   })
 
   it('does not automatically process a stale source after remount', () => {
