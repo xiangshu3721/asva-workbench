@@ -1224,4 +1224,9 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .v2-framing-label { display: inline-block; align-self: flex-start; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
 .v2-framing-prefer { background: #e6f4ea; color: #1e7e34; }
 .v2-framing-avoid { background: #fee2e2; color: #b91c1c; }
+.v2-count-tag-empty { background: #f3f4f6; color: #6b7280; }
+.v2-empty-placeholder { margin: 4px 0 0; font-size: 12px; color: #6b7280; line-height: 1.6; }
+.v2-safety-pause-note { color: #9a6700; background: #fef7e0; padding: 8px 10px; border-radius: 8px; }
+.consultation-grid-after-deep { margin-top: 14px; }
+
 

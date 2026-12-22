@@ -51,15 +51,24 @@ function baseSales(overrides: Partial<CustomerSalesUnderstandingV1> = {}): Custo
 }
 
 describe('S1 Understanding & Sales V2 two-layer H5 prototype', () => {
-  it('gracefully hides deep layers for legacy V1 JSON and SPARSE empty arrays', () => {
+  it('always renders all consultation and sales V2 sections with explicit placeholders when data is empty', () => {
     const legacyConsultationHtml = renderToStaticMarkup(<ConsultationDeepLayer understanding={baseUnderstanding()} refs={[]} />)
-    expect(legacyConsultationHtml).toBe('')
+    expect(legacyConsultationHtml).toContain('心理特征（互动与应对特征）')
+    expect(legacyConsultationHtml).toContain('当下情绪状态')
+    expect(legacyConsultationHtml).toContain('背后的情感需要')
+    expect(legacyConsultationHtml).toContain('暂无数据')
+    expect(legacyConsultationHtml.indexOf('心理特征（互动与应对特征）')).toBeLessThan(legacyConsultationHtml.indexOf('当下情绪状态'))
+    expect(legacyConsultationHtml.indexOf('当下情绪状态')).toBeLessThan(legacyConsultationHtml.indexOf('背后的情感需要'))
 
     const legacySalesActionHtml = renderToStaticMarkup(<SalesActionV2Layer sales={baseSales()} refs={[]} />)
-    expect(legacySalesActionHtml).toBe('')
+    expect(legacySalesActionHtml).toContain('合适的沟通语言')
+    expect(legacySalesActionHtml).toContain('销转路径')
+    expect(legacySalesActionHtml).toContain('当前资料尚不足以规划明确销转路径')
 
     const legacySalesDeepHtml = renderToStaticMarkup(<SalesDeepV2Layer sales={baseSales()} refs={[]} />)
-    expect(legacySalesDeepHtml).toBe('')
+    expect(legacySalesDeepHtml).toContain('购买动机与决策因素')
+    expect(legacySalesDeepHtml).toContain('抗拒点与顾虑')
+    expect(legacySalesDeepHtml).toContain('暂无数据')
   })
 
   it('renders collapsible consultation deep layer cards with summary preview, basis pill, as_of, and verification question', () => {
@@ -90,8 +99,8 @@ describe('S1 Understanding & Sales V2 two-layer H5 prototype', () => {
     })
     const html = renderToStaticMarkup(<ConsultationDeepLayer understanding={understanding} refs={baseRefs} />)
     expect(html).toContain('深度理解层')
+    expect(html).toContain('心理特征（互动与应对特征）')
     expect(html).toContain('当下情绪状态')
-    expect(html).toContain('互动与应对特征')
     expect(html).toContain('背后的情感需要')
     expect(html).toContain('记录时间 2026-12-18')
     expect(html).toContain('待核实提问')
@@ -99,7 +108,7 @@ describe('S1 Understanding & Sales V2 two-layer H5 prototype', () => {
     expect(html).toContain('AI 待核实假设')
   })
 
-  it('renders sales action V2 layer and deep layer, and hides conversion_path when safety-paused', () => {
+  it('renders sales action V2 layer and deep layer, and shows safety-pause placeholder instead of steps when safety-paused', () => {
     const richSales = baseSales({
       strategy: 'EXPERIENCE_NURTURE',
       sales_timing: 'NURTURE',
@@ -142,9 +151,11 @@ describe('S1 Understanding & Sales V2 two-layer H5 prototype', () => {
     expect(deepHtml).toContain('现实顾虑')
     expect(deepHtml).toContain('停止推进条件')
 
-    // Safety-paused sales must hide conversion_path even if present in payload
+    // Safety-paused sales keeps the section visible with an explicit pause placeholder, never showing advancing steps
     const pausedHtml = renderToStaticMarkup(<SalesActionV2Layer sales={{ ...richSales, strategy: 'STABILIZE_BEFORE_SALE', sales_timing: 'PAUSE' }} refs={baseRefs} />)
-    expect(pausedHtml).not.toContain('销转路径')
+    expect(pausedHtml).toContain('销转路径')
+    expect(pausedHtml).toContain('暂不展示商业销转步骤')
+    expect(pausedHtml).not.toContain('第一步：轻体验对齐')
     expect(pausedHtml).toContain('合适的沟通语言')
   })
 
