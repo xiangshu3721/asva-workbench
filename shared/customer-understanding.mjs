@@ -3,14 +3,14 @@ import { buildConsultationInputSnapshot } from './consultation-input-snapshot.mj
 import { buildConsultationTopics } from './consultation-topics.mjs'
 
 export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.5'
-export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v1.5-multisource-assessment'
+export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v2.0-portrait-grounded'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION = 'customer-one-line-understanding-v1'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION = 'one-line-understanding-v1.0'
 export const CONTEXT_DENSITY_POLICY_VERSION = 'DENSITY_V1'
 export const UNDERSTANDING_STATUSES = new Set(['FRESH', 'STALE', 'PROCESSING', 'FAILED'])
 export const UNDERSTANDING_CONFIDENCE = new Set(['LOW', 'MEDIUM', 'HIGH'])
 export const UNDERSTANDING_TYPES = new Set(['FACT_BASED', 'SELF_MEANING_BASED', 'SYNTHESIS', 'WORKING_HYPOTHESIS'])
-export const DIAGNOSIS_PATTERN = /(人格障碍|抑郁症|焦虑症|双相|精神病|依恋障碍|PTSD|MBTI|大五人格|依恋类型)/i
+export const DIAGNOSIS_PATTERN = /(人格障碍|抑郁症|焦虑症|双相|精神病|依恋障碍|PTSD|MBTI|大五人格|依恋类型|回避型依恋|焦虑型依恋|回避型人格|边缘型人格|自恋型人格|讨好型人格|高敏感人格)/i
 
 const SENSITIVE_FIELDS = new Set(['phone', 'wechat', 'current_mentor_id', 'mentor_id'])
 const EVIDENCE_ORDER = { FACT: 4, SELF_MEANING: 3, OBSERVATION: 2, HYPOTHESIS: 1 }
@@ -582,11 +582,20 @@ export function qualityCheckCustomerUnderstanding(value, { evidenceIds = [], ope
     const list = key === 'one_line_understanding' || key === 'current_life_phase' ? [value?.[key]].filter(Boolean) : (value?.[key] || [])
     groundingCandidates.push(...list)
   }
+  const v2GroundedCandidates = [
+    ...(Array.isArray(value?.current_emotion_state) ? value.current_emotion_state : []),
+    ...(Array.isArray(value?.interaction_patterns) ? value.interaction_patterns : []),
+  ].filter(Boolean)
   const ungrounded = groundingCandidates.filter((item) => !item.evidence_ids?.length && item.confidence !== 'LOW').length
   const total = groundingCandidates.length || 1
   walkStrings(value, (text) => { if (DIAGNOSIS_PATTERN.test(text)) errors.push('UNSUPPORTED_DIAGNOSIS') })
   if (value?.meta?.invalid_evidence_refs?.length) errors.push('UNKNOWN_EVIDENCE_REF')
-  for (const item of groundingCandidates) for (const id of item.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
+  for (const item of [...groundingCandidates, ...v2GroundedCandidates]) for (const id of item.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
+  for (const item of v2GroundedCandidates) {
+    if (!item.evidence_ids?.length && (item.confirmation_status === 'CONFIRMED' || item.basis_type === 'CUSTOMER_EXPLICIT')) {
+      errors.push('UNGROUNDED_V2_INSIGHT')
+    }
+  }
   for (const conflictField of openConflictFields) {
     const conflictText = JSON.stringify(value || {})
     if (conflictText.includes(`"${conflictField}"`) || conflictText.includes(conflictField)) errors.push('OPEN_CONFLICT_USED_AS_FACT')

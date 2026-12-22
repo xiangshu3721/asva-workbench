@@ -540,5 +540,39 @@ describe('独立的一句话理解 V1', () => {
     })
     expect(context.recorded_context_meta.fields_present).toEqual(expect.arrayContaining(['notes', 'current_need']))
   })
+
+  it('enforces S2 consultation V2 gates: blocks personality labels, unknown refs, and ungrounded CONFIRMED V2 claims', () => {
+    const labeled = normalizeCustomerUnderstanding({
+      interaction_patterns: [{ summary: '客户属于典型的回避型依恋与讨好型人格', basis_type: 'AI_HYPOTHESIS', confirmation_status: 'NEEDS_VERIFICATION', evidence_ids: ['EVD-1'] }],
+      knowledge_gaps: [{ question: '待核实近期关系变化' }],
+    }, { evidenceIds: ['EVD-1'] })
+    expect(qualityCheckCustomerUnderstanding(labeled, { evidenceIds: ['EVD-1'] }).errors).toContain('UNSUPPORTED_DIAGNOSIS')
+
+    const ungroundedConfirmed = {
+      one_line_understanding: { text: '测试', evidence_ids: [], confidence: 'LOW', type: 'SYNTHESIS' },
+      top_issues: [],
+      current_life_phase: null,
+      current_needs: [],
+      current_emotion_state: [{ summary: '近期非常焦虑', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', evidence_ids: [] }],
+      core_blocks: [],
+      resources_and_strengths: [],
+      key_tensions: [],
+      knowledge_gaps: [{ question: '待核实近期情绪' }],
+      next_conversation: [],
+      service_cautions: [],
+      working_hypotheses: [],
+      meta: { overall_confidence: 'LOW', evidence_count: 0 },
+    }
+    expect(qualityCheckCustomerUnderstanding(ungroundedConfirmed, { evidenceIds: [] }).errors).toContain('UNGROUNDED_V2_INSIGHT')
+
+    const validV2 = normalizeCustomerUnderstanding({
+      current_emotion_state: [{ summary: '近期感到紧绷但仍希望保持表面平静', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', evidence_ids: ['EVD-1'], as_of: '2026-12-18' }],
+      interaction_patterns: [{ summary: '遇到冲突时倾向先独自消化，较少主动求助', basis_type: 'AI_HYPOTHESIS', confirmation_status: 'NEEDS_VERIFICATION', evidence_ids: ['EVD-1'], verification_question: '面对压力时您通常更习惯先自己处理吗？' }],
+      current_needs: [{ need: '希望获得被尊重且不催促的沟通空间', level: 'INFERRED', basis_type: 'AI_HYPOTHESIS', confirmation_status: 'NEEDS_VERIFICATION', verification_question: '这次交流您更希望先倾听梳理还是先讨论行动？', evidence_ids: ['EVD-1'], confidence: 'LOW', type: 'WORKING_HYPOTHESIS' }],
+      knowledge_gaps: [{ question: '待了解目前家庭支持系统的具体情况' }],
+    }, { evidenceIds: ['EVD-1'] })
+    expect(qualityCheckCustomerUnderstanding(validV2, { evidenceIds: ['EVD-1'] }).ok).toBe(true)
+  })
 })
+
 

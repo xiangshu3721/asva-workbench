@@ -229,6 +229,45 @@ describe('DeepSeek processing diagnostics', () => {
     })).rejects.toMatchObject({ code: 'ON_DEMAND_AI_PROMPT_TOO_LARGE', status: 413 })
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('sends S2 consultation V2 instructions and credibility_tier, restores evidence_ids, and strips ungrounded SPARSE V2 items', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{
+        finish_reason: 'stop',
+        message: {
+          content: JSON.stringify({
+            current_emotion_state: [
+              { summary: '近期因失眠感到疲惫紧绷', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', evidence_ids: ['E1'], as_of: '2026-12-18' },
+              { summary: '无依据的情绪猜测', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', evidence_ids: [] },
+            ],
+            interaction_patterns: [
+              { summary: '倾向先独自扛压力再沟通', basis_type: 'AI_HYPOTHESIS', confirmation_status: 'NEEDS_VERIFICATION', evidence_ids: ['E1'], verification_question: '面对压力时您更习惯先自己消化吗？' },
+            ],
+            knowledge_gaps: [{ question: '待确认目前家庭支持情况' }],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await createCustomerUnderstanding({
+      context: {
+        current_snapshot: {},
+        context_density: { classification: 'SPARSE' },
+        evidence_refs: [{ evidence_id: 'EVD-1', display_text: '连续两周失眠', excerpt: '连续两周失眠很累', occurred_at: '2026-12-18', evidence_type: 'SELF_MEANING', review_status: 'CONFIRMED', credibility_tier: 'CONFIRMED_SELF_MEANING' }],
+      },
+    })
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const systemText = body.messages.filter((m) => m.role === 'system').map((m) => m.content).join(' ')
+    const userPayload = JSON.parse(body.messages.find((m) => m.role === 'user').content)
+    expect(systemText).toContain('current_emotion_state')
+    expect(systemText).toContain('interaction_patterns')
+    expect(userPayload.evidence_refs[0].credibility_tier).toBe('CONFIRMED_SELF_MEANING')
+    expect(result.current_emotion_state).toHaveLength(1)
+    expect(result.current_emotion_state[0].evidence_ids).toEqual(['EVD-1'])
+    expect(result.interaction_patterns[0].evidence_ids).toEqual(['EVD-1'])
+  })
 })
 
 afterEach(() => vi.unstubAllGlobals())
+
