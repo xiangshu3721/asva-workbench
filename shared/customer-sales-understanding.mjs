@@ -2,14 +2,14 @@ import { buildCustomerUnderstandingContext } from './customer-understanding.mjs'
 import { classifyPrivacyText, combinePrivacyContext, resolvePrivacyPolicy } from './privacy-guard.mjs'
 
 export const CUSTOMER_SALES_UNDERSTANDING_VERSION = 'customer-sales-understanding-v1'
-export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2'
+export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2.1-ethical-guidance'
 export const SALES_STRATEGIES = new Set(['STABILIZE_BEFORE_SALE', 'DISCOVER_BEFORE_SALE', 'EXPERIENCE_NURTURE', 'COGNITIVE_GROWTH_READY', 'LONG_TERM_SERVICE_EXPLORABLE'])
 export const SALES_TIMINGS = new Set(['PAUSE', 'NURTURE', 'READY', 'HIGH_READINESS'])
 export const COMMERCIAL_LEVELS = new Set(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'])
 export const SALES_CONFIDENCE = new Set(['LOW', 'MEDIUM', 'HIGH'])
 
-const DIAGNOSIS_PATTERN = /(人格障碍|抑郁症|焦虑症|双相|精神病|依恋障碍|PTSD|依恋类型)/i
-const EXPLOITATIVE_TERMS = ['趁着', '抓住痛点成交', '制造焦虑', '逼单', '高客单', '收割', '稳赚', '必须购买', '不买就会', '痛点营销']
+const DIAGNOSIS_PATTERN = /(人格障碍|抑郁症|焦虑症|双相|精神病|依恋障碍|PTSD|依恋类型|回避型依恋|焦虑型依恋|回避型人格|边缘型人格|自恋型人格|讨好型人格|高敏感人格)/i
+const EXPLOITATIVE_TERMS = ['趁着', '抓住痛点成交', '制造焦虑', '逼单', '高客单', '收割', '稳赚', '必须购买', '不买就会', '痛点营销', '利用脆弱', '放大恐惧', '制造紧迫', '错失恐惧', '不报名就会', '趁其脆弱', '情绪逼单', '情感勒索', '限时催单', '强行成交']
 const EXPLOITATIVE_PATTERN = new RegExp(`(?:${EXPLOITATIVE_TERMS.join('|')})`, 'gi')
 const SAFE_GUIDANCE_CLAUSE_PATTERN = /(^|[，。；;]\s*)(?:不|不要|禁止|避免|不得|不能|严禁|不应|无需|不进行|不使用|不用|不做|不要用)[^。；;]*/g
 const UNSUPPORTED_DEEP_FEAR_PATTERN = /(被抛弃|抛弃恐惧|童年创伤|原生家庭创伤|深层创伤|依恋创伤)/i
