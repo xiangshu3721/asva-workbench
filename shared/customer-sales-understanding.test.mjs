@@ -304,5 +304,37 @@ describe('CustomerSalesUnderstandingV1 contract', () => {
     const safeCandidate = normalizeCustomerSalesUnderstanding({ strategy: 'STABILIZE_BEFORE_SALE', sales_timing: 'PAUSE' })
     expect(qualityCheckCustomerSalesUnderstanding(safeCandidate, { safetyAssessment: { risk_level: 'R3', service_gate: 'SAFETY_FIRST', commercial_block: 'HARD_BLOCK' } }).ok).toBe(true)
   })
+
+  it('blocks vulnerability exploitation and coercive framing in V2 sales modules while allowing safe avoid guidance', () => {
+    const coercive = normalizeCustomerSalesUnderstanding({
+      strategy: 'EXPERIENCE_NURTURE',
+      sales_timing: 'NURTURE',
+      communication_guidance: {
+        prefer_framing: ['可以放大恐惧并制造紧迫感促成报名'],
+        avoid_framing: [],
+        evidence_ids: ['EVD-1'],
+      },
+    }, { evidenceIds: ['EVD-1'], contextDensity: 'MEDIUM' })
+    expect(qualityCheckCustomerSalesUnderstanding(coercive, { evidenceIds: ['EVD-1'] }).errors).toContain('EXPLOITATIVE_LANGUAGE')
+
+    const ethical = normalizeCustomerSalesUnderstanding({
+      strategy: 'EXPERIENCE_NURTURE',
+      sales_timing: 'NURTURE',
+      communication_guidance: {
+        prefer_framing: ['先确认客户近期每周可投入的时间，尊重其节奏'],
+        avoid_framing: ['不要制造紧迫或利用脆弱处境促成决定'],
+        evidence_ids: ['EVD-1'],
+      },
+      conversion_path: [{
+        step: '第一步：轻体验对齐',
+        entry_condition: '客户主动询问体验安排',
+        next_action: '介绍体验课内容与时间安排',
+        pause_condition: '若客户表示近期时间紧张则暂缓',
+        evidence_ids: ['EVD-1'],
+      }],
+    }, { evidenceIds: ['EVD-1'], contextDensity: 'MEDIUM' })
+    expect(qualityCheckCustomerSalesUnderstanding(ethical, { evidenceIds: ['EVD-1'] }).ok).toBe(true)
+  })
 })
+
 

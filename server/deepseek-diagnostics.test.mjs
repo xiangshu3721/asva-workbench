@@ -267,7 +267,49 @@ describe('DeepSeek processing diagnostics', () => {
     expect(result.current_emotion_state[0].evidence_ids).toEqual(['EVD-1'])
     expect(result.interaction_patterns[0].evidence_ids).toEqual(['EVD-1'])
   })
+
+  it('sends S3 sales V2 schema with D5 catalog guidance, restores V2 evidence_ids, and clears conversion_path under safety pause', async () => {
+    const mockPayload = {
+      strategy: 'EXPERIENCE_NURTURE',
+      sales_timing: 'NURTURE',
+      summary: '先对齐节奏与时间约束。',
+      decision_factors: [{ summary: '每周可投入不超过2小时', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', evidence_ids: ['E1'] }],
+      objections: [{ summary: '担心工作忙难以坚持', kind: 'CONCERN', basis_type: 'CUSTOMER_EXPLICIT', confirmation_status: 'CONFIRMED', stop_condition: '近期无精力则暂缓', evidence_ids: ['E1'] }],
+      communication_guidance: { prefer_framing: ['先确认时间安排再决定'], avoid_framing: ['避免催促报名'], evidence_ids: ['E1'] },
+      conversion_path: [{ step: '轻体验对齐', entry_condition: '客户主动询问', next_action: '发送体验说明', pause_condition: '时间不合适则暂缓', evidence_ids: ['E1'] }],
+    }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(mockPayload) } }] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const normalResult = await createCustomerSalesUnderstanding({
+      context: {
+        customer_snapshot: { context_density: { classification: 'MEDIUM' } },
+        available_services: [{ name: '合成课程', description: '合成课程说明' }],
+        evidence_refs: [{ evidence_id: 'EVD-1', display_text: '每周最多2小时', excerpt: '每周最多腾出2小时', evidence_type: 'FACT' }],
+      },
+    })
+    const systemText = JSON.parse(fetchMock.mock.calls[0][1].body).messages.filter((m) => m.role === 'system').map((m) => m.content).join(' ')
+    expect(systemText).toContain('decision_factors')
+    expect(systemText).toContain('conversion_path')
+    expect(systemText).toContain('目录未说明的适用人群、效果和承诺不得补写')
+    expect(normalResult.decision_factors[0].evidence_ids).toEqual(['EVD-1'])
+    expect(normalResult.objections[0].evidence_ids).toEqual(['EVD-1'])
+    expect(normalResult.communication_guidance.evidence_ids).toEqual(['EVD-1'])
+    expect(normalResult.conversion_path[0].evidence_ids).toEqual(['EVD-1'])
+
+    const pausedResult = await createCustomerSalesUnderstanding({
+      context: {
+        customer_snapshot: { context_density: { classification: 'MEDIUM' } },
+        safety: { risk_level: 'R3', service_gate: 'SAFETY_FIRST', commercial_block: 'HARD_BLOCK' },
+        evidence_refs: [{ evidence_id: 'EVD-1', display_text: '每周最多2小时', excerpt: '每周最多腾出2小时', evidence_type: 'FACT' }],
+      },
+    })
+    expect(pausedResult.strategy).toBe('STABILIZE_BEFORE_SALE')
+    expect(pausedResult.sales_timing).toBe('PAUSE')
+    expect(pausedResult.conversion_path).toEqual([])
+  })
 })
 
 afterEach(() => vi.unstubAllGlobals())
+
 
