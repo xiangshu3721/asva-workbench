@@ -158,10 +158,13 @@ export function classifyUnderstandingContextDensity({ profileCoverage = 0, confi
 
 export function applyUnderstandingDensityPolicy(value, density = {}) {
   if (density.classification !== 'SPARSE') return value
+  const groundedOnly = (items, limit = 1) => (Array.isArray(items) ? items : []).filter((item) => Array.isArray(item?.evidence_ids) && item.evidence_ids.length > 0).slice(0, limit)
   return {
     ...value,
     top_issues: (value.top_issues || []).slice(0, 2),
     current_needs: (value.current_needs || []).slice(0, 3),
+    ...(Array.isArray(value.current_emotion_state) ? { current_emotion_state: groundedOnly(value.current_emotion_state, 1) } : {}),
+    ...(Array.isArray(value.interaction_patterns) ? { interaction_patterns: groundedOnly(value.interaction_patterns, 1) } : {}),
     core_blocks: (value.core_blocks || []).slice(0, 1),
     resources_and_strengths: (value.resources_and_strengths || []).slice(0, 2),
     key_tensions: [],
@@ -440,16 +443,51 @@ export function applyCurrentIssuePolicy(value, { currentIssueEvidenceIds = [], c
   return { ...value, top_issues: topIssues, next_conversation: entryPoints.slice(0, 3) }
 }
 
+const INSIGHT_BASIS_TYPES = new Set(['CUSTOMER_EXPLICIT', 'MENTOR_OBSERVATION', 'AI_HYPOTHESIS'])
+const INSIGHT_CONFIRMATION_STATUSES = new Set(['CONFIRMED', 'NEEDS_VERIFICATION', 'INSUFFICIENT'])
+
+function normalizeGroundedInsight(item) {
+  const summary = safeText(item?.summary || item?.text || item?.title || '', 180)
+  if (!summary) return null
+  const evidenceValues = item?.evidence_ids ?? item?.evidence_refs ?? item?.evidenceIds
+  const evidenceIds = unique(Array.isArray(evidenceValues) ? evidenceValues.map((entry) => typeof entry === 'object' ? entry.evidence_ref || entry.evidence_id : entry).filter(Boolean).map(String) : [])
+  const basisType = INSIGHT_BASIS_TYPES.has(item?.basis_type) ? item.basis_type : 'AI_HYPOTHESIS'
+  const confirmationStatus = INSIGHT_CONFIRMATION_STATUSES.has(item?.confirmation_status) ? item.confirmation_status : 'NEEDS_VERIFICATION'
+  const detail = safeText(item?.detail || item?.description || '', 260)
+  const verificationQuestion = safeText(item?.verification_question || '', 180)
+  return {
+    summary,
+    ...(detail ? { detail } : {}),
+    basis_type: basisType,
+    confirmation_status: confirmationStatus,
+    evidence_ids: evidenceIds,
+    ...(item?.as_of ? { as_of: safeText(item.as_of, 40) } : {}),
+    ...(verificationQuestion ? { verification_question: verificationQuestion } : {}),
+  }
+}
+
 export function normalizeCustomerUnderstanding(raw, { evidenceIds = [], now = new Date().toISOString() } = {}) {
   const allowed = new Set(evidenceIds)
   const refs = (item) => cleanInsight(item)
+  const normalizeNeed = (item) => {
+    const base = refs(item)
+    const verificationQuestion = safeText(item?.verification_question || '', 180)
+    return {
+      ...base,
+      ...(INSIGHT_BASIS_TYPES.has(item?.basis_type) ? { basis_type: item.basis_type } : {}),
+      ...(INSIGHT_CONFIRMATION_STATUSES.has(item?.confirmation_status) ? { confirmation_status: item.confirmation_status } : {}),
+      ...(verificationQuestion ? { verification_question: verificationQuestion } : {}),
+    }
+  }
   const normalized = {
     schema_version: CUSTOMER_UNDERSTANDING_VERSION,
     generated_at: typeof raw?.generated_at === 'string' ? raw.generated_at : now,
     one_line_understanding: refs(raw?.one_line_understanding),
     top_issues: asList(raw?.top_issues, 5).map((item) => refs(item)),
     current_life_phase: raw?.current_life_phase ? refs(raw.current_life_phase) : null,
-    current_needs: asList(raw?.current_needs, 5).map((item) => refs(item)),
+    current_needs: asList(raw?.current_needs, 5).map((item) => normalizeNeed(item)),
+    ...(raw?.current_emotion_state !== undefined ? { current_emotion_state: asList(raw.current_emotion_state, 3).map(normalizeGroundedInsight).filter(Boolean) } : {}),
+    ...(raw?.interaction_patterns !== undefined ? { interaction_patterns: asList(raw.interaction_patterns, 3).map(normalizeGroundedInsight).filter(Boolean) } : {}),
     core_blocks: asList(raw?.core_blocks, 5).map((item) => refs(item)),
     resources_and_strengths: asList(raw?.resources_and_strengths, 5).map((item) => refs(item)),
     key_tensions: asList(raw?.key_tensions, 5).map((item) => refs(item)),
@@ -461,8 +499,19 @@ export function normalizeCustomerUnderstanding(raw, { evidenceIds = [], now = ne
   }
   const invalidEvidenceRefs = []
   const filterRefs = (item) => ({ ...item, evidence_ids: item.evidence_ids.filter((id) => { if (!allowed.has(id)) invalidEvidenceRefs.push(id); return allowed.has(id) }) })
+  const filterGroundedRefs = (item) => {
+    const filtered = filterRefs(item)
+    if (filtered.evidence_ids.length) return filtered
+    return {
+      ...filtered,
+      basis_type: filtered.basis_type === 'CUSTOMER_EXPLICIT' ? 'AI_HYPOTHESIS' : filtered.basis_type,
+      confirmation_status: filtered.confirmation_status === 'CONFIRMED' ? 'NEEDS_VERIFICATION' : filtered.confirmation_status,
+    }
+  }
   normalized.one_line_understanding = filterRefs(normalized.one_line_understanding)
   for (const key of ['top_issues', 'current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions', 'working_hypotheses']) normalized[key] = normalized[key].map(filterRefs)
+  if (Array.isArray(normalized.current_emotion_state)) normalized.current_emotion_state = normalized.current_emotion_state.map(filterGroundedRefs)
+  if (Array.isArray(normalized.interaction_patterns)) normalized.interaction_patterns = normalized.interaction_patterns.map(filterGroundedRefs)
   if (normalized.current_life_phase) normalized.current_life_phase = filterRefs(normalized.current_life_phase)
   normalized.knowledge_gaps = normalized.knowledge_gaps.map(filterRefs)
   normalized.meta.invalid_evidence_refs = unique(invalidEvidenceRefs)
@@ -487,6 +536,15 @@ export function applyUnderstandingGroundingPolicy(value, { confirmedEvidenceIds 
       type: ['FACT_BASED', 'SELF_MEANING_BASED'].includes(item.type) ? 'SYNTHESIS' : item.type,
     }
   }
+  const calibrateGrounded = (item) => {
+    if (!item) return item
+    if (grounded(item)) return item
+    return {
+      ...item,
+      basis_type: item.basis_type === 'CUSTOMER_EXPLICIT' ? 'AI_HYPOTHESIS' : item.basis_type,
+      confirmation_status: item.confirmation_status === 'CONFIRMED' ? 'NEEDS_VERIFICATION' : item.confirmation_status,
+    }
+  }
   const result = {
     ...value,
     one_line_understanding: calibrate(value.one_line_understanding),
@@ -495,6 +553,8 @@ export function applyUnderstandingGroundingPolicy(value, { confirmedEvidenceIds 
   for (const key of ['current_needs', 'core_blocks', 'resources_and_strengths', 'key_tensions', 'next_conversation', 'service_cautions']) {
     result[key] = (value[key] || []).map((item) => calibrate(item))
   }
+  if (Array.isArray(value.current_emotion_state)) result.current_emotion_state = value.current_emotion_state.map(calibrateGrounded)
+  if (Array.isArray(value.interaction_patterns)) result.interaction_patterns = value.interaction_patterns.map(calibrateGrounded)
   result.working_hypotheses = (value.working_hypotheses || []).map((item) => calibrate(item, { hypothesis: true }))
   // top_issues already passes a separate, more restrictive current-issue
   // policy, including provisional directions; do not change its semantics.

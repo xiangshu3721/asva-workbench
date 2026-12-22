@@ -36,13 +36,47 @@ export interface UnderstandingGap {
   evidence_ids: string[]
 }
 
+export type InsightBasisType = 'CUSTOMER_EXPLICIT' | 'MENTOR_OBSERVATION' | 'AI_HYPOTHESIS'
+export type InsightConfirmationStatus = 'CONFIRMED' | 'NEEDS_VERIFICATION' | 'INSUFFICIENT'
+
+export interface GroundedInsightItem {
+  summary: string
+  detail?: string
+  basis_type: InsightBasisType
+  confirmation_status: InsightConfirmationStatus
+  evidence_ids: string[]
+  as_of?: string | null
+  verification_question?: string
+}
+
+export interface SalesObjectionItem extends GroundedInsightItem {
+  kind?: 'CONCERN' | 'EXPLICIT_REFUSAL'
+  stop_condition?: string
+}
+
+export interface SalesCommunicationGuidance {
+  prefer_framing: string[]
+  avoid_framing: string[]
+  evidence_ids?: string[]
+}
+
+export interface SalesConversionStep {
+  step: string
+  entry_condition: string
+  next_action: string
+  pause_condition?: string
+  evidence_ids?: string[]
+}
+
 export interface CustomerUnderstandingV1 {
   schema_version: string
   generated_at: string
   one_line_understanding: UnderstandingInsight
   top_issues: UnderstandingInsight[]
   current_life_phase: UnderstandingInsight | null
-  current_needs: UnderstandingInsight[]
+  current_needs: Array<UnderstandingInsight & { level?: 'EXPLICIT' | 'INFERRED'; basis_type?: InsightBasisType; confirmation_status?: InsightConfirmationStatus; verification_question?: string }>
+  current_emotion_state?: GroundedInsightItem[]
+  interaction_patterns?: GroundedInsightItem[]
   core_blocks: UnderstandingInsight[]
   resources_and_strengths: UnderstandingInsight[]
   key_tensions: UnderstandingInsight[]
@@ -115,6 +149,10 @@ export interface CustomerSalesUnderstandingV1 {
   aspirations: Array<CustomerSalesEvidenceItem & { gap?: string; clarity: string; confidence: UnderstandingConfidence }>
   willingness_to_pay: { level: CommercialLevel; explanation: string; positive_signals: string[]; negative_signals: string[]; unknowns: string[]; evidence_ids: string[] }
   ability_to_pay: { level: CommercialLevel; explanation: string; known_financial_signals: string[]; unknowns: string[]; evidence_ids: string[] }
+  decision_factors?: GroundedInsightItem[]
+  objections?: SalesObjectionItem[]
+  communication_guidance?: SalesCommunicationGuidance | null
+  conversion_path?: SalesConversionStep[]
   meta: { overall_confidence: UnderstandingConfidence; evidence_count: number; context_density?: string }
 }
 
