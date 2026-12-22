@@ -263,4 +263,46 @@ describe('CustomerSalesUnderstandingV1 contract', () => {
     expect(result.ability_to_pay.evidence_ids).toEqual([])
     expect(result.ability_to_pay.explanation).toContain('缺少足够的经济与预算信息')
   })
+
+  it('invalidates sales input_fingerprint when customer notes, need, goal, or supplementaryItems change', () => {
+    const baseCustomer = { id: 'CUS-FP', profileVersion: 1, need: '原困扰', goal: '原目标', helpExpectation: '原期待', notes: '原备注', profileFields: {} }
+    const baseFp = buildCustomerSalesContext({ customer: baseCustomer }).input_fingerprint
+    expect(buildCustomerSalesContext({ customer: { ...baseCustomer, notes: '客户今天补充表示有预算约束' } }).input_fingerprint).not.toBe(baseFp)
+    expect(buildCustomerSalesContext({ customer: { ...baseCustomer, need: '新困扰' } }).input_fingerprint).not.toBe(baseFp)
+    expect(buildCustomerSalesContext({ customer: { ...baseCustomer, goal: '新目标' } }).input_fingerprint).not.toBe(baseFp)
+    expect(buildCustomerSalesContext({ customer: { ...baseCustomer, helpExpectation: '新期待' } }).input_fingerprint).not.toBe(baseFp)
+    expect(buildCustomerSalesContext({ customer: { ...baseCustomer, supplementaryItems: [{ id: 'SUP-1', text: '补充信息', status: 'PENDING' }] } }).input_fingerprint).not.toBe(baseFp)
+  })
+
+  it('isolates assessment refs and high-sensitivity privacy details from sales context', () => {
+    const assessmentItem = evidence({ id: 'ASM-STAR-1', evidenceType: 'ASSESSMENT_SELF_REPORT', contentSource: 'ASSESSMENT_SNAPSHOT', displayText: '测评结果：高焦虑倾向', sourceExcerpt: '测评原始摘录' })
+    const highSensitiveItem = evidence({ id: 'EVD-PRIV-1', privacyLevel: 'HIGH_SENSITIVE', privacyMeta: { categories: ['TRAUMA'], salesSafeSummary: '客户当前存在需要谨慎支持的情绪与个人成长议题，具体隐私不作为销售依据。' }, displayText: '客户曾经历重大创伤并反复噩梦', sourceExcerpt: '原始创伤细节文本' })
+    const identityItem = evidence({ id: 'EVD-ID-1', privacyLevel: 'HIGH_SENSITIVE', privacyMeta: { categories: ['NON_NEEDED_IDENTITY'] }, displayText: '身份证号 310101199001011234', sourceExcerpt: '身份证号 310101199001011234' })
+    const normalItem = evidence({ id: 'EVD-NORM-1', displayText: '希望提升职业沟通与管理能力', sourceExcerpt: '希望提升职业沟通与管理能力' })
+
+    const context = buildCustomerSalesContext({
+      customer: { id: 'CUS-ISO', profileVersion: 1, notes: '客户曾有自杀念头，身份证号 310101199001011234', profileFields: {} },
+      evidenceItems: [assessmentItem, highSensitiveItem, identityItem, normalItem],
+    })
+    const refIds = context.evidence_refs.map((item) => item.evidence_id)
+    expect(refIds).not.toContain('ASM-STAR-1')
+    expect(refIds).not.toContain('EVD-ID-1')
+    expect(refIds).toContain('EVD-NORM-1')
+    const serialized = JSON.stringify(context)
+    expect(serialized).not.toContain('原始创伤细节文本')
+    expect(serialized).not.toContain('310101199001011234')
+    expect(serialized).not.toContain('测评原始摘录')
+  })
+
+  it('enforces SAFETY_OVERRIDE_REQUIRED when STABILIZE_BEFORE_SALE is not PAUSE or safetyAssessment requires pause', () => {
+    const nonPauseStabilize = normalizeCustomerSalesUnderstanding({ strategy: 'STABILIZE_BEFORE_SALE', sales_timing: 'READY' })
+    expect(qualityCheckCustomerSalesUnderstanding(nonPauseStabilize).errors).toContain('SAFETY_OVERRIDE_REQUIRED')
+
+    const aggressiveCandidate = normalizeCustomerSalesUnderstanding({ strategy: 'COGNITIVE_GROWTH_READY', sales_timing: 'READY' })
+    expect(qualityCheckCustomerSalesUnderstanding(aggressiveCandidate, { safetyAssessment: { risk_level: 'R3', service_gate: 'SAFETY_FIRST', commercial_block: 'HARD_BLOCK' } }).errors).toContain('SAFETY_OVERRIDE_REQUIRED')
+
+    const safeCandidate = normalizeCustomerSalesUnderstanding({ strategy: 'STABILIZE_BEFORE_SALE', sales_timing: 'PAUSE' })
+    expect(qualityCheckCustomerSalesUnderstanding(safeCandidate, { safetyAssessment: { risk_level: 'R3', service_gate: 'SAFETY_FIRST', commercial_block: 'HARD_BLOCK' } }).ok).toBe(true)
+  })
 })
+

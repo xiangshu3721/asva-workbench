@@ -1,4 +1,5 @@
 import { buildCustomerUnderstandingContext } from './customer-understanding.mjs'
+import { classifyPrivacyText, combinePrivacyContext, resolvePrivacyPolicy } from './privacy-guard.mjs'
 
 export const CUSTOMER_SALES_UNDERSTANDING_VERSION = 'customer-sales-understanding-v1'
 export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2'
@@ -250,24 +251,88 @@ export function applyWillingnessEvidenceGate(value, context = {}) {
   }
 }
 
+function isAssessmentEvidence(item) {
+  const id = String(item?.id || item?.evidence_id || '')
+  return id.startsWith('ASM-') || item?.evidenceType === 'ASSESSMENT_SELF_REPORT' || item?.evidence_type === 'ASSESSMENT_SELF_REPORT' || item?.contentSource === 'ASSESSMENT_SNAPSHOT' || item?.content_source === 'ASSESSMENT_SNAPSHOT'
+}
+
+function isSafetyOverrideRequired(safetyAssessment) {
+  return ['SAFETY_FIRST', 'STABILIZE_FIRST'].includes(safetyAssessment?.service_gate)
+    || safetyAssessment?.commercial_block === 'HARD_BLOCK'
+    || ['R2', 'R3', 'R4'].includes(safetyAssessment?.risk_level)
+}
+
+export function filterSalesSafeEvidence(evidenceItems = [], sourceRecords = []) {
+  const sourceById = new Map((sourceRecords || []).map((source) => [source.id, source]))
+  return (evidenceItems || []).map((evidence) => {
+    if (!evidence || isAssessmentEvidence(evidence)) return null
+    const source = sourceById.get(evidence.sourceId)
+    const privacy = combinePrivacyContext(evidence, source)
+    const textPrivacy = privacy.privacyLevel === 'NORMAL' && !privacy.categories.length
+      ? classifyPrivacyText(`${evidence.displayText || ''} ${evidence.sourceExcerpt || ''} ${evidence.standardValue || ''}`)
+      : null
+    const effectivePrivacy = textPrivacy && textPrivacy.privacyLevel === 'HIGH_SENSITIVE'
+      ? {
+          ...privacy,
+          privacyLevel: 'HIGH_SENSITIVE',
+          categories: unique([...(privacy.categories || []), ...(textPrivacy.categories || [])]),
+          safetyFlags: unique([...(privacy.safetyFlags || []), ...(textPrivacy.safetyFlags || [])]),
+        }
+      : privacy
+    const meta = evidence.privacyMeta || source?.privacyMeta || textPrivacy || {}
+    const policy = resolvePrivacyPolicy({ ...effectivePrivacy, currentRole: 'MENTOR' })
+    if (policy.canUseInSales) return evidence
+    if (!policy.canUseInSalesSafeSummary) return null
+    return {
+      ...evidence,
+      displayText: meta.salesSafeSummary || '客户当前存在与服务相关的重要议题，具体隐私不作为销售依据。',
+      sourceExcerpt: '',
+      standardValue: undefined,
+      privacyLevel: 'HIGH_SENSITIVE',
+    }
+  }).filter(Boolean)
+}
+
+function sanitizeSalesCustomer(customer = {}) {
+  const rawNotes = text(customer.notes, 1200)
+  if (!rawNotes) return customer
+  const notesPrivacy = classifyPrivacyText(rawNotes)
+  if (notesPrivacy.privacyLevel !== 'HIGH_SENSITIVE') return customer
+  const safeNotes = notesPrivacy.containsNonNeededIdentity ? '' : (notesPrivacy.salesSafeSummary || '')
+  return { ...customer, notes: safeNotes }
+}
+
 export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], sourceRecords = [], conflicts = [], enrollments = [], products = [], sessions = [], safetyAssessment = null, now = new Date().toISOString() } = {}) {
-  const understanding = buildCustomerUnderstandingContext({ customer, evidenceItems, sourceRecords, conflicts, now })
-  const confirmed = evidenceItems.filter((item) => item.reviewStatus === 'CONFIRMED' && item.evidenceType !== 'HYPOTHESIS')
+  const salesSafeEvidence = filterSalesSafeEvidence(evidenceItems, sourceRecords)
+  const salesSafeCustomer = sanitizeSalesCustomer(customer)
+  const understanding = buildCustomerUnderstandingContext({ customer: salesSafeCustomer, evidenceItems: salesSafeEvidence, sourceRecords, conflicts, now })
+  const confirmed = salesSafeEvidence.filter((item) => item.reviewStatus === 'CONFIRMED' && item.evidenceType !== 'HYPOTHESIS')
   const signals = commercialSignals(confirmed, enrollments)
   const history = normalizeHistory({ enrollments, products, sessions })
   const availableServices = availableServiceCatalog(products)
+  const recordedContextForFingerprint = {
+    current_issue: text(customer.need || customer.profileFields?.current_core_issue),
+    current_expectation: text(customer.helpExpectation || customer.profileFields?.current_expectation),
+    current_goal: text(customer.goal || customer.profileFields?.current_goal),
+    notes: text(customer.notes, 1200),
+    supplementary: (customer.supplementaryItems || [])
+      .filter((item) => item?.status !== 'REJECTED' && item?.reviewStatus !== 'REJECTED')
+      .map((item) => ({ id: item.id || '', text: text(item.text, 320), status: item.status || '' }))
+      .sort((a, b) => `${a.id}:${a.text}`.localeCompare(`${b.id}:${b.text}`)),
+  }
+  const safeEvidenceRefs = (understanding.evidence_refs || []).filter((item) => !isAssessmentEvidence(item))
   const context = {
     schema_version: CUSTOMER_SALES_UNDERSTANDING_VERSION,
     generated_at: now,
     customer_snapshot: {
-      current_issue: text(customer.need || customer.profileFields?.current_core_issue),
-      current_expectation: text(customer.helpExpectation || customer.profileFields?.current_expectation),
-      current_goal: text(customer.goal || customer.profileFields?.current_goal),
+      current_issue: text(salesSafeCustomer.need || salesSafeCustomer.profileFields?.current_core_issue),
+      current_expectation: text(salesSafeCustomer.helpExpectation || salesSafeCustomer.profileFields?.current_expectation),
+      current_goal: text(salesSafeCustomer.goal || salesSafeCustomer.profileFields?.current_goal),
       context_density: understanding.context_density,
     },
     current_needs: understanding.current_needs,
     current_goals: understanding.current_goals,
-    evidence_refs: understanding.evidence_refs,
+    evidence_refs: safeEvidenceRefs,
     coverage_gaps: understanding.coverage_gaps,
     financial_evidence: signals.financialEvidence,
     financial_evidence_by_category: signals.financialEvidenceByCategory,
@@ -281,7 +346,7 @@ export function buildCustomerSalesContext({ customer = {}, evidenceItems = [], s
     available_services: availableServices,
     safety: safetyAssessment ? { service_gate: safetyAssessment.service_gate, commercial_block: safetyAssessment.commercial_block, risk_level: safetyAssessment.risk_level, next_action: safetyAssessment.next_action } : null,
   }
-  context.input_fingerprint = hash({ customerId: customer.id, profileVersion: customer.profileVersion || 0, evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue })), enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount })), sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic })), availableServices, safety: context.safety })
+  context.input_fingerprint = hash({ customerId: customer.id, profileVersion: customer.profileVersion || 0, recordedContext: recordedContextForFingerprint, evidence: confirmed.map((item) => ({ id: item.id, kind: item.semanticKind, field: item.fieldKey, value: item.standardValue })), enrollments: enrollments.map((item) => ({ id: item.id, status: item.status, paymentStatus: item.paymentStatus, amount: item.amount })), sessions: sessions.map((item) => ({ id: item.id, date: item.date, topic: item.topic })), availableServices, safety: context.safety })
   return context
 }
 
@@ -299,7 +364,7 @@ function normalizeAspiration(item, allowed) {
 
 export function normalizeCustomerSalesUnderstanding(raw, { evidenceIds = [], safetyAssessment = null, contextDensity = 'SPARSE', now = new Date().toISOString() } = {}) {
   const allowed = new Set(evidenceIds)
-  const safetyOverride = ['SAFETY_FIRST', 'STABILIZE_FIRST'].includes(safetyAssessment?.service_gate) || safetyAssessment?.commercial_block === 'HARD_BLOCK' || ['R2', 'R3', 'R4'].includes(safetyAssessment?.risk_level)
+  const safetyOverride = isSafetyOverrideRequired(safetyAssessment)
   const normalized = {
     schema_version: CUSTOMER_SALES_UNDERSTANDING_VERSION,
     generated_at: typeof raw?.generated_at === 'string' ? raw.generated_at : now,
@@ -361,7 +426,7 @@ export function createLocalCustomerSalesUnderstanding(context = {}) {
   }, { evidenceIds: [...allowed], safetyAssessment: safety, contextDensity: density })
 }
 
-export function qualityCheckCustomerSalesUnderstanding(value, { evidenceIds = [], hasStrongPaymentSignal = false } = {}) {
+export function qualityCheckCustomerSalesUnderstanding(value, { evidenceIds = [], hasStrongPaymentSignal = false, safetyAssessment = null } = {}) {
   const errors = []
   const allowed = new Set(evidenceIds)
   const grounded = [...(value?.pain_points || []), ...(value?.aspirations || []), value?.willingness_to_pay, value?.ability_to_pay].filter(Boolean)
@@ -372,7 +437,8 @@ export function qualityCheckCustomerSalesUnderstanding(value, { evidenceIds = []
   if (DIAGNOSIS_PATTERN.test(serialized)) errors.push('UNSUPPORTED_DIAGNOSIS')
   if (exploitativeSalesLanguageCount(value) > 0) errors.push('EXPLOITATIVE_LANGUAGE')
   if (UNSUPPORTED_DEEP_FEAR_PATTERN.test(serialized) && !(value?.pain_points || []).some((item) => item.evidence_ids?.length)) errors.push('UNSUPPORTED_DEEP_FEAR')
-  if (['SAFETY_FIRST', 'STABILIZE_FIRST'].includes(value?.strategy) && !['PAUSE'].includes(value?.sales_timing)) errors.push('SAFETY_OVERRIDE_REQUIRED')
+  if (['STABILIZE_BEFORE_SALE', 'SAFETY_FIRST', 'STABILIZE_FIRST'].includes(value?.strategy) && !['PAUSE'].includes(value?.sales_timing)) errors.push('SAFETY_OVERRIDE_REQUIRED')
+  if (isSafetyOverrideRequired(safetyAssessment) && (value?.strategy !== 'STABILIZE_BEFORE_SALE' || value?.sales_timing !== 'PAUSE')) errors.push('SAFETY_OVERRIDE_REQUIRED')
   return { ok: errors.length === 0, errors: unique(errors), painCommercialSeparation: !(value?.pain_points || []).some((item) => item.severity === 'HIGH') || value?.willingness_to_pay?.level !== 'HIGH' || hasStrongPaymentSignal, diagnosisGuard: !errors.includes('UNSUPPORTED_DIAGNOSIS'), exploitativeSalesGuard: !errors.includes('EXPLOITATIVE_LANGUAGE') }
 }
 

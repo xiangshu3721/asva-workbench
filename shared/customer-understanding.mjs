@@ -40,6 +40,15 @@ function hashText(value) {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
+function evidenceCredibilityTier(item) {
+  if (AI_DERIVED_EVIDENCE_TYPES.has(item?.evidenceType)) return 'AI_HYPOTHESIS'
+  if (item?.reviewStatus && item.reviewStatus !== 'CONFIRMED') return 'UNCONFIRMED_PENDING'
+  if (item?.evidenceType === 'FACT') return 'CONFIRMED_FACT'
+  if (item?.evidenceType === 'SELF_MEANING') return 'CONFIRMED_SELF_MEANING'
+  if (item?.evidenceType === 'OBSERVATION') return 'CONFIRMED_OBSERVATION'
+  return 'UNCONFIRMED_PENDING'
+}
+
 function evidenceRef(item, sourceRecords) {
   const source = sourceRecords.find((record) => record.id === item.sourceId)
   return {
@@ -51,6 +60,7 @@ function evidenceRef(item, sourceRecords) {
     occurred_at: item.occurredAt || null,
     evidence_type: item.evidenceType,
     review_status: item.reviewStatus || null,
+    credibility_tier: evidenceCredibilityTier(item),
     source_perspective: item.sourcePerspective || source?.sourcePerspective || (item.sourceRole === 'CUSTOMER' ? 'CUSTOMER_FIRST_PARTY' : 'STAFF_REPORTED'),
     content_source: item.contentSource || null,
     information_nature: item.informationNature || null,
@@ -244,6 +254,7 @@ function assessmentEvidenceRefs(summaries) {
     excerpt: safeText(summary.headline || summary.summary || '测评自评结果，待结合客户现实经历确认。', 220),
     occurred_at: summary.completed_at || null,
     evidence_type: 'ASSESSMENT_SELF_REPORT',
+    credibility_tier: 'ASSESSMENT_SELF_REPORT',
     source_perspective: 'CUSTOMER_FIRST_PARTY',
     content_source: 'ASSESSMENT_SNAPSHOT',
     information_nature: 'SELF_REPORTED',
@@ -278,6 +289,11 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     current_goal: safeText(customer.goal, 300),
     help_expectation: safeText(customer.helpExpectation, 300),
   }
+  const recordedContextMeta = {
+    credibility_tier: 'UNVERIFIED_RAW_RECORD',
+    requires_verification: true,
+    fields_present: Object.entries(recordedContext).filter(([, value]) => Boolean(value)).map(([key]) => key),
+  }
   const contextNeeds = [
     recordedContext.current_need ? { text: recordedContext.current_need, evidence_ids: [] } : null,
     recordedContext.current_goal ? { text: recordedContext.current_goal, evidence_ids: [] } : null,
@@ -308,6 +324,7 @@ export function buildCustomerUnderstandingContext({ customer = {}, evidenceItems
     coverage_gaps: renderer.coverage.domains.filter((item) => item.status !== 'KNOWN').map((item) => item.name),
     evidence_refs: [...evidenceRefs, ...assessmentRefs],
     recorded_context: recordedContext,
+    recorded_context_meta: recordedContextMeta,
     source_summaries: consultationInputSnapshot.sources.slice(0, 8).map((item) => ({ source_id: item.source_id, title: item.title, source_type: item.source_type, occurred_at: item.occurred_at })),
     communication_records: consultationInputSnapshot.historical.communications,
     consultation_input_snapshot: consultationInputSnapshot,
