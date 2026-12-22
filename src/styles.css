@@ -1184,3 +1184,44 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .compact-modal:has(.enrollment-editor-list) .enrollment-editor-list { min-height: 0; max-height: min(52dvh, 430px); overflow-y: auto; overscroll-behavior: contain; }
 .compact-modal:has(.enrollment-editor-list) .form-actions { position: sticky; bottom: 0; flex: 0 0 auto; margin: auto -29px -29px; padding: 14px 29px 20px; border-top: 1px solid var(--line); background: #fff; }
 @media (max-width: 780px) { .compact-modal:has(.enrollment-editor-list) .enrollment-editor-list { max-height: min(48dvh, 360px); } .compact-modal:has(.enrollment-editor-list) .form-actions { margin: auto -19px -22px; padding: 12px 19px max(16px, env(safe-area-inset-bottom)); } }
+
+.v2-deep-layer { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.v2-layer-divider { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 2px 0; }
+.v2-layer-divider span { font-size: 12px; font-weight: 600; color: var(--muted, #5d6470); letter-spacing: 0.02em; }
+.v2-layer-divider small { font-size: 11px; color: #8c93a0; }
+.v2-deep-card { border: 1px solid var(--line, #e5e7eb); border-radius: 12px; background: #fafbfd; overflow: hidden; }
+.v2-deep-card > summary { list-style: none; cursor: pointer; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.v2-deep-card > summary::-webkit-details-marker { display: none; }
+.v2-deep-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.v2-deep-summary-head strong { font-size: 14px; color: #1f2937; }
+.v2-count-tag { font-size: 11px; color: #526ca8; background: #eef2ff; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
+.v2-preview-text { font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v2-deep-body { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line, #e5e7eb); padding-top: 10px; background: #fff; }
+.v2-insight-item { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #edf0f5; }
+.v2-insight-item strong { font-size: 13px; color: #111827; line-height: 1.5; }
+.v2-insight-item p { margin: 0; font-size: 12px; color: #4b5563; line-height: 1.6; }
+.v2-insight-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.v2-pill { font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 500; }
+.v2-pill-customer_explicit { background: #e6f4ea; color: #1e7e34; }
+.v2-pill-mentor_observation { background: #e8f0fe; color: #1967d2; }
+.v2-pill-ai_hypothesis { background: #fef7e0; color: #9a6700; }
+.v2-pill-status-confirmed { background: #ecfdf5; color: #047857; }
+.v2-pill-status-needs_verification { background: #fff7ed; color: #c2410c; }
+.v2-pill-status-insufficient { background: #f3f4f6; color: #6b7280; }
+.v2-pill-neutral { background: #f3f4f6; color: #374151; }
+.v2-pill-time { background: #f1f5f9; color: #475569; }
+.v2-verify-question { color: #334155; background: #f1f5f9; padding: 6px 8px; border-radius: 8px; font-size: 12px; }
+.v2-verify-question span { font-weight: 600; color: #1e40af; }
+.v2-stop-condition { color: #b91c1c; font-size: 11px; line-height: 1.5; }
+.v2-sales-action-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+.v2-conversion-steps { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+.v2-conversion-steps li { font-size: 12px; line-height: 1.55; color: #374151; }
+.v2-conversion-steps li strong { display: block; font-size: 13px; color: #111827; }
+.v2-conversion-steps li p { margin: 2px 0; }
+.v2-conversion-steps li small { display: block; color: #6b7280; }
+.v2-framing-group { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.v2-framing-group p { margin: 0; font-size: 12px; color: #374151; line-height: 1.55; }
+.v2-framing-label { display: inline-block; align-self: flex-start; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.v2-framing-prefer { background: #e6f4ea; color: #1e7e34; }
+.v2-framing-avoid { background: #fee2e2; color: #b91c1c; }
+

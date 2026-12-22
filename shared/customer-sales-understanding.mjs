@@ -362,9 +362,74 @@ function normalizeAspiration(item, allowed) {
   return { title: text(item?.title || item?.text || '想要的变化待确认'), explanation: text(item?.explanation || item?.detail || item?.description), gap: text(item?.gap || ''), clarity: text(item?.clarity || 'UNKNOWN', 40), confidence: confidence(item?.confidence), evidence_ids: itemEvidence(item).filter((id) => allowed.has(id)) }
 }
 
+const SALES_BASIS_TYPES = new Set(['CUSTOMER_EXPLICIT', 'MENTOR_OBSERVATION', 'AI_HYPOTHESIS'])
+const SALES_CONFIRMATION_STATUSES = new Set(['CONFIRMED', 'NEEDS_VERIFICATION', 'INSUFFICIENT'])
+
+function normalizeGroundedSalesInsight(item, allowed) {
+  const summary = text(item?.summary || item?.title || item?.text || '', 180)
+  if (!summary) return null
+  const evidenceIds = itemEvidence(item).filter((id) => allowed.has(id))
+  const rawBasis = SALES_BASIS_TYPES.has(item?.basis_type) ? item.basis_type : 'AI_HYPOTHESIS'
+  const basisType = !evidenceIds.length && rawBasis === 'CUSTOMER_EXPLICIT' ? 'AI_HYPOTHESIS' : rawBasis
+  const rawStatus = SALES_CONFIRMATION_STATUSES.has(item?.confirmation_status) ? item.confirmation_status : 'NEEDS_VERIFICATION'
+  const confirmationStatus = !evidenceIds.length && rawStatus === 'CONFIRMED' ? 'NEEDS_VERIFICATION' : rawStatus
+  const detail = text(item?.detail || item?.explanation || '', 260)
+  const verificationQuestion = text(item?.verification_question || '', 180)
+  return {
+    summary,
+    ...(detail ? { detail } : {}),
+    basis_type: basisType,
+    confirmation_status: confirmationStatus,
+    evidence_ids: evidenceIds,
+    ...(item?.as_of ? { as_of: text(item.as_of, 40) } : {}),
+    ...(verificationQuestion ? { verification_question: verificationQuestion } : {}),
+  }
+}
+
+function normalizeSalesObjection(item, allowed) {
+  const base = normalizeGroundedSalesInsight(item, allowed)
+  if (!base) return null
+  const stopCondition = text(item?.stop_condition || '', 180)
+  return {
+    ...base,
+    kind: item?.kind === 'EXPLICIT_REFUSAL' ? 'EXPLICIT_REFUSAL' : 'CONCERN',
+    ...(stopCondition ? { stop_condition: stopCondition } : {}),
+  }
+}
+
+function normalizeCommunicationGuidance(raw, allowed) {
+  if (!raw || typeof raw !== 'object') return null
+  const prefer = stringList(raw.prefer_framing, 3)
+  const avoid = stringList(raw.avoid_framing, 2)
+  if (!prefer.length && !avoid.length) return null
+  return {
+    prefer_framing: prefer,
+    avoid_framing: avoid,
+    evidence_ids: itemEvidence(raw).filter((id) => allowed.has(id)),
+  }
+}
+
+function normalizeConversionStep(item, allowed) {
+  const step = text(item?.step || item?.title || '', 120)
+  const nextAction = text(item?.next_action || '', 220)
+  if (!step || !nextAction) return null
+  const pauseCondition = text(item?.pause_condition || '', 180)
+  return {
+    step,
+    entry_condition: text(item?.entry_condition || '待人工确认客户意愿与时机', 180),
+    next_action: nextAction,
+    ...(pauseCondition ? { pause_condition: pauseCondition } : {}),
+    evidence_ids: itemEvidence(item).filter((id) => allowed.has(id)),
+  }
+}
+
 export function normalizeCustomerSalesUnderstanding(raw, { evidenceIds = [], safetyAssessment = null, contextDensity = 'SPARSE', now = new Date().toISOString() } = {}) {
   const allowed = new Set(evidenceIds)
   const safetyOverride = isSafetyOverrideRequired(safetyAssessment)
+  const decisionFactors = list(raw?.decision_factors, 4).map((item) => normalizeGroundedSalesInsight(item, allowed)).filter(Boolean)
+  const objections = list(raw?.objections, 3).map((item) => normalizeSalesObjection(item, allowed)).filter(Boolean)
+  const communicationGuidance = normalizeCommunicationGuidance(raw?.communication_guidance, allowed)
+  const conversionPath = list(raw?.conversion_path, 3).map((item) => normalizeConversionStep(item, allowed)).filter(Boolean)
   const normalized = {
     schema_version: CUSTOMER_SALES_UNDERSTANDING_VERSION,
     generated_at: typeof raw?.generated_at === 'string' ? raw.generated_at : now,
@@ -377,6 +442,10 @@ export function normalizeCustomerSalesUnderstanding(raw, { evidenceIds = [], saf
     aspirations: list(raw?.aspirations, 3).map((item) => normalizeAspiration(item, allowed)),
     willingness_to_pay: { level: level(raw?.willingness_to_pay?.level), explanation: text(raw?.willingness_to_pay?.explanation), positive_signals: stringList(raw?.willingness_to_pay?.positive_signals, 4), negative_signals: stringList(raw?.willingness_to_pay?.negative_signals, 4), unknowns: stringList(raw?.willingness_to_pay?.unknowns, 4), evidence_ids: itemEvidence(raw?.willingness_to_pay).filter((id) => allowed.has(id)) },
     ability_to_pay: { level: level(raw?.ability_to_pay?.level), explanation: text(raw?.ability_to_pay?.explanation), known_financial_signals: stringList(raw?.ability_to_pay?.known_financial_signals, 4), unknowns: stringList(raw?.ability_to_pay?.unknowns, 4), evidence_ids: itemEvidence(raw?.ability_to_pay).filter((id) => allowed.has(id)) },
+    ...(raw?.decision_factors !== undefined ? { decision_factors: decisionFactors } : {}),
+    ...(raw?.objections !== undefined ? { objections } : {}),
+    ...(raw?.communication_guidance !== undefined ? { communication_guidance: communicationGuidance } : {}),
+    ...(raw?.conversion_path !== undefined ? { conversion_path: conversionPath } : {}),
     meta: { overall_confidence: confidence(raw?.meta?.overall_confidence), evidence_count: Number(raw?.meta?.evidence_count || evidenceIds.length) || 0, context_density: contextDensity },
   }
   if (safetyOverride) {
@@ -385,12 +454,23 @@ export function normalizeCustomerSalesUnderstanding(raw, { evidenceIds = [], saf
     normalized.summary = text(safetyAssessment?.next_action || '先完成安全与稳定确认，暂不推进商业讨论。')
     normalized.follow_up_focus = ['先确认客户当前安全、基本状态与稳定性', '记录人工确认结果后再评估后续服务方式']
     normalized.do_not_do = unique(['不进行高压力销售或产品推进', ...normalized.do_not_do]).slice(0, 2)
+    if (normalized.conversion_path) normalized.conversion_path = []
+    if (normalized.communication_guidance) {
+      normalized.communication_guidance = {
+        prefer_framing: ['先关心并确认客户当前安全与稳定状态，不涉及任何商业推进'],
+        avoid_framing: unique(['避免在未完成安全确认前介绍付费课程或制造紧迫感', ...(normalized.communication_guidance.avoid_framing || [])]).slice(0, 2),
+        evidence_ids: [],
+      }
+    }
   }
   if (!normalized.willingness_to_pay.evidence_ids.length) normalized.willingness_to_pay.level = 'UNKNOWN'
   if (!normalized.ability_to_pay.evidence_ids.length) normalized.ability_to_pay.level = 'UNKNOWN'
   if (contextDensity === 'SPARSE') {
     normalized.pain_points = normalized.pain_points.slice(0, 2)
     normalized.aspirations = normalized.aspirations.slice(0, 2)
+    if (normalized.decision_factors) normalized.decision_factors = normalized.decision_factors.filter((item) => item.evidence_ids.length > 0).slice(0, 2)
+    if (normalized.objections) normalized.objections = normalized.objections.filter((item) => item.evidence_ids.length > 0).slice(0, 2)
+    if (normalized.conversion_path) normalized.conversion_path = normalized.conversion_path.slice(0, 2)
   }
   return normalized
 }
@@ -429,7 +509,16 @@ export function createLocalCustomerSalesUnderstanding(context = {}) {
 export function qualityCheckCustomerSalesUnderstanding(value, { evidenceIds = [], hasStrongPaymentSignal = false, safetyAssessment = null } = {}) {
   const errors = []
   const allowed = new Set(evidenceIds)
-  const grounded = [...(value?.pain_points || []), ...(value?.aspirations || []), value?.willingness_to_pay, value?.ability_to_pay].filter(Boolean)
+  const grounded = [
+    ...(value?.pain_points || []),
+    ...(value?.aspirations || []),
+    ...(value?.decision_factors || []),
+    ...(value?.objections || []),
+    ...(value?.conversion_path || []),
+    value?.communication_guidance,
+    value?.willingness_to_pay,
+    value?.ability_to_pay,
+  ].filter(Boolean)
   for (const item of grounded) for (const id of item.evidence_ids || []) if (!allowed.has(id)) errors.push('UNKNOWN_EVIDENCE_REF')
   for (const item of [...(value?.pain_points || []), ...(value?.aspirations || [])]) if (item.confidence !== 'LOW' && !item.evidence_ids?.length) errors.push('UNGROUNDED_COMMERCIAL_INSIGHT')
   if (!hasStrongPaymentSignal && value?.willingness_to_pay?.level === 'HIGH') errors.push('WILLINGNESS_HIGH_WITHOUT_PAYMENT_SIGNAL')
@@ -438,7 +527,7 @@ export function qualityCheckCustomerSalesUnderstanding(value, { evidenceIds = []
   if (exploitativeSalesLanguageCount(value) > 0) errors.push('EXPLOITATIVE_LANGUAGE')
   if (UNSUPPORTED_DEEP_FEAR_PATTERN.test(serialized) && !(value?.pain_points || []).some((item) => item.evidence_ids?.length)) errors.push('UNSUPPORTED_DEEP_FEAR')
   if (['STABILIZE_BEFORE_SALE', 'SAFETY_FIRST', 'STABILIZE_FIRST'].includes(value?.strategy) && !['PAUSE'].includes(value?.sales_timing)) errors.push('SAFETY_OVERRIDE_REQUIRED')
-  if (isSafetyOverrideRequired(safetyAssessment) && (value?.strategy !== 'STABILIZE_BEFORE_SALE' || value?.sales_timing !== 'PAUSE')) errors.push('SAFETY_OVERRIDE_REQUIRED')
+  if (isSafetyOverrideRequired(safetyAssessment) && (value?.strategy !== 'STABILIZE_BEFORE_SALE' || value?.sales_timing !== 'PAUSE' || (value?.conversion_path || []).length > 0)) errors.push('SAFETY_OVERRIDE_REQUIRED')
   return { ok: errors.length === 0, errors: unique(errors), painCommercialSeparation: !(value?.pain_points || []).some((item) => item.severity === 'HIGH') || value?.willingness_to_pay?.level !== 'HIGH' || hasStrongPaymentSignal, diagnosisGuard: !errors.includes('UNSUPPORTED_DIAGNOSIS'), exploitativeSalesGuard: !errors.includes('EXPLOITATIVE_LANGUAGE') }
 }
 
