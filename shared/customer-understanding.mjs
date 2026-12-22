@@ -3,7 +3,7 @@ import { buildConsultationInputSnapshot } from './consultation-input-snapshot.mj
 import { buildConsultationTopics } from './consultation-topics.mjs'
 
 export const CUSTOMER_UNDERSTANDING_VERSION = 'customer-understanding-v1.5'
-export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v2.0-portrait-grounded'
+export const CUSTOMER_UNDERSTANDING_PROMPT_VERSION = 'understanding-v2.2-portrait-calibrated'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_VERSION = 'customer-one-line-understanding-v1'
 export const CUSTOMER_ONE_LINE_UNDERSTANDING_PROMPT_VERSION = 'one-line-understanding-v1.0'
 export const CONTEXT_DENSITY_POLICY_VERSION = 'DENSITY_V1'
@@ -158,13 +158,16 @@ export function classifyUnderstandingContextDensity({ profileCoverage = 0, confi
 
 export function applyUnderstandingDensityPolicy(value, density = {}) {
   if (density.classification !== 'SPARSE') return value
-  const groundedOnly = (items, limit = 1) => (Array.isArray(items) ? items : []).filter((item) => Array.isArray(item?.evidence_ids) && item.evidence_ids.length > 0).slice(0, limit)
+  const sparseV2Items = (items, limit = 2) => (Array.isArray(items) ? items : [])
+    .slice()
+    .sort((a, b) => Number((b?.evidence_ids?.length || 0) > 0) - Number((a?.evidence_ids?.length || 0) > 0))
+    .slice(0, limit)
   return {
     ...value,
     top_issues: (value.top_issues || []).slice(0, 2),
     current_needs: (value.current_needs || []).slice(0, 3),
-    ...(Array.isArray(value.current_emotion_state) ? { current_emotion_state: groundedOnly(value.current_emotion_state, 1) } : {}),
-    ...(Array.isArray(value.interaction_patterns) ? { interaction_patterns: groundedOnly(value.interaction_patterns, 1) } : {}),
+    ...(Array.isArray(value.current_emotion_state) ? { current_emotion_state: sparseV2Items(value.current_emotion_state, 2) } : {}),
+    ...(Array.isArray(value.interaction_patterns) ? { interaction_patterns: sparseV2Items(value.interaction_patterns, 2) } : {}),
     core_blocks: (value.core_blocks || []).slice(0, 1),
     resources_and_strengths: (value.resources_and_strengths || []).slice(0, 2),
     key_tensions: [],

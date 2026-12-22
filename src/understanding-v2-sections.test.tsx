@@ -170,8 +170,10 @@ describe('S1 Understanding & Sales V2 two-layer H5 prototype', () => {
     expect(normalizedConsultation.current_emotion_state[1].confirmation_status).toBe('NEEDS_VERIFICATION')
 
     const sparse = applyUnderstandingDensityPolicy(normalizedConsultation, { classification: 'SPARSE' })
-    expect(sparse.current_emotion_state).toHaveLength(1)
+    expect(sparse.current_emotion_state).toHaveLength(2)
     expect(sparse.current_emotion_state[0].summary).toBe('有依据的情绪')
+    expect(sparse.current_emotion_state[1].basis_type).toBe('AI_HYPOTHESIS')
+    expect(sparse.current_emotion_state[1].confirmation_status).toBe('NEEDS_VERIFICATION')
 
     const safetySales = normalizeCustomerSalesUnderstanding({
       strategy: 'COGNITIVE_GROWTH_READY',
