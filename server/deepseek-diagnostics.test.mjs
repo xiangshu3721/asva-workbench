@@ -263,8 +263,10 @@ describe('DeepSeek processing diagnostics', () => {
     expect(systemText).toContain('current_emotion_state')
     expect(systemText).toContain('interaction_patterns')
     expect(userPayload.evidence_refs[0].credibility_tier).toBe('CONFIRMED_SELF_MEANING')
-    expect(result.current_emotion_state).toHaveLength(1)
+    expect(result.current_emotion_state).toHaveLength(2)
     expect(result.current_emotion_state[0].evidence_ids).toEqual(['EVD-1'])
+    expect(result.current_emotion_state[1].basis_type).toBe('AI_HYPOTHESIS')
+    expect(result.current_emotion_state[1].confirmation_status).toBe('NEEDS_VERIFICATION')
     expect(result.interaction_patterns[0].evidence_ids).toEqual(['EVD-1'])
   })
 

@@ -2,7 +2,7 @@ import { buildCustomerUnderstandingContext } from './customer-understanding.mjs'
 import { classifyPrivacyText, combinePrivacyContext, resolvePrivacyPolicy } from './privacy-guard.mjs'
 
 export const CUSTOMER_SALES_UNDERSTANDING_VERSION = 'customer-sales-understanding-v1'
-export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2.1-ethical-guidance'
+export const CUSTOMER_SALES_UNDERSTANDING_PROMPT_VERSION = 'sales-understanding-v2.2-ethical-calibrated'
 export const SALES_STRATEGIES = new Set(['STABILIZE_BEFORE_SALE', 'DISCOVER_BEFORE_SALE', 'EXPERIENCE_NURTURE', 'COGNITIVE_GROWTH_READY', 'LONG_TERM_SERVICE_EXPLORABLE'])
 export const SALES_TIMINGS = new Set(['PAUSE', 'NURTURE', 'READY', 'HIGH_READINESS'])
 export const COMMERCIAL_LEVELS = new Set(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'])
@@ -466,10 +466,14 @@ export function normalizeCustomerSalesUnderstanding(raw, { evidenceIds = [], saf
   if (!normalized.willingness_to_pay.evidence_ids.length) normalized.willingness_to_pay.level = 'UNKNOWN'
   if (!normalized.ability_to_pay.evidence_ids.length) normalized.ability_to_pay.level = 'UNKNOWN'
   if (contextDensity === 'SPARSE') {
+    const sparseSalesV2 = (items, limit = 2) => items
+      .slice()
+      .sort((a, b) => Number((b?.evidence_ids?.length || 0) > 0) - Number((a?.evidence_ids?.length || 0) > 0))
+      .slice(0, limit)
     normalized.pain_points = normalized.pain_points.slice(0, 2)
     normalized.aspirations = normalized.aspirations.slice(0, 2)
-    if (normalized.decision_factors) normalized.decision_factors = normalized.decision_factors.filter((item) => item.evidence_ids.length > 0).slice(0, 2)
-    if (normalized.objections) normalized.objections = normalized.objections.filter((item) => item.evidence_ids.length > 0).slice(0, 2)
+    if (normalized.decision_factors) normalized.decision_factors = sparseSalesV2(normalized.decision_factors, 2)
+    if (normalized.objections) normalized.objections = sparseSalesV2(normalized.objections, 2)
     if (normalized.conversion_path) normalized.conversion_path = normalized.conversion_path.slice(0, 2)
   }
   return normalized
