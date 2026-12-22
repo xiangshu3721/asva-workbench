@@ -517,4 +517,28 @@ describe('独立的一句话理解 V1', () => {
     expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, evidence_ids: ['UNKNOWN'] }, { evidenceIds: ['E1'] }).errors).toContain('UNKNOWN_EVIDENCE_REF')
     expect(qualityCheckCustomerOneLineUnderstanding({ ...valid, evidence_ids: [], confidence: 'HIGH' }, { evidenceIds: [] }).errors).toContain('UNGROUNDED_CONFIDENCE')
   })
+
+  it('stratifies evidence_refs credibility_tier and marks recorded_context_meta as unverified raw record', () => {
+    const context = buildCustomerUnderstandingContext({
+      customer: { id: 'CUS-CRED', need: '想梳理职业方向', notes: '待核实原始备注', profileFields: {} },
+      evidenceItems: [
+        { id: 'EVD-FACT', sourceId: 'SRC-1', evidenceType: 'FACT', semanticKind: 'CURRENT_STATE', reviewStatus: 'CONFIRMED', displayText: '目前在互联网公司工作' },
+        { id: 'EVD-PEND', sourceId: 'SRC-1', evidenceType: 'OBSERVATION', semanticKind: 'CURRENT_STATE', reviewStatus: 'PENDING_REVIEW', displayText: '待确认观察记录' },
+        { id: 'EVD-HYP', sourceId: 'SRC-1', evidenceType: 'HYPOTHESIS', semanticKind: 'NEED', reviewStatus: 'CONFIRMED', displayText: 'AI 假设线索' },
+      ],
+      sourceRecords: [{ id: 'SRC-1', customerId: 'CUS-CRED', title: '初次记录' }],
+      assessmentSummaries: [{ assessment_id: 'star', assessment_name: '职业六芒星', assessment_evidence_ref: 'ASM-STAR-1', headline: '创造性', content_hash: 'h1' }],
+    })
+    const tierById = Object.fromEntries(context.evidence_refs.map((item) => [item.evidence_id, item.credibility_tier]))
+    expect(tierById['EVD-FACT']).toBe('CONFIRMED_FACT')
+    expect(tierById['EVD-PEND']).toBe('UNCONFIRMED_PENDING')
+    expect(tierById['EVD-HYP']).toBe('AI_HYPOTHESIS')
+    expect(tierById['ASM-STAR-1']).toBe('ASSESSMENT_SELF_REPORT')
+    expect(context.recorded_context_meta).toMatchObject({
+      credibility_tier: 'UNVERIFIED_RAW_RECORD',
+      requires_verification: true,
+    })
+    expect(context.recorded_context_meta.fields_present).toEqual(expect.arrayContaining(['notes', 'current_need']))
+  })
 })
+
