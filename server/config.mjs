@@ -55,10 +55,9 @@ const customerIdentityHashSecret = value('CUSTOMER_IDENTITY_HASH_SECRET')
 const customerIdentityRpcBaseUrl = value('CUSTOMER_IDENTITY_RPC_BASE_URL')
 const customerIdentityRpcFunction = value('CUSTOMER_IDENTITY_RPC_FUNCTION', 'asva_customer_identity_guard')
 const idSet = (raw) => new Set(String(raw || '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean))
-// Temporary acceptance isolation. When enabled, the manual endpoint only
-// accepts an exact ADMIN actor and an exact Source id, both evaluated on the
-// server before any budget reservation or model call. Missing lists fail
-// closed instead of opening the endpoint to every mentor.
+// Legacy acceptance safety switch. When enabled, the manual endpoint retains
+// a server-side ADMIN gate before any budget reservation or model call. Normal
+// operation uses the existing scoped customer-permission check.
 const onDemandAiTestScopeEnabled = value('ON_DEMAND_AI_TEST_SCOPE_ENABLED', 'false') === 'true'
 const onDemandAiTestAdminActorIds = idSet(value('ON_DEMAND_AI_TEST_ADMIN_ACTOR_IDS'))
 const onDemandAiTestSourceIds = idSet(value('ON_DEMAND_AI_TEST_SOURCE_IDS'))

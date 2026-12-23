@@ -3541,14 +3541,7 @@ export class FeishuRepository {
     this.sourceProcessingLocks.set(lockKey, task)
     try { return await task } finally { if (this.sourceProcessingLocks.get(lockKey) === task) this.sourceProcessingLocks.delete(lockKey) }
   }
-  async assertOnDemandTestScope(actorId, sourceId) {
-    const actors = config.features.onDemandAiTestAdminActorIds
-    const sources = config.features.onDemandAiTestSourceIds
-    if (!(actors instanceof Set) || actors.size === 0 || !(sources instanceof Set) || sources.size === 0) {
-      throw Object.assign(new Error('按需 AI 测试范围未配置，已拒绝。'), { code: 'ON_DEMAND_AI_TEST_SCOPE_UNCONFIGURED', status: 403 })
-    }
-    if (!actors.has(String(actorId))) throw Object.assign(new Error('当前账号不在按需 AI 测试白名单。'), { code: 'ON_DEMAND_AI_TEST_ACTOR_NOT_ALLOWED', status: 403 })
-    if (!sources.has(String(sourceId))) throw Object.assign(new Error('该资料不在按需 AI 测试白名单。'), { code: 'ON_DEMAND_AI_TEST_SOURCE_NOT_ALLOWED', status: 403 })
+  async assertOnDemandTestScope(actorId) {
     const account = await this.staff(actorId)
     if (account.permissionRole !== 'ADMIN' || account.loginEnabled !== true) throw Object.assign(new Error('只有 ADMIN 可以执行此操作'), { code: 'ADMIN_REQUIRED', status: 403 })
   }
@@ -3556,9 +3549,10 @@ export class FeishuRepository {
     if (!config.features.onDemandAiProcessing) throw Object.assign(new Error('按需 AI 整理尚未开启'), { code: 'ON_DEMAND_AI_DISABLED', status: 409 })
     if (trigger === 'AUTO' && !config.features.onDemandAiAutoTrigger) throw Object.assign(new Error('保存后自动整理尚未开启'), { code: 'ON_DEMAND_AI_AUTO_TRIGGER_DISABLED', status: 409 })
     if (!config.features.onDemandAiDailyLimit) throw Object.assign(new Error('按需 AI 每日额度尚未配置'), { code: 'ON_DEMAND_AI_DAILY_LIMIT_REQUIRED', status: 409 })
-    // Temporary production acceptance isolation: exact ADMIN + exact Source,
-    // checked before loading records, reserving budget or calling the model.
-    if (config.features.onDemandAiTestScopeEnabled) await this.assertOnDemandTestScope(actorId, sourceId)
+    // Legacy safety switch: if enabled, retain a server-side ADMIN gate before
+    // loading records, reserving budget or calling the model. Normal operation
+    // keeps the existing scoped customer-permission check below.
+    if (config.features.onDemandAiTestScopeEnabled) await this.assertOnDemandTestScope(actorId)
     // R048.17: Retry with exponential backoff for Feishu eventual consistency.
     // When a source is just created, Feishu API may not immediately return it.
     // Retry up to 3 times with delays: 1s, 2s, 4s (total 7s max).
