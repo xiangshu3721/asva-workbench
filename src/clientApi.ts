@@ -1,4 +1,4 @@
-import type { Customer, CustomerDraftPreview, CustomerSalesUnderstandingMeta, CustomerSalesUnderstandingV1, CustomerUnderstandingMeta, CustomerUnderstandingV1, Database, DialogueAssessment, DialogueConfirmation, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountInput, MentorAccountResult, NewAppointmentInput, ProfileDraft, ProfileMaterialization, ProfileUpdate, ServiceSession, Staff, StaffStatus, SummaryStatus } from './domain'
+import type { AppointmentWorkflowStatus, Customer, CustomerDraftPreview, CustomerSalesUnderstandingMeta, CustomerSalesUnderstandingV1, CustomerUnderstandingMeta, CustomerUnderstandingV1, Database, DialogueAssessment, DialogueConfirmation, EnrollmentDraft, FeedbackInput, ManualCustomerInput, MentorAccountInput, MentorAccountResult, NewAppointmentInput, ProfileDraft, ProfileMaterialization, ProfileUpdate, ServiceSession, Staff, StaffStatus, SummaryStatus } from './domain'
 import type { createLocalApi } from './api'
 import { queryLocalAssistant } from './assistant'
 import { createLocalBrief, createLocalCoreSummary, type AiBrief, type AiCoreSummary, type CustomerAiContext } from './customer-ai'
@@ -138,6 +138,37 @@ export interface OperationsOverview {
   profiles: { first_use_visitors: number; returning_visitors: number; primary_concern_categories: Array<{ code: string; sessions: number; share: number }> }
   cache_info?: { state: 'FRESH' | 'STALE'; cached_at: string; served_at: string; stale_reason?: string }
 }
+export interface JieyouBookingSummary {
+  total: number
+  today_count: number
+  last_7d_count: number
+  wait_assign: number
+  wait_follow_up: number
+  wait_feedback: number
+  completed: number
+}
+export interface JieyouBookingItem {
+  id: string
+  customer_id: string
+  customer_name: string
+  phone: string
+  wechat: string
+  topic: string
+  description: string
+  expectation: string
+  status: AppointmentWorkflowStatus
+  assigned_mentor_id: string | null
+  assigned_mentor_name: string
+  submitted_at: string
+  created_at: string
+  completed_at: string | null
+  source: string
+}
+export interface AdminJieyouBookingsResponse {
+  generated_at: string
+  summary: JieyouBookingSummary
+  items: JieyouBookingItem[]
+}
 export interface HealthMetadata { ok: boolean; service: string; appVersion?: string; releaseCounter?: number; release?: string; gitCommit?: string; gitBranch?: string; buildTime?: string | null; appEnv?: string; environment?: string; dataMode?: string; authMode?: string; featureFlags?: Record<string, boolean | number>; authConfigured?: boolean; adminAuthConfigured?: boolean; authCredentialStoreConfigured?: boolean; feishuConfigured?: boolean; deepseekConfigured?: boolean }
 export interface SavePerformanceTrace { request_id?: string; operation_id?: string; result: 'SUCCESS' | 'ERROR'; customer_save_total_ms: number; identity_resolution_ms: number; customer_write_ms: number; enrollment_write_ms: number; profile_change_ms: number; ai_ms: number; other_ms: number }
 export interface EvidenceDebugTrace { source_id: string; processing_status: string; extraction_batch: string; evidence_count: number; proposal_count: number; conflict_count: number; model: string; prompt_version: string; duration_ms: number }
@@ -236,6 +267,7 @@ export interface WorkbenchApi {
   customerProfile(actorId: string, customerId: string): Promise<CustomerProfileResponse>
   basicDashboard(staffId: string): Promise<BasicDashboard>
   operationsOverview(staffId: string, range: OperationsRange): Promise<OperationsOverview>
+  adminJieyouBookings(staffId: string): Promise<AdminJieyouBookingsResponse>
   staff(staffId: string): Promise<Staff | undefined>
   customer(actorId: string, id: string): Promise<Customer | undefined>
   createAppointment(input: NewAppointmentInput): Promise<Database>
@@ -436,6 +468,52 @@ export function createLocalAsyncApi(api: LocalApi): WorkbenchApi {
     customerProfile: async (actorId, customerId) => { const customer = await api.customer(actorId, customerId); if (!customer) throw new Error('客户不存在或无权访问'); return { customerId, profileFields: customer.profileFields, profileFieldMeta: customer.profileFieldMeta, profileUpdatedAt: customer.profileUpdatedAt, profileSchemaVersion: customer.profileSchemaVersion, profileVersion: customer.profileVersion, profileMaterialization: customer.profileMaterialization || { schemaVersion: 'profile-materialization-v2', currentSnapshot: {}, sections: [], provisionalItems: [], lifeEvents: [], coverage: { percentage: 0, domains: [] }, aiSummaryStatus: 'STALE' }, autoOrganizeStatus: 'NOT_STARTED' } },
     basicDashboard: async (staffId) => buildBasicDashboard(api.dashboard(staffId)),
     operationsOverview: async (_staffId, range) => emptyOperationsOverview(range),
+    adminJieyouBookings: async (staffId) => {
+      const actor = api.staff(staffId)
+      if (!actor || actor.permissionRole !== 'ADMIN' || actor.status !== 'ACTIVE') throw new Error('仅管理员可查看解忧小屋预约真人数据')
+      const database = api.dashboard(staffId)
+      const customerById = new Map(database.customers.map((item) => [item.id, item]))
+      const staffById = new Map(database.staff.map((item) => [item.id, item]))
+      const summary: JieyouBookingSummary = { total: 0, today_count: 0, last_7d_count: 0, wait_assign: 0, wait_follow_up: 0, wait_feedback: 0, completed: 0 }
+      const items: JieyouBookingItem[] = database.appointments.map((item) => {
+        const customer = customerById.get(item.customerId)
+        const assignedMentorId = item.assignedMentorId || item.mentorId || null
+        const mentor = assignedMentorId ? staffById.get(assignedMentorId) : null
+        const status: AppointmentWorkflowStatus =
+          item.status === 'WAIT_ASSIGN' || item.status === 'WAIT_FOLLOW_UP' || item.status === 'WAIT_FEEDBACK' || item.status === 'COMPLETED'
+            ? item.status
+            : item.status === '已完成'
+              ? 'COMPLETED'
+              : item.status === '已接待'
+                ? 'WAIT_FEEDBACK'
+                : item.status === '已分配' || item.status === '已联系' || item.status === '待联系'
+                  ? 'WAIT_FOLLOW_UP'
+                  : 'WAIT_ASSIGN'
+        summary.total += 1
+        if (status === 'WAIT_ASSIGN') summary.wait_assign += 1
+        else if (status === 'WAIT_FOLLOW_UP') summary.wait_follow_up += 1
+        else if (status === 'WAIT_FEEDBACK') summary.wait_feedback += 1
+        else if (status === 'COMPLETED') summary.completed += 1
+        return {
+          id: item.id,
+          customer_id: item.customerId,
+          customer_name: customer?.name || '未命名客户',
+          phone: customer?.phone || '',
+          wechat: customer?.wechat || '',
+          topic: item.topic || item.expectation || '首次沟通',
+          description: item.description || '',
+          expectation: item.expectation || '',
+          status,
+          assigned_mentor_id: assignedMentorId,
+          assigned_mentor_name: mentor?.name || '',
+          submitted_at: item.submittedAt || item.createdAt || '',
+          created_at: item.createdAt || item.submittedAt || '',
+          completed_at: item.completedAt || null,
+          source: item.source || 'JIEYOU_APPOINTMENT',
+        }
+      })
+      return { generated_at: new Date().toISOString(), summary, items }
+    },
     staff: async (staffId) => api.staff(staffId),
     customer: async (actorId, id) => api.customer(actorId, id),
     createAppointment: async (input) => api.createAppointment(input),
@@ -615,6 +693,7 @@ export function createHttpApi(baseUrl: string): WorkbenchApi {
     customerProfile: (actorId, customerId) => request<CustomerProfileResponse>(`/api/customers/${encodeURIComponent(customerId)}/profile`, actorId),
     basicDashboard: (staffId) => request<BasicDashboard>('/api/dashboard/basic', staffId),
     operationsOverview: (staffId, range) => request<OperationsOverview>(`/api/admin/operations/overview?range=${encodeURIComponent(range)}`, staffId),
+    adminJieyouBookings: (staffId) => request<AdminJieyouBookingsResponse>('/api/admin/jieyou/bookings', staffId),
     staff: async (staffId) => request<Staff>('/api/staff/me', staffId),
     customer: (actorId, id) => request<Customer>(`/api/customers/${encodeURIComponent(id)}`, actorId),
     createAppointment: (input) => request<Database>('/api/appointments', undefined, { method: 'POST', body: JSON.stringify(input) }),

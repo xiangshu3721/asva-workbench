@@ -1114,6 +1114,23 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
 .operations-metric-skeleton span, .operations-content-skeleton span { min-height: 112px; border-radius: 12px; background: linear-gradient(90deg, #f0f7f3 25%, #e5f1eb 37%, #f0f7f3 63%); background-size: 400% 100%; animation: dashboard-shimmer 1.3s ease infinite; }
 .operations-content-skeleton { display: grid; grid-template-columns: .85fr 1.15fr; gap: 12px; margin-top: 12px; }
 .operations-content-skeleton span { min-height: 225px; }
+.jieyou-bookings-panel { margin-top: 0; }
+.jieyou-bookings-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 14px; }
+.jieyou-booking-filter-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid #d7e7df; border-radius: 999px; background: #fff; color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer; }
+.jieyou-booking-filter-chip small { color: inherit; opacity: .8; font-size: 10px; }
+.jieyou-booking-filter-chip.active { border-color: var(--blue); background: #edf6f1; color: var(--ink); }
+.jieyou-bookings-list { display: grid; gap: 12px; }
+.jieyou-booking-card { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid #e2eee8; border-radius: 12px; background: #fbfefd; }
+.jieyou-booking-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.jieyou-booking-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jieyou-booking-customer-link { padding: 0; border: 0; background: transparent; color: var(--ink); font-size: 14px; font-weight: 700; cursor: pointer; text-align: left; }
+.jieyou-booking-customer-link:hover { color: var(--blue-dark); text-decoration: underline; }
+.jieyou-booking-head-actions { display: flex; align-items: center; gap: 10px; }
+.jieyou-booking-time { color: var(--muted); font-size: 11px; }
+.jieyou-booking-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 11px; }
+.jieyou-booking-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-top: 8px; border-top: 1px dashed #e2eee8; }
+.jieyou-booking-field-label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.jieyou-booking-body p { margin: 0; color: var(--ink); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 
 @media (max-width: 780px) {
   .home-dashboard-tabs { margin-top: 14px; }
@@ -1126,6 +1143,7 @@ input:focus, textarea:focus, select:focus { border-color: #168d7b !important; bo
   .operations-detail-grid, .operations-content-skeleton { grid-template-columns: 1fr; gap: 10px; }
   .operations-content-skeleton span { min-height: 180px; }
   .operations-inline-error { align-items: flex-start; flex-direction: column; }
+  .jieyou-booking-body { grid-template-columns: 1fr; }
 }
 
 .assessment-card-render-error {

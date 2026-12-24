@@ -178,6 +178,9 @@ async function handle(request, response, requestId) {
       throw error
     }
   }
+  if (request.method === 'GET' && url.pathname === '/api/admin/jieyou/bookings') {
+    return send(request, response, 200, await repository.adminJieyouBookings(await guardAdmin(request)), requestId)
+  }
   if (request.method === 'POST' && url.pathname === '/api/admin/ai-processing/control') {
     const body = await readBody(request)
     return send(request, response, 200, await repository.setOnDemandAiControl(await guardAdmin(request), body.mode), requestId)
