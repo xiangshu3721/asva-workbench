@@ -391,6 +391,40 @@ function parseBookingTimestamp(value) {
   return Number.isFinite(parsed) ? parsed : Number.NaN
 }
 
+const UNATTRIBUTED_BOOKING_SOURCE = '历史/未归因'
+
+export function parseJieyouAttribution(description) {
+  const raw = String(description || '')
+  const match = raw.match(/^【([^】]+)】\r?\n?/)
+  if (!match) {
+    return {
+      entry_source: UNATTRIBUTED_BOOKING_SOURCE,
+      recent_card: '',
+      recent_quiz: '',
+      clean_description: raw.trim(),
+    }
+  }
+  const segments = match[1].split(/[｜|]/).map((segment) => segment.trim()).filter(Boolean)
+  let entrySource = ''
+  let recentCard = ''
+  let recentQuiz = ''
+  for (const segment of segments) {
+    if (segment.startsWith('来源：') || segment.startsWith('来源:')) {
+      entrySource = segment.slice(3).trim()
+    } else if (segment.startsWith('最近抽卡：') || segment.startsWith('最近抽卡:')) {
+      recentCard = segment.slice(5).trim()
+    } else if (segment.startsWith('自测：') || segment.startsWith('自测:')) {
+      recentQuiz = segment.slice(3).trim()
+    }
+  }
+  return {
+    entry_source: entrySource || UNATTRIBUTED_BOOKING_SOURCE,
+    recent_card: recentCard,
+    recent_quiz: recentQuiz,
+    clean_description: raw.slice(match[0].length).trim(),
+  }
+}
+
 export function buildAdminJieyouBookings({ appointments = [], customers = [], staff = [], now = new Date() } = {}) {
   const customerById = new Map((Array.isArray(customers) ? customers : []).map((item) => [item.id, item]))
   const staffById = new Map((Array.isArray(staff) ? staff : []).map((item) => [item.id, item]))
@@ -409,7 +443,9 @@ export function buildAdminJieyouBookings({ appointments = [], customers = [], st
     wait_follow_up: 0,
     wait_feedback: 0,
     completed: 0,
+    source_breakdown: [],
   }
+  const sourceCounts = new Map()
 
   const normalized = (Array.isArray(appointments) ? appointments : []).map((item) => {
     const linkedCustomer = customerById.get(item.customerId)
@@ -418,7 +454,9 @@ export function buildAdminJieyouBookings({ appointments = [], customers = [], st
     const submittedAt = item.submittedAt || item.createdAt || ''
     const ts = parseBookingTimestamp(submittedAt)
     const status = ['WAIT_ASSIGN', 'WAIT_FOLLOW_UP', 'WAIT_FEEDBACK', 'COMPLETED'].includes(item.status) ? item.status : 'WAIT_ASSIGN'
+    const attribution = parseJieyouAttribution(item.description || '')
     summary.total += 1
+    sourceCounts.set(attribution.entry_source, (sourceCounts.get(attribution.entry_source) || 0) + 1)
     if (Number.isFinite(ts)) {
       if (ts >= todayStartMs) summary.today_count += 1
       if (ts >= last7dStartMs) summary.last_7d_count += 1
@@ -438,6 +476,10 @@ export function buildAdminJieyouBookings({ appointments = [], customers = [], st
       contact_method: item.contactMethod || '',
       topic: item.topic || item.expectation || '首次沟通',
       description: item.description || '',
+      clean_description: attribution.clean_description,
+      entry_source: attribution.entry_source,
+      recent_card: attribution.recent_card,
+      recent_quiz: attribution.recent_quiz,
       expectation: item.expectation || '',
       status,
       assigned_mentor_id: assignedMentorId,
@@ -448,6 +490,18 @@ export function buildAdminJieyouBookings({ appointments = [], customers = [], st
       source: item.caseSource || item.source || 'JIEYOU_APPOINTMENT',
     }
   })
+
+  summary.source_breakdown = [...sourceCounts.entries()]
+    .map(([source, count]) => ({
+      source,
+      count,
+      percentage: summary.total ? Math.round((count / summary.total) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => {
+      if (a.source === UNATTRIBUTED_BOOKING_SOURCE && b.source !== UNATTRIBUTED_BOOKING_SOURCE) return 1
+      if (b.source === UNATTRIBUTED_BOOKING_SOURCE && a.source !== UNATTRIBUTED_BOOKING_SOURCE) return -1
+      return b.count - a.count || a.source.localeCompare(b.source, 'zh-CN')
+    })
 
   normalized.sort((a, b) => {
     const aValid = Number.isFinite(a._ts)

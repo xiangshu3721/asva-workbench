@@ -705,7 +705,7 @@ function OperationsOverviewDashboard({ staffId, api, cache, cacheRevision, dataR
   if (loading && !loadingVisible) return <section className="surface task-surface operations-overview operations-loading-quiet" aria-busy="true"><SectionTitle title="解忧小屋 · 运营概览" /></section>
   if (loading) return <section className="surface task-surface operations-overview" aria-busy="true"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="operations-metric-skeleton" aria-label="运营概览加载中">{Array.from({ length: 6 }, (_, index) => <span key={index} />)}</div><div className="operations-content-skeleton"><span /><span /></div></section>
   if (!overview) return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="dashboard-error" role="alert"><p>暂时无法获取运营数据，请稍后重试。</p><button className="secondary-button small" type="button" onClick={retry}>重新加载</button></div></section>
-  const { metrics, profiles } = overview
+  const { metrics, profiles, funnel } = overview
   const stale = overview.cache_info?.state === 'STALE'
   const statusText = stale ? `暂时无法更新，显示最近一次成功读取的数据 · 数据更新于 ${operationsUpdatedAt(overview.generated_at)}` : `数据更新于 ${operationsUpdatedAt(overview.generated_at)}`
   const metricCards = [
@@ -716,11 +716,127 @@ function OperationsOverviewDashboard({ staffId, api, cache, cacheRevision, dataR
     ['成功预约访客', metrics.successful_booking_visitors],
     ['预约转化率', `${operationsMetricNumber(metrics.human_booking_conversion_rate)}%`],
   ] as const
-  return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} statusText={statusText} stale={stale} />{error && <div className="operations-inline-error" role="alert"><span>读取运营概览失败，当前显示上次成功读取的数据。</span><button className="text-button" type="button" onClick={retry}>重新加载</button></div>}<div className="operations-metric-grid">{metricCards.map(([label, value], index) => <div className="dashboard-metric" key={label}><span className="dashboard-metric-mark">0{index + 1}</span><span className="dashboard-metric-label">{label}</span><strong>{typeof value === 'number' ? operationsMetricNumber(value) : value}</strong>{label === '预约转化率' && <small className="operations-metric-note">聊天归因预约 {operationsMetricNumber(metrics.chat_attributed_booking_visitors)} 人</small>}</div>)}</div>{!operationsOverviewHasChatRecords(overview) && <div className="dashboard-empty operations-empty">当前时间范围暂无聊天记录</div>}<div className="operations-detail-grid"><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>首次与回访访客</h3><span>按访客首次聊天时间</span></div><div className="operations-profile-grid"><div><span>首次访客</span><strong>{operationsMetricNumber(profiles.first_use_visitors)}</strong></div><div><span>回访访客</span><strong>{operationsMetricNumber(profiles.returning_visitors)}</strong></div></div></section><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>困扰类别分布</h3><span>仅显示达到统计门槛的类别</span></div>{operationsOverviewHasVisibleCategories(overview) ? <div className="operations-category-list">{profiles.primary_concern_categories.map((category) => <div className="operations-category-row" key={category.code}><div className="operations-category-label"><span>{OPERATIONS_TOPIC_LABELS[category.code] || category.code}<small>{category.code}</small></span><strong>{operationsMetricNumber(category.share)}%</strong></div><div className="operations-category-track"><i style={{ width: `${Math.min(100, category.share)}%` }} /></div><small>{operationsMetricNumber(category.sessions)} 个会话</small></div>)}</div> : <div className="dashboard-empty operations-category-empty">暂无可展示的困扰类别（类别需达到隐私展示门槛）</div>}</section></div></section>
+  const funnelSteps = funnel ? [
+    { key: 'card_drawn', label: '抽过解忧卡', value: funnel.card_drawn_visitors, note: '匿名访客去重' },
+    { key: 'active_chat', label: '活跃聊天访客', value: metrics.active_anonymous_visitors, note: '进入有效对话' },
+    { key: 'quiz_completed', label: '完成 3 分钟自测', value: funnel.quiz_completed_visitors, note: '完成自测结果页' },
+    { key: 'mirror_viewed', label: '访问「最近的我」', value: funnel.mirror_viewed_visitors, note: '查看个人脉络' },
+    { key: 'cta_shown', label: '看到预约按钮', value: funnel.booking_cta_shown_visitors, note: 'AI 回复引导曝光' },
+    {
+      key: 'cta_clicked',
+      label: '点击预约入口',
+      value: funnel.booking_cta_clicked_visitors,
+      note: funnel.booking_cta_shown_visitors > 0
+        ? `相对曝光点击率 ${operationsMetricNumber(Math.round((funnel.booking_cta_clicked_visitors / funnel.booking_cta_shown_visitors) * 1000) / 10)}%`
+        : '任意预约入口点击',
+    },
+    {
+      key: 'booking_success',
+      label: '成功提交预约',
+      value: metrics.successful_booking_visitors,
+      note: funnel.booking_cta_clicked_visitors > 0
+        ? `点击后提交率 ${operationsMetricNumber(Math.round((metrics.successful_booking_visitors / funnel.booking_cta_clicked_visitors) * 1000) / 10)}%`
+        : '独立访客去重',
+    },
+  ] : []
+  const maxFunnelValue = Math.max(1, ...funnelSteps.map((step) => step.value))
+  return (
+    <section className="surface task-surface operations-overview">
+      <OperationsOverviewHeading range={range} onRangeChange={setRange} statusText={statusText} stale={stale} onRefresh={retry} refreshing={loading} />
+      {error && <div className="operations-inline-error" role="alert"><span>读取运营概览失败，当前显示上次成功读取的数据。</span><button className="text-button" type="button" onClick={retry}>重新加载</button></div>}
+      <div className="operations-metric-grid">
+        {metricCards.map(([label, value], index) => (
+          <div className="dashboard-metric" key={label}>
+            <span className="dashboard-metric-mark">0{index + 1}</span>
+            <span className="dashboard-metric-label">{label}</span>
+            <strong>{typeof value === 'number' ? operationsMetricNumber(value) : value}</strong>
+            {label === '成功预约访客' && <small className="operations-metric-note">按独立访客去重</small>}
+            {label === '预约转化率' && <small className="operations-metric-note">聊天归因预约 {operationsMetricNumber(metrics.chat_attributed_booking_visitors)} 人</small>}
+          </div>
+        ))}
+      </div>
+      {funnel && (
+        <section className="dashboard-chart-card operations-funnel-card" aria-label="解忧小屋体验与转化漏斗">
+          <div className="dashboard-chart-title">
+            <h3>体验与转化漏斗（V2 匿名去重访客）</h3>
+            <span>按所选时间范围内独立访客数统计</span>
+          </div>
+          <div className="operations-funnel-list">
+            {funnelSteps.map((step, index) => (
+              <div className="operations-funnel-row" key={step.key}>
+                <div className="operations-funnel-label">
+                  <span>
+                    <em className="operations-funnel-step">0{index + 1}</em>
+                    {step.label}
+                  </span>
+                  <strong>{operationsMetricNumber(step.value)} 人</strong>
+                </div>
+                <div className="operations-category-track">
+                  <i style={{ width: `${step.value > 0 ? Math.max(4, Math.min(100, (step.value / maxFunnelValue) * 100)) : 0}%` }} />
+                </div>
+                <small>{step.note}</small>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {!operationsOverviewHasChatRecords(overview) && <div className="dashboard-empty operations-empty">当前时间范围暂无聊天记录</div>}
+      <div className="operations-detail-grid">
+        <section className="dashboard-chart-card">
+          <div className="dashboard-chart-title"><h3>首次与回访访客</h3><span>按访客首次聊天时间</span></div>
+          <div className="operations-profile-grid">
+            <div><span>首次访客</span><strong>{operationsMetricNumber(profiles.first_use_visitors)}</strong></div>
+            <div><span>回访访客</span><strong>{operationsMetricNumber(profiles.returning_visitors)}</strong></div>
+          </div>
+        </section>
+        <section className="dashboard-chart-card">
+          <div className="dashboard-chart-title"><h3>困扰类别分布</h3><span>仅显示达到统计门槛的类别</span></div>
+          {operationsOverviewHasVisibleCategories(overview) ? (
+            <div className="operations-category-list">
+              {profiles.primary_concern_categories.map((category) => (
+                <div className="operations-category-row" key={category.code}>
+                  <div className="operations-category-label">
+                    <span>{OPERATIONS_TOPIC_LABELS[category.code] || category.code}<small>{category.code}</small></span>
+                    <strong>{operationsMetricNumber(category.share)}%</strong>
+                  </div>
+                  <div className="operations-category-track"><i style={{ width: `${Math.min(100, category.share)}%` }} /></div>
+                  <small>{operationsMetricNumber(category.sessions)} 个会话</small>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="dashboard-empty operations-category-empty">暂无可展示的困扰类别（类别需达到隐私展示门槛）</div>
+          )}
+        </section>
+      </div>
+    </section>
+  )
 }
 
-function OperationsOverviewHeading({ range, onRangeChange, statusText, stale = false }: { range: OperationsRange; onRangeChange: (range: OperationsRange) => void; statusText?: string; stale?: boolean }) {
-  return <div className="operations-overview-heading"><div><div className="dashboard-heading"><div><SectionTitle title="解忧小屋 · 运营概览" /><p>匿名聚合数据，仅用于运营判断，不读取聊天正文</p>{statusText && <small className={`operations-data-status ${stale ? 'stale' : ''}`}>{statusText}</small>}</div></div></div><div className="operations-range-switch" role="group" aria-label="运营概览时间范围">{OPERATIONS_RANGES.map((item) => <button className={range === item.key ? 'active' : ''} type="button" aria-pressed={range === item.key} onClick={() => onRangeChange(item.key)} key={item.key}>{item.label}</button>)}</div></div>
+function OperationsOverviewHeading({ range, onRangeChange, statusText, stale = false, onRefresh, refreshing = false }: { range: OperationsRange; onRangeChange: (range: OperationsRange) => void; statusText?: string; stale?: boolean; onRefresh?: () => void; refreshing?: boolean }) {
+  return (
+    <div className="operations-overview-heading">
+      <div>
+        <div className="dashboard-heading">
+          <div>
+            <SectionTitle title="解忧小屋 · 运营概览" />
+            <p>匿名聚合数据，仅用于运营判断，不读取聊天正文</p>
+            {statusText && <small className={`operations-data-status ${stale ? 'stale' : ''}`}>{statusText}</small>}
+          </div>
+        </div>
+      </div>
+      <div className="operations-heading-controls">
+        <div className="operations-range-switch" role="group" aria-label="运营概览时间范围">
+          {OPERATIONS_RANGES.map((item) => <button className={range === item.key ? 'active' : ''} type="button" aria-pressed={range === item.key} onClick={() => onRangeChange(item.key)} key={item.key}>{item.label}</button>)}
+        </div>
+        {onRefresh && (
+          <button className="secondary-button small" type="button" onClick={onRefresh} disabled={refreshing}>
+            {refreshing ? '刷新中…' : '刷新'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function ResourceBanners() {

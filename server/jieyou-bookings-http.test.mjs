@@ -146,7 +146,7 @@ describe('buildAdminJieyouBookings', () => {
       ],
     })
 
-    expect(result.summary).toEqual({
+    expect(result.summary).toMatchObject({
       total: 3,
       today_count: 1,
       last_7d_count: 2,
@@ -193,6 +193,83 @@ describe('buildAdminJieyouBookings', () => {
       customer_name: '解忧访客小美',
       contact_method: 'wx_xiaomei_88',
       assigned_mentor_name: '林导师',
+      entry_source: '历史/未归因',
+      clean_description: '最近很烦躁',
     })
+  })
+
+  it('parses 【来源｜最近抽卡｜自测】 prefix and computes source_breakdown', () => {
+    const result = buildAdminJieyouBookings({
+      now: new Date('2026-12-24T06:00:00.000Z'),
+      customers: [],
+      staff: [],
+      appointments: [
+        {
+          id: 'A-1',
+          customerId: '',
+          nickname: '访客1',
+          description: '【来源：卡牌聊天引导｜最近抽卡：高维牌·破维之眼】\n最近工作和关系都在消耗我。',
+          expectation: '疏导',
+          status: 'WAIT_ASSIGN',
+          submittedAt: '2026-12-24 10:00',
+        },
+        {
+          id: 'A-2',
+          customerId: '',
+          nickname: '访客2',
+          description: '【来源：3分钟自测｜自测：焦虑状态自测（中度紧绷）】\n晚上总是睡不着。',
+          expectation: '减压',
+          status: 'WAIT_ASSIGN',
+          submittedAt: '2026-12-24 11:00',
+        },
+        {
+          id: 'A-3',
+          customerId: '',
+          nickname: '访客3',
+          description: '【来源：卡牌聊天引导｜最近抽卡：情绪牌·静水｜自测：情绪消耗自测（轻度）】\n想聊聊关系边界。',
+          expectation: '看清边界',
+          status: 'WAIT_ASSIGN',
+          submittedAt: '2026-12-24 12:00',
+        },
+        {
+          id: 'A-4',
+          customerId: '',
+          nickname: '访客4',
+          description: '没有前缀的历史困扰',
+          expectation: '聊一聊',
+          status: 'COMPLETED',
+          submittedAt: '2026-12-23 09:00',
+        },
+      ],
+    })
+
+    const byId = Object.fromEntries(result.items.map((item) => [item.id, item]))
+    expect(byId['A-1']).toMatchObject({
+      entry_source: '卡牌聊天引导',
+      recent_card: '高维牌·破维之眼',
+      recent_quiz: '',
+      clean_description: '最近工作和关系都在消耗我。',
+    })
+    expect(byId['A-2']).toMatchObject({
+      entry_source: '3分钟自测',
+      recent_card: '',
+      recent_quiz: '焦虑状态自测（中度紧绷）',
+      clean_description: '晚上总是睡不着。',
+    })
+    expect(byId['A-3']).toMatchObject({
+      entry_source: '卡牌聊天引导',
+      recent_card: '情绪牌·静水',
+      recent_quiz: '情绪消耗自测（轻度）',
+      clean_description: '想聊聊关系边界。',
+    })
+    expect(byId['A-4']).toMatchObject({
+      entry_source: '历史/未归因',
+      clean_description: '没有前缀的历史困扰',
+    })
+    expect(result.summary.source_breakdown).toEqual([
+      { source: '卡牌聊天引导', count: 2, percentage: 50 },
+      { source: '3分钟自测', count: 1, percentage: 25 },
+      { source: '历史/未归因', count: 1, percentage: 25 },
+    ])
   })
 })

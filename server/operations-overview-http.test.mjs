@@ -100,4 +100,35 @@ describe('ASVA server proxy for Jieyou operations overview', () => {
     expect(invalid.payload.code).toBe('JIEYOU_OPERATIONS_INVALID_RESPONSE')
     expect(invalid.payload).not.toHaveProperty('metrics')
   })
+
+  it('passes through valid V2 funnel metrics and rejects malformed funnel payloads', async () => {
+    state.body = JSON.stringify({
+      ...overview(),
+      funnel: {
+        card_drawn_visitors: 14,
+        quiz_completed_visitors: 5,
+        mirror_viewed_visitors: 6,
+        booking_cta_shown_visitors: 7,
+        booking_cta_clicked_visitors: 4,
+      },
+    })
+    const okResult = await request('/api/admin/operations/overview?range=7d', 'ADMIN-OPS')
+    expect(okResult.response.status).toBe(200)
+    expect(okResult.payload.funnel).toEqual({
+      card_drawn_visitors: 14,
+      quiz_completed_visitors: 5,
+      mirror_viewed_visitors: 6,
+      booking_cta_shown_visitors: 7,
+      booking_cta_clicked_visitors: 4,
+    })
+
+    clearOperationsOverviewCacheForTesting()
+    state.body = JSON.stringify({
+      ...overview(),
+      funnel: { card_drawn_visitors: -1 },
+    })
+    const badResult = await request('/api/admin/operations/overview?range=7d', 'ADMIN-OPS')
+    expect(badResult.response.status).toBe(502)
+    expect(badResult.payload.code).toBe('JIEYOU_OPERATIONS_INVALID_RESPONSE')
+  })
 })

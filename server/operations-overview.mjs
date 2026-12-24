@@ -9,6 +9,13 @@ const METRIC_FIELDS = [
   'human_booking_conversion_rate',
 ]
 const PROFILE_FIELDS = ['first_use_visitors', 'returning_visitors']
+const FUNNEL_FIELDS = [
+  'card_drawn_visitors',
+  'quiz_completed_visitors',
+  'mirror_viewed_visitors',
+  'booking_cta_shown_visitors',
+  'booking_cta_clicked_visitors',
+]
 export const OPERATIONS_CACHE_TTL_MS = 90_000
 export const OPERATIONS_UPSTREAM_TIMEOUT_MS = 12_000
 const operationsCache = new Map()
@@ -48,6 +55,16 @@ export function validateOperationsOverview(value) {
   for (const category of profiles.primary_concern_categories) {
     if (!category || typeof category.code !== 'string' || !isNonNegativeInteger(category.sessions) || !isFiniteNumber(category.share) || category.share < 0 || category.share > 100) {
       throw new OperationsOverviewError('运营概览类别无效', 'JIEYOU_OPERATIONS_INVALID_RESPONSE')
+    }
+  }
+  if (value.funnel !== undefined && value.funnel !== null) {
+    if (typeof value.funnel !== 'object' || Array.isArray(value.funnel)) {
+      throw new OperationsOverviewError('运营概览漏斗格式无效', 'JIEYOU_OPERATIONS_INVALID_RESPONSE')
+    }
+    for (const field of FUNNEL_FIELDS) {
+      if (!isNonNegativeInteger(value.funnel[field])) {
+        throw new OperationsOverviewError('运营概览漏斗指标无效', 'JIEYOU_OPERATIONS_INVALID_RESPONSE')
+      }
     }
   }
   return value

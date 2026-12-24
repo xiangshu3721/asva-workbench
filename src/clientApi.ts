@@ -121,6 +121,13 @@ export interface BasicDashboardOwner { staff_id: string; staff_name: string; rol
 export interface BasicDashboardInsight { type: string; text: string }
 export interface BasicDashboard { customer_total: number; new_customers_this_week: number; previous_week_new_customers: number; enrolled_customer_total: number; active_enrollment_total: number; profile_pending_total: number; course_enrollment_distribution: BasicDashboardCourse[]; customer_owner_distribution: BasicDashboardOwner[]; management_insights: BasicDashboardInsight[]; generated_at: string }
 export type OperationsRange = 'today' | '7d' | '30d'
+export interface OperationsFunnel {
+  card_drawn_visitors: number
+  quiz_completed_visitors: number
+  mirror_viewed_visitors: number
+  booking_cta_shown_visitors: number
+  booking_cta_clicked_visitors: number
+}
 export interface OperationsOverview {
   schema_version: 'operations.v1'
   generated_at: string
@@ -136,7 +143,13 @@ export interface OperationsOverview {
     human_booking_conversion_rate: number
   }
   profiles: { first_use_visitors: number; returning_visitors: number; primary_concern_categories: Array<{ code: string; sessions: number; share: number }> }
+  funnel?: OperationsFunnel
   cache_info?: { state: 'FRESH' | 'STALE'; cached_at: string; served_at: string; stale_reason?: string }
+}
+export interface JieyouBookingSourceStat {
+  source: string
+  count: number
+  percentage: number
 }
 export interface JieyouBookingSummary {
   total: number
@@ -146,6 +159,7 @@ export interface JieyouBookingSummary {
   wait_follow_up: number
   wait_feedback: number
   completed: number
+  source_breakdown?: JieyouBookingSourceStat[]
 }
 export interface JieyouBookingItem {
   id: string
@@ -156,6 +170,10 @@ export interface JieyouBookingItem {
   contact_method?: string
   topic: string
   description: string
+  clean_description?: string
+  entry_source?: string
+  recent_card?: string
+  recent_quiz?: string
   expectation: string
   status: AppointmentWorkflowStatus
   assigned_mentor_id: string | null

@@ -58,6 +58,7 @@ export function JieyouBookingsView({
   onOpenCustomer: (customerId: string) => void
 }) {
   const [statusFilter, setStatusFilter] = useState<BookingStatusFilter>('ALL')
+  const [sourceFilter, setSourceFilter] = useState<string>('ALL')
 
   if (loading && !data) {
     return (
@@ -96,7 +97,12 @@ export function JieyouBookingsView({
 
   const { summary, items } = data
   const inProgressCount = summary.wait_follow_up + summary.wait_feedback
-  const filteredItems = statusFilter === 'ALL' ? items : items.filter((item) => item.status === statusFilter)
+  const sourceBreakdown = Array.isArray(summary.source_breakdown) ? summary.source_breakdown : []
+  const filteredItems = items.filter((item) => {
+    if (statusFilter !== 'ALL' && item.status !== statusFilter) return false
+    if (sourceFilter !== 'ALL' && (item.entry_source || '历史/未归因') !== sourceFilter) return false
+    return true
+  })
   const filterOptions: Array<{ key: BookingStatusFilter; label: string; count: number }> = [
     { key: 'ALL', label: '全部', count: summary.total },
     { key: 'WAIT_ASSIGN', label: '待分配', count: summary.wait_assign },
@@ -111,7 +117,7 @@ export function JieyouBookingsView({
         <div className="dashboard-heading">
           <div>
             <div className="section-title"><h2>解忧小屋 · 预约真人</h2></div>
-            <p>来自飞书预约表的真人预约明细，仅管理员可见</p>
+            <p>来自飞书预约表的真人预约明细（按提交单数统计），仅管理员可见</p>
             <small className="operations-data-status">数据更新于 {formatBookingTime(data.generated_at)}</small>
           </div>
         </div>
@@ -152,6 +158,37 @@ export function JieyouBookingsView({
         </div>
       </div>
 
+      {sourceBreakdown.length > 0 && (
+        <section className="dashboard-chart-card jieyou-source-breakdown" aria-label="预约来源分布">
+          <div className="dashboard-chart-title">
+            <h3>预约来源归因分布</h3>
+            <span>点击来源可筛选明细</span>
+          </div>
+          <div className="jieyou-source-bars">
+            {sourceBreakdown.map((stat) => {
+              const active = sourceFilter === stat.source
+              return (
+                <button
+                  key={stat.source}
+                  type="button"
+                  className={`jieyou-source-bar-row ${active ? 'active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => setSourceFilter(active ? 'ALL' : stat.source)}
+                >
+                  <div className="jieyou-source-bar-label">
+                    <span>{stat.source}</span>
+                    <strong>{stat.count} 单 · {stat.percentage}%</strong>
+                  </div>
+                  <div className="operations-category-track">
+                    <i style={{ width: `${Math.max(4, Math.min(100, stat.percentage))}%` }} />
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
       <div className="jieyou-bookings-filters" role="group" aria-label="按状态筛选预约">
         {filterOptions.map((option) => (
           <button
@@ -165,63 +202,97 @@ export function JieyouBookingsView({
             <small>{option.count}</small>
           </button>
         ))}
+        {sourceFilter !== 'ALL' && (
+          <button
+            type="button"
+            className="jieyou-booking-filter-chip active"
+            onClick={() => setSourceFilter('ALL')}
+          >
+            <span>来源：{sourceFilter}</span>
+            <small>✕</small>
+          </button>
+        )}
       </div>
 
       {filteredItems.length === 0 ? (
         <div className="dashboard-empty">当前筛选下暂无预约真人记录</div>
       ) : (
         <div className="jieyou-bookings-list">
-          {filteredItems.map((item) => (
-            <article className="jieyou-booking-card" key={item.id}>
-              <div className="jieyou-booking-card-head">
-                <div className="jieyou-booking-title-group">
-                  {item.customer_id ? (
-                    <button
-                      type="button"
-                      className="jieyou-booking-customer-link"
-                      onClick={() => onOpenCustomer(item.customer_id)}
-                    >
-                      {item.customer_name}
-                    </button>
-                  ) : (
-                    <strong>{item.customer_name}</strong>
-                  )}
-                  <span className={`pill pill-${STATUS_TONES[item.status]}`}>
-                    {STATUS_LABELS[item.status]}
-                  </span>
+          {filteredItems.map((item) => {
+            const displayDescription = item.clean_description !== undefined ? item.clean_description : item.description
+            const entrySource = item.entry_source || ''
+            return (
+              <article className="jieyou-booking-card" key={item.id}>
+                <div className="jieyou-booking-card-head">
+                  <div className="jieyou-booking-title-group">
+                    {item.customer_id ? (
+                      <button
+                        type="button"
+                        className="jieyou-booking-customer-link"
+                        onClick={() => onOpenCustomer(item.customer_id)}
+                      >
+                        {item.customer_name}
+                      </button>
+                    ) : (
+                      <strong>{item.customer_name}</strong>
+                    )}
+                    <span className={`pill pill-${STATUS_TONES[item.status]}`}>
+                      {STATUS_LABELS[item.status]}
+                    </span>
+                  </div>
+                  <div className="jieyou-booking-head-actions">
+                    <span className="jieyou-booking-time">{formatBookingTime(item.submitted_at)}</span>
+                    {item.customer_id && (
+                      <button
+                        type="button"
+                        className="secondary-button small"
+                        onClick={() => onOpenCustomer(item.customer_id)}
+                      >
+                        查看档案
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="jieyou-booking-head-actions">
-                  <span className="jieyou-booking-time">{formatBookingTime(item.submitted_at)}</span>
-                  {item.customer_id && (
-                    <button
-                      type="button"
-                      className="secondary-button small"
-                      onClick={() => onOpenCustomer(item.customer_id)}
-                    >
-                      查看档案
-                    </button>
-                  )}
-                </div>
-              </div>
 
-              <div className="jieyou-booking-meta">
-                <span>{formatContact(item)}</span>
-                <span>负责导师：{item.assigned_mentor_name || '未分配'}</span>
-                <span>单号：{item.id}</span>
-              </div>
+                {(entrySource || item.recent_card || item.recent_quiz) && (
+                  <div className="jieyou-booking-attribution-row">
+                    {entrySource && (
+                      <span className={`jieyou-attribution-tag ${entrySource === '历史/未归因' ? 'muted' : 'source'}`}>
+                        来源：{entrySource}
+                      </span>
+                    )}
+                    {item.recent_card && (
+                      <span className="jieyou-attribution-tag card">
+                        最近抽卡：{item.recent_card}
+                      </span>
+                    )}
+                    {item.recent_quiz && (
+                      <span className="jieyou-attribution-tag quiz">
+                        自测：{item.recent_quiz}
+                      </span>
+                    )}
+                  </div>
+                )}
 
-              <div className="jieyou-booking-body">
-                <div>
-                  <span className="jieyou-booking-field-label">当前困扰</span>
-                  <p>{item.description || '暂未填写'}</p>
+                <div className="jieyou-booking-meta">
+                  <span>{formatContact(item)}</span>
+                  <span>负责导师：{item.assigned_mentor_name || '未分配'}</span>
+                  <span>单号：{item.id}</span>
                 </div>
-                <div>
-                  <span className="jieyou-booking-field-label">希望获得的帮助</span>
-                  <p>{item.expectation || '暂未填写'}</p>
+
+                <div className="jieyou-booking-body">
+                  <div>
+                    <span className="jieyou-booking-field-label">当前困扰</span>
+                    <p>{displayDescription || '暂未填写'}</p>
+                  </div>
+                  <div>
+                    <span className="jieyou-booking-field-label">希望获得的帮助</span>
+                    <p>{item.expectation || '暂未填写'}</p>
+                  </div>
                 </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            )
+          })}
         </div>
       )}
     </section>
