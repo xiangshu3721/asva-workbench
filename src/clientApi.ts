@@ -153,6 +153,7 @@ export interface JieyouBookingItem {
   customer_name: string
   phone: string
   wechat: string
+  contact_method?: string
   topic: string
   description: string
   expectation: string

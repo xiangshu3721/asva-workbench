@@ -379,7 +379,7 @@ function appointment(row) {
   const rawStatus = text(get('appointments', f, 'status'))
   const status = statusMap[rawStatus] || rawStatus || statusMap[text(get('appointments', f, 'display_status'))] || 'WAIT_ASSIGN'
   const caseSource = text(get('appointments', f, 'case_source')) || 'JIEYOU_APPOINTMENT'
-  return { id: text(get('appointments', f, 'appointment_id')) || row.record_id, customerId: text(get('appointments', f, 'customer_id')), topic: text(get('appointments', f, 'expectation')) || '首次沟通', submittedAt: date(get('appointments', f, 'submitted_at')), description: text(get('appointments', f, 'current_issue_description')), expectation: text(get('appointments', f, 'expectation')), status, mentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, assignedMentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, followupHandled: boolean(get('appointments', f, 'followup_handled')), followupInfoCompleted: boolean(get('appointments', f, 'followup_info_completed')), createdAt: date(get('appointments', f, 'created_at')) || date(get('appointments', f, 'submitted_at')), completedAt: date(get('appointments', f, 'completed_at')) || null, source: caseSource, caseSource, _recordId: row.record_id }
+  return { id: text(get('appointments', f, 'appointment_id')) || row.record_id, customerId: text(get('appointments', f, 'customer_id')), nickname: text(get('appointments', f, 'nickname')), contactMethod: text(get('appointments', f, 'contact_method')), mentorName: text(get('appointments', f, 'mentor_name')), topic: text(get('appointments', f, 'expectation')) || '首次沟通', submittedAt: date(get('appointments', f, 'submitted_at')), description: text(get('appointments', f, 'current_issue_description')), expectation: text(get('appointments', f, 'expectation')), status, mentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, assignedMentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, followupHandled: boolean(get('appointments', f, 'followup_handled')), followupInfoCompleted: boolean(get('appointments', f, 'followup_info_completed')), createdAt: date(get('appointments', f, 'created_at')) || date(get('appointments', f, 'submitted_at')), completedAt: date(get('appointments', f, 'completed_at')) || null, source: caseSource, caseSource, _recordId: row.record_id }
 }
 
 function parseBookingTimestamp(value) {
@@ -432,15 +432,16 @@ export function buildAdminJieyouBookings({ appointments = [], customers = [], st
       _ts: ts,
       id: item.id,
       customer_id: item.customerId || '',
-      customer_name: linkedCustomer?.name || '未命名客户',
+      customer_name: linkedCustomer?.name || item.nickname || '未命名客户',
       phone: linkedCustomer?.phone || '',
       wechat: linkedCustomer?.wechat || '',
+      contact_method: item.contactMethod || '',
       topic: item.topic || item.expectation || '首次沟通',
       description: item.description || '',
       expectation: item.expectation || '',
       status,
       assigned_mentor_id: assignedMentorId,
-      assigned_mentor_name: linkedMentor?.name || '',
+      assigned_mentor_name: linkedMentor?.name || item.mentorName || '',
       submitted_at: submittedAt,
       created_at: item.createdAt || submittedAt,
       completed_at: item.completedAt || null,

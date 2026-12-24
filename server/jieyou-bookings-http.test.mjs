@@ -167,4 +167,32 @@ describe('buildAdminJieyouBookings', () => {
       assigned_mentor_name: '王导师',
     })
   })
+
+  it('falls back to appointment row nickname, contactMethod, and mentorName when customerId is empty', () => {
+    const result = buildAdminJieyouBookings({
+      now: new Date('2026-12-24T06:00:00.000Z'),
+      customers: [],
+      staff: [],
+      appointments: [
+        {
+          id: '7cc1efde-e0ee-4fc8-9d3f-049a7b1278dc',
+          customerId: '',
+          nickname: '解忧访客小美',
+          contactMethod: 'wx_xiaomei_88',
+          mentorName: '林导师',
+          description: '最近很烦躁',
+          expectation: '疏导，开阔',
+          status: 'WAIT_ASSIGN',
+          assignedMentorId: null,
+          submittedAt: '2026-12-24 20:02',
+        },
+      ],
+    })
+
+    expect(result.items[0]).toMatchObject({
+      customer_name: '解忧访客小美',
+      contact_method: 'wx_xiaomei_88',
+      assigned_mentor_name: '林导师',
+    })
+  })
 })

@@ -40,6 +40,7 @@ function formatContact(item: JieyouBookingItem) {
   const parts: string[] = []
   if (item.phone) parts.push(`手机 ${item.phone}`)
   if (item.wechat) parts.push(`微信 ${item.wechat}`)
+  if (!parts.length && item.contact_method) parts.push(`联系方式 ${item.contact_method}`)
   return parts.length ? parts.join(' · ') : '未留联系方式'
 }
 

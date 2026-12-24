@@ -59,6 +59,20 @@ describe('JieyouBookingsView', () => {
     expect(html).toContain('工作三年后感到迷茫，想聊聊转行可能')
     expect(html).toContain('希望能厘清下一步行动')
     expect(html).toContain('查看档案')
+
+    const fallbackHtml = renderToStaticMarkup(
+      <JieyouBookingsView
+        data={{
+          ...sampleResponse,
+          items: [{ ...sampleResponse.items[0], customer_id: '', phone: '', wechat: '', contact_method: 'wx_direct_123' }],
+        }}
+        loading={false}
+        error=""
+        onRefresh={vi.fn()}
+        onOpenCustomer={vi.fn()}
+      />,
+    )
+    expect(fallbackHtml).toContain('联系方式 wx_direct_123')
   })
 
   it('renders empty state when there are no bookings', () => {
