@@ -11,6 +11,7 @@ import { displayProfileValue, PROFILE_SECTIONS, profileSourceLabel, profileUpdat
 import { humanizeEvidenceType, humanizeLevel, humanizeProcessingStatus, humanizeStrategy, humanizeTiming, sanitizeUserVisibleText } from './presentationCopy'
 import { clearAssistantHistory } from './GlobalAIAssistant'
 import { DebugPanel, ReleaseIndicator } from './DebugPanel'
+import { JieyouBookingsDashboard } from './JieyouBookingsPanel'
 import { canStartCustomerSave } from './save-contract'
 import { HashRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { isStaleProcessing } from './processing-contract'
@@ -596,18 +597,43 @@ function WorkbenchApp() {
   const overrideServiceNecessity = (input: { entityType: 'source' | 'evidence'; id: string; serviceNecessity: 'LOW' | 'RELEVANT' | 'CRITICAL' }) => workbenchApi.overrideServiceNecessity(activeStaff.id, input)
 
   const customerPage = <CustomersPage key={`${activeStaff.id}:${staffSessionIdentity(activeStaff.id)}`} staff={activeStaff} database={database || emptyDirectoryDatabase(activeStaff)} directoryLoading={!database} dataReady={!identityLoading} directoryError={loadError} onDirectoryRetry={() => setRevision((value) => value + 1)} canSeeAll={canSeeAll} selectedCustomer={identityLoading ? undefined : selectedCustomer} resourceCache={dataCache} profileRefreshRevision={revision} onSelect={openCustomer} onGenerateBrief={generateBrief} onGenerateIntelligence={generateIntelligence} onRefreshCustomerSummary={refreshCustomerSummary} onGetOneLineUnderstanding={getCustomerOneLineUnderstanding} onRefreshOneLineUnderstanding={refreshCustomerOneLineUnderstanding} onGetUnderstanding={getCustomerUnderstanding} onRefreshUnderstanding={refreshCustomerUnderstanding} onGetSalesUnderstanding={getCustomerSalesUnderstanding} onRefreshSalesUnderstanding={refreshCustomerSalesUnderstanding} onGetSafetyAssessment={getCustomerSafetyAssessment} onRefreshSafetyAssessment={refreshCustomerSafetyAssessment} onSaveBrief={saveBrief} onSaveReferrer={saveReferrer} onGenerateProfile={generateProfile} onConfirmProfile={confirmProfile} onUpdateEnrollments={updateCustomerEnrollments} onLoadCustomerProfile={loadCustomerProfile} onSourceWorkspace={sourceWorkspace} onSourceStatus={sourceStatus} onCreateSource={createSource} onProcessSource={processSourceOnDemand} onDemandAiManualAvailable={onDemandAiAvailability.manual} onDemandAiAutoAvailable={onDemandAiAvailability.auto} onReviewProposal={reviewProposal} onResolveConflict={resolveConflict} onOverrideServiceNecessity={overrideServiceNecessity} onSourceSaveSuccess={() => showCustomerSaveToast('资料已保存，请到档案变更历史里查询', 'success')} onAddCustomer={() => setManualCustomerOpen(true)} onAutoArchiveCustomer={() => {}} />
-  const homePage = <HomePage staff={activeStaff} api={workbenchApi} cache={dataCache} cacheRevision={revision} dataReady={!identityLoading} onCustomers={(query = '') => navigate(`/customers${query}`)} />
+  const homePage = <HomePage staff={activeStaff} api={workbenchApi} cache={dataCache} cacheRevision={revision} dataReady={!identityLoading} onCustomers={(query = '') => navigate(`/customers${query}`)} onOpenCustomer={openCustomer} />
   const mePage = <MePage staff={activeStaff} panel={mePanel} onPanel={setMePanel} api={workbenchApi} cache={dataCache} dataReady={!identityLoading} onLogout={() => { staffStorage.removeItem('asva-demo-staff-v2'); staffStorage.removeItem('asva-password-change-required'); clearAccessToken(); clearSessionSnapshots(); clearAssistantHistory(); dataCache.invalidatePrefix(''); setCurrentStaff(null); setDatabase(null); setMePanel('account'); setLoggedInStaffId(null); setMustChangePassword(false); setAuthRestoring(false) }} />
   return <div className="app-shell"><aside className="side-rail"><div className="brand-lockup app-brand"><img className="brand-logo" src={`${import.meta.env.BASE_URL}assets/asva-logo.png`} alt="ASVA" /><div><strong>ASVA</strong><span>客户关怀系统</span></div></div><nav className="side-nav"><NavLink to="/home" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><span className="nav-marker">今</span>首页</NavLink><NavLink to="/customers" className={({ isActive }) => `nav-item ${isActive || view === 'customers' ? 'active' : ''}`}><span className="nav-marker">客</span>客户</NavLink><NavLink to="/me" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><span className="nav-marker">我</span>我的</NavLink></nav><div className="rail-bottom"><button className="profile-chip" onClick={() => navigate('/me')}><Avatar staff={activeStaff} size="sm" /><span><strong>{activeStaff.name}</strong><small>{roleName(activeStaff)}</small></span><span className="chevron">⌄</span></button></div></aside><main className="main-content"><header className="topbar"><div className="mobile-brand"><img className="brand-logo" src={`${import.meta.env.BASE_URL}assets/asva-logo.png`} alt="ASVA" /><span className="mobile-brand-copy"><strong>ASVA</strong><small>客户关怀系统</small></span></div><div className="topbar-right"><button className="avatar-button" aria-label="打开我的页面" onClick={() => navigate('/me')}><Avatar staff={activeStaff} /></button></div></header><div className="page-content">{customerSaveToast && <div className={`customer-save-toast customer-save-toast-${customerSaveToast.tone}`} role="status" aria-live="polite">{customerSaveToast.text}</div>}<Routes><Route path="/home" element={homePage} /><Route path="/customers" element={database?.customers[0] ? <Navigate to={`/customers/${encodeURIComponent(database.customers[0].id)}`} replace /> : customerPage} /><Route path="/customers/:customerId" element={customerPage} /><Route path="/customers/:customerId/archive" element={customerPage} /><Route path="/me" element={mePage} /><Route path="/" element={<Navigate to="/home" replace />} /><Route path="*" element={<Navigate to="/home" replace />} /></Routes></div></main><nav className="bottom-nav"><NavLink to="/home" className={({ isActive }) => `bottom-item ${isActive ? 'active' : ''}`}><span>今</span>首页</NavLink><NavLink to="/customers" className={() => `bottom-item ${view === 'customers' ? 'active' : ''}`}><span>客</span>客户</NavLink><NavLink to="/me" className={({ isActive }) => `bottom-item ${isActive ? 'active' : ''}`}><span>我</span>我的</NavLink></nav>{manualCustomerOpen && database && <ManualCustomerDialog database={database} onClose={() => setManualCustomerOpen(false)} onPreview={previewManualCustomer} onCreate={saveManualCustomer} onUpdate={updateExistingCustomer} onOpenCustomer={(id) => { setManualCustomerOpen(false); openCustomer(id) }} />}<ReleaseIndicator api={workbenchApi} onDebug={() => window.dispatchEvent(new Event('asva-debug-change'))} /><DebugPanel api={workbenchApi} staff={activeStaff} dataMode={dataMode} /></div>
 }
 
-type HomeDashboardTab = 'basic' | 'operations'
+type HomeDashboardTab = 'basic' | 'bookings' | 'operations'
 
-function HomePage({ staff, api, cache, cacheRevision, dataReady, onCustomers }: { staff: Staff; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean; onCustomers: (query?: string) => void }) {
+function HomePage({ staff, api, cache, cacheRevision, dataReady, onCustomers, onOpenCustomer }: { staff: Staff; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean; onCustomers: (query?: string) => void; onOpenCustomer: (customerId: string) => void }) {
   const isAdmin = staff.permissionRole === 'ADMIN'
   const [activeTab, setActiveTab] = useState<HomeDashboardTab>('basic')
   useEffect(() => { setActiveTab('basic') }, [staff.id])
-  return <div className="home-page"><div className="welcome-row"><div><div className="eyebrow">ASVA WORKBENCH</div><h1>欢迎回来，{staff.name}<span className="period">。</span></h1><p className="page-lede">这里是客户档案入口，从资料与依据开始。</p></div></div><ResourceBanners />{isAdmin && <div className="home-dashboard-tabs" role="tablist" aria-label="首页数据看板"><button id="home-dashboard-tab-basic" className={activeTab === 'basic' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'basic'} aria-controls="home-dashboard-panel-basic" onClick={() => setActiveTab('basic')}>基础数据看板</button><button id="home-dashboard-tab-operations" className={activeTab === 'operations' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'operations'} aria-controls="home-dashboard-panel-operations" onClick={() => setActiveTab('operations')}>解忧小屋 · 运营概览</button></div>}{activeTab === 'basic' || !isAdmin ? <div id="home-dashboard-panel-basic" role={isAdmin ? 'tabpanel' : undefined} aria-labelledby={isAdmin ? 'home-dashboard-tab-basic' : undefined}><HomeDataDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} onCustomers={onCustomers} /></div> : <div id="home-dashboard-panel-operations" role="tabpanel" aria-labelledby="home-dashboard-tab-operations"><OperationsOverviewDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} /></div>}</div>
+  return (
+    <div className="home-page">
+      <div className="welcome-row"><div><div className="eyebrow">ASVA WORKBENCH</div><h1>欢迎回来，{staff.name}<span className="period">。</span></h1><p className="page-lede">这里是客户档案入口，从资料与依据开始。</p></div></div>
+      <ResourceBanners />
+      {isAdmin && (
+        <div className="home-dashboard-tabs" role="tablist" aria-label="首页数据看板">
+          <button id="home-dashboard-tab-basic" className={activeTab === 'basic' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'basic'} aria-controls="home-dashboard-panel-basic" onClick={() => setActiveTab('basic')}>基础数据看板</button>
+          <button id="home-dashboard-tab-bookings" className={activeTab === 'bookings' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'bookings'} aria-controls="home-dashboard-panel-bookings" onClick={() => setActiveTab('bookings')}>解忧小屋 · 预约真人</button>
+          <button id="home-dashboard-tab-operations" className={activeTab === 'operations' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'operations'} aria-controls="home-dashboard-panel-operations" onClick={() => setActiveTab('operations')}>解忧小屋 · 运营概览</button>
+        </div>
+      )}
+      {activeTab === 'basic' || !isAdmin ? (
+        <div id="home-dashboard-panel-basic" role={isAdmin ? 'tabpanel' : undefined} aria-labelledby={isAdmin ? 'home-dashboard-tab-basic' : undefined}>
+          <HomeDataDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} onCustomers={onCustomers} />
+        </div>
+      ) : activeTab === 'bookings' ? (
+        <div id="home-dashboard-panel-bookings" role="tabpanel" aria-labelledby="home-dashboard-tab-bookings">
+          <JieyouBookingsDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} onOpenCustomer={onOpenCustomer} />
+        </div>
+      ) : (
+        <div id="home-dashboard-panel-operations" role="tabpanel" aria-labelledby="home-dashboard-tab-operations">
+          <OperationsOverviewDashboard staffId={staff.id} api={api} cache={cache} cacheRevision={cacheRevision} dataReady={dataReady} />
+        </div>
+      )}
+    </div>
+  )
 }
 
 function HomeDataDashboard({ staffId, api, cache, cacheRevision, dataReady, onCustomers }: { staffId: string; api: WorkbenchApi; cache: ResourceCache; cacheRevision: number; dataReady: boolean; onCustomers: (query?: string) => void }) {
@@ -679,7 +705,7 @@ function OperationsOverviewDashboard({ staffId, api, cache, cacheRevision, dataR
   if (loading && !loadingVisible) return <section className="surface task-surface operations-overview operations-loading-quiet" aria-busy="true"><SectionTitle title="解忧小屋 · 运营概览" /></section>
   if (loading) return <section className="surface task-surface operations-overview" aria-busy="true"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="operations-metric-skeleton" aria-label="运营概览加载中">{Array.from({ length: 6 }, (_, index) => <span key={index} />)}</div><div className="operations-content-skeleton"><span /><span /></div></section>
   if (!overview) return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} /><div className="dashboard-error" role="alert"><p>暂时无法获取运营数据，请稍后重试。</p><button className="secondary-button small" type="button" onClick={retry}>重新加载</button></div></section>
-  const { metrics, profiles } = overview
+  const { metrics, profiles, funnel } = overview
   const stale = overview.cache_info?.state === 'STALE'
   const statusText = stale ? `暂时无法更新，显示最近一次成功读取的数据 · 数据更新于 ${operationsUpdatedAt(overview.generated_at)}` : `数据更新于 ${operationsUpdatedAt(overview.generated_at)}`
   const metricCards = [
@@ -690,11 +716,127 @@ function OperationsOverviewDashboard({ staffId, api, cache, cacheRevision, dataR
     ['成功预约访客', metrics.successful_booking_visitors],
     ['预约转化率', `${operationsMetricNumber(metrics.human_booking_conversion_rate)}%`],
   ] as const
-  return <section className="surface task-surface operations-overview"><OperationsOverviewHeading range={range} onRangeChange={setRange} statusText={statusText} stale={stale} />{error && <div className="operations-inline-error" role="alert"><span>读取运营概览失败，当前显示上次成功读取的数据。</span><button className="text-button" type="button" onClick={retry}>重新加载</button></div>}<div className="operations-metric-grid">{metricCards.map(([label, value], index) => <div className="dashboard-metric" key={label}><span className="dashboard-metric-mark">0{index + 1}</span><span className="dashboard-metric-label">{label}</span><strong>{typeof value === 'number' ? operationsMetricNumber(value) : value}</strong>{label === '预约转化率' && <small className="operations-metric-note">聊天归因预约 {operationsMetricNumber(metrics.chat_attributed_booking_visitors)} 人</small>}</div>)}</div>{!operationsOverviewHasChatRecords(overview) && <div className="dashboard-empty operations-empty">当前时间范围暂无聊天记录</div>}<div className="operations-detail-grid"><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>首次与回访访客</h3><span>按访客首次聊天时间</span></div><div className="operations-profile-grid"><div><span>首次访客</span><strong>{operationsMetricNumber(profiles.first_use_visitors)}</strong></div><div><span>回访访客</span><strong>{operationsMetricNumber(profiles.returning_visitors)}</strong></div></div></section><section className="dashboard-chart-card"><div className="dashboard-chart-title"><h3>困扰类别分布</h3><span>仅显示达到统计门槛的类别</span></div>{operationsOverviewHasVisibleCategories(overview) ? <div className="operations-category-list">{profiles.primary_concern_categories.map((category) => <div className="operations-category-row" key={category.code}><div className="operations-category-label"><span>{OPERATIONS_TOPIC_LABELS[category.code] || category.code}<small>{category.code}</small></span><strong>{operationsMetricNumber(category.share)}%</strong></div><div className="operations-category-track"><i style={{ width: `${Math.min(100, category.share)}%` }} /></div><small>{operationsMetricNumber(category.sessions)} 个会话</small></div>)}</div> : <div className="dashboard-empty operations-category-empty">暂无可展示的困扰类别（类别需达到隐私展示门槛）</div>}</section></div></section>
+  const funnelSteps = funnel ? [
+    { key: 'card_drawn', label: '抽过解忧卡', value: funnel.card_drawn_visitors, note: '匿名访客去重' },
+    { key: 'active_chat', label: '活跃聊天访客', value: metrics.active_anonymous_visitors, note: '进入有效对话' },
+    { key: 'quiz_completed', label: '完成 3 分钟自测', value: funnel.quiz_completed_visitors, note: '完成自测结果页' },
+    { key: 'mirror_viewed', label: '访问「最近的我」', value: funnel.mirror_viewed_visitors, note: '查看个人脉络' },
+    { key: 'cta_shown', label: '看到预约按钮', value: funnel.booking_cta_shown_visitors, note: 'AI 回复引导曝光' },
+    {
+      key: 'cta_clicked',
+      label: '点击预约入口',
+      value: funnel.booking_cta_clicked_visitors,
+      note: funnel.booking_cta_shown_visitors > 0
+        ? `相对曝光点击率 ${operationsMetricNumber(Math.round((funnel.booking_cta_clicked_visitors / funnel.booking_cta_shown_visitors) * 1000) / 10)}%`
+        : '任意预约入口点击',
+    },
+    {
+      key: 'booking_success',
+      label: '成功提交预约',
+      value: metrics.successful_booking_visitors,
+      note: funnel.booking_cta_clicked_visitors > 0
+        ? `点击后提交率 ${operationsMetricNumber(Math.round((metrics.successful_booking_visitors / funnel.booking_cta_clicked_visitors) * 1000) / 10)}%`
+        : '独立访客去重',
+    },
+  ] : []
+  const maxFunnelValue = Math.max(1, ...funnelSteps.map((step) => step.value))
+  return (
+    <section className="surface task-surface operations-overview">
+      <OperationsOverviewHeading range={range} onRangeChange={setRange} statusText={statusText} stale={stale} onRefresh={retry} refreshing={loading} />
+      {error && <div className="operations-inline-error" role="alert"><span>读取运营概览失败，当前显示上次成功读取的数据。</span><button className="text-button" type="button" onClick={retry}>重新加载</button></div>}
+      <div className="operations-metric-grid">
+        {metricCards.map(([label, value], index) => (
+          <div className="dashboard-metric" key={label}>
+            <span className="dashboard-metric-mark">0{index + 1}</span>
+            <span className="dashboard-metric-label">{label}</span>
+            <strong>{typeof value === 'number' ? operationsMetricNumber(value) : value}</strong>
+            {label === '成功预约访客' && <small className="operations-metric-note">按独立访客去重</small>}
+            {label === '预约转化率' && <small className="operations-metric-note">聊天归因预约 {operationsMetricNumber(metrics.chat_attributed_booking_visitors)} 人</small>}
+          </div>
+        ))}
+      </div>
+      {funnel && (
+        <section className="dashboard-chart-card operations-funnel-card" aria-label="解忧小屋体验与转化漏斗">
+          <div className="dashboard-chart-title">
+            <h3>体验与转化漏斗（V2 匿名去重访客）</h3>
+            <span>按所选时间范围内独立访客数统计</span>
+          </div>
+          <div className="operations-funnel-list">
+            {funnelSteps.map((step, index) => (
+              <div className="operations-funnel-row" key={step.key}>
+                <div className="operations-funnel-label">
+                  <span>
+                    <em className="operations-funnel-step">0{index + 1}</em>
+                    {step.label}
+                  </span>
+                  <strong>{operationsMetricNumber(step.value)} 人</strong>
+                </div>
+                <div className="operations-category-track">
+                  <i style={{ width: `${step.value > 0 ? Math.max(4, Math.min(100, (step.value / maxFunnelValue) * 100)) : 0}%` }} />
+                </div>
+                <small>{step.note}</small>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {!operationsOverviewHasChatRecords(overview) && <div className="dashboard-empty operations-empty">当前时间范围暂无聊天记录</div>}
+      <div className="operations-detail-grid">
+        <section className="dashboard-chart-card">
+          <div className="dashboard-chart-title"><h3>首次与回访访客</h3><span>按访客首次聊天时间</span></div>
+          <div className="operations-profile-grid">
+            <div><span>首次访客</span><strong>{operationsMetricNumber(profiles.first_use_visitors)}</strong></div>
+            <div><span>回访访客</span><strong>{operationsMetricNumber(profiles.returning_visitors)}</strong></div>
+          </div>
+        </section>
+        <section className="dashboard-chart-card">
+          <div className="dashboard-chart-title"><h3>困扰类别分布</h3><span>仅显示达到统计门槛的类别</span></div>
+          {operationsOverviewHasVisibleCategories(overview) ? (
+            <div className="operations-category-list">
+              {profiles.primary_concern_categories.map((category) => (
+                <div className="operations-category-row" key={category.code}>
+                  <div className="operations-category-label">
+                    <span>{OPERATIONS_TOPIC_LABELS[category.code] || category.code}<small>{category.code}</small></span>
+                    <strong>{operationsMetricNumber(category.share)}%</strong>
+                  </div>
+                  <div className="operations-category-track"><i style={{ width: `${Math.min(100, category.share)}%` }} /></div>
+                  <small>{operationsMetricNumber(category.sessions)} 个会话</small>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="dashboard-empty operations-category-empty">暂无可展示的困扰类别（类别需达到隐私展示门槛）</div>
+          )}
+        </section>
+      </div>
+    </section>
+  )
 }
 
-function OperationsOverviewHeading({ range, onRangeChange, statusText, stale = false }: { range: OperationsRange; onRangeChange: (range: OperationsRange) => void; statusText?: string; stale?: boolean }) {
-  return <div className="operations-overview-heading"><div><div className="dashboard-heading"><div><SectionTitle title="解忧小屋 · 运营概览" /><p>匿名聚合数据，仅用于运营判断，不读取聊天正文</p>{statusText && <small className={`operations-data-status ${stale ? 'stale' : ''}`}>{statusText}</small>}</div></div></div><div className="operations-range-switch" role="group" aria-label="运营概览时间范围">{OPERATIONS_RANGES.map((item) => <button className={range === item.key ? 'active' : ''} type="button" aria-pressed={range === item.key} onClick={() => onRangeChange(item.key)} key={item.key}>{item.label}</button>)}</div></div>
+function OperationsOverviewHeading({ range, onRangeChange, statusText, stale = false, onRefresh, refreshing = false }: { range: OperationsRange; onRangeChange: (range: OperationsRange) => void; statusText?: string; stale?: boolean; onRefresh?: () => void; refreshing?: boolean }) {
+  return (
+    <div className="operations-overview-heading">
+      <div>
+        <div className="dashboard-heading">
+          <div>
+            <SectionTitle title="解忧小屋 · 运营概览" />
+            <p>匿名聚合数据，仅用于运营判断，不读取聊天正文</p>
+            {statusText && <small className={`operations-data-status ${stale ? 'stale' : ''}`}>{statusText}</small>}
+          </div>
+        </div>
+      </div>
+      <div className="operations-heading-controls">
+        <div className="operations-range-switch" role="group" aria-label="运营概览时间范围">
+          {OPERATIONS_RANGES.map((item) => <button className={range === item.key ? 'active' : ''} type="button" aria-pressed={range === item.key} onClick={() => onRangeChange(item.key)} key={item.key}>{item.label}</button>)}
+        </div>
+        {onRefresh && (
+          <button className="secondary-button small" type="button" onClick={onRefresh} disabled={refreshing}>
+            {refreshing ? '刷新中…' : '刷新'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function ResourceBanners() {

@@ -379,7 +379,143 @@ function appointment(row) {
   const rawStatus = text(get('appointments', f, 'status'))
   const status = statusMap[rawStatus] || rawStatus || statusMap[text(get('appointments', f, 'display_status'))] || 'WAIT_ASSIGN'
   const caseSource = text(get('appointments', f, 'case_source')) || 'JIEYOU_APPOINTMENT'
-  return { id: text(get('appointments', f, 'appointment_id')) || row.record_id, customerId: text(get('appointments', f, 'customer_id')), topic: text(get('appointments', f, 'expectation')) || '首次沟通', submittedAt: date(get('appointments', f, 'submitted_at')), description: text(get('appointments', f, 'current_issue_description')), expectation: text(get('appointments', f, 'expectation')), status, mentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, assignedMentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, followupHandled: boolean(get('appointments', f, 'followup_handled')), followupInfoCompleted: boolean(get('appointments', f, 'followup_info_completed')), createdAt: date(get('appointments', f, 'created_at')) || date(get('appointments', f, 'submitted_at')), completedAt: date(get('appointments', f, 'completed_at')) || null, source: caseSource, caseSource, _recordId: row.record_id }
+  return { id: text(get('appointments', f, 'appointment_id')) || row.record_id, customerId: text(get('appointments', f, 'customer_id')), nickname: text(get('appointments', f, 'nickname')), contactMethod: text(get('appointments', f, 'contact_method')), mentorName: text(get('appointments', f, 'mentor_name')), topic: text(get('appointments', f, 'expectation')) || '首次沟通', submittedAt: date(get('appointments', f, 'submitted_at')), description: text(get('appointments', f, 'current_issue_description')), expectation: text(get('appointments', f, 'expectation')), status, mentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, assignedMentorId: text(get('appointments', f, 'assigned_mentor_id')) || null, followupHandled: boolean(get('appointments', f, 'followup_handled')), followupInfoCompleted: boolean(get('appointments', f, 'followup_info_completed')), createdAt: date(get('appointments', f, 'created_at')) || date(get('appointments', f, 'submitted_at')), completedAt: date(get('appointments', f, 'completed_at')) || null, source: caseSource, caseSource, _recordId: row.record_id }
+}
+
+function parseBookingTimestamp(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return Number.NaN
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return Date.parse(`${raw}T00:00:00+08:00`)
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(raw)) return Date.parse(`${raw.replace(/\s+/, 'T')}+08:00`)
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : Number.NaN
+}
+
+const UNATTRIBUTED_BOOKING_SOURCE = '历史/未归因'
+
+export function parseJieyouAttribution(description) {
+  const raw = String(description || '')
+  const match = raw.match(/^【([^】]+)】\r?\n?/)
+  if (!match) {
+    return {
+      entry_source: UNATTRIBUTED_BOOKING_SOURCE,
+      recent_card: '',
+      recent_quiz: '',
+      clean_description: raw.trim(),
+    }
+  }
+  const segments = match[1].split(/[｜|]/).map((segment) => segment.trim()).filter(Boolean)
+  let entrySource = ''
+  let recentCard = ''
+  let recentQuiz = ''
+  for (const segment of segments) {
+    if (segment.startsWith('来源：') || segment.startsWith('来源:')) {
+      entrySource = segment.slice(3).trim()
+    } else if (segment.startsWith('最近抽卡：') || segment.startsWith('最近抽卡:')) {
+      recentCard = segment.slice(5).trim()
+    } else if (segment.startsWith('自测：') || segment.startsWith('自测:')) {
+      recentQuiz = segment.slice(3).trim()
+    }
+  }
+  return {
+    entry_source: entrySource || UNATTRIBUTED_BOOKING_SOURCE,
+    recent_card: recentCard,
+    recent_quiz: recentQuiz,
+    clean_description: raw.slice(match[0].length).trim(),
+  }
+}
+
+export function buildAdminJieyouBookings({ appointments = [], customers = [], staff = [], now = new Date() } = {}) {
+  const customerById = new Map((Array.isArray(customers) ? customers : []).map((item) => [item.id, item]))
+  const staffById = new Map((Array.isArray(staff) ? staff : []).map((item) => [item.id, item]))
+  const nowDate = now instanceof Date ? now : new Date(now)
+  const nowMs = Number.isFinite(nowDate.getTime()) ? nowDate.getTime() : Date.now()
+  const shanghaiOffsetMs = 8 * 60 * 60 * 1000
+  const shanghaiNow = new Date(nowMs + shanghaiOffsetMs)
+  const todayStartMs = Date.UTC(shanghaiNow.getUTCFullYear(), shanghaiNow.getUTCMonth(), shanghaiNow.getUTCDate()) - shanghaiOffsetMs
+  const last7dStartMs = todayStartMs - 6 * 24 * 60 * 60 * 1000
+
+  const summary = {
+    total: 0,
+    today_count: 0,
+    last_7d_count: 0,
+    wait_assign: 0,
+    wait_follow_up: 0,
+    wait_feedback: 0,
+    completed: 0,
+    source_breakdown: [],
+  }
+  const sourceCounts = new Map()
+
+  const normalized = (Array.isArray(appointments) ? appointments : []).map((item) => {
+    const linkedCustomer = customerById.get(item.customerId)
+    const assignedMentorId = item.assignedMentorId || item.mentorId || null
+    const linkedMentor = assignedMentorId ? staffById.get(assignedMentorId) : null
+    const submittedAt = item.submittedAt || item.createdAt || ''
+    const ts = parseBookingTimestamp(submittedAt)
+    const status = ['WAIT_ASSIGN', 'WAIT_FOLLOW_UP', 'WAIT_FEEDBACK', 'COMPLETED'].includes(item.status) ? item.status : 'WAIT_ASSIGN'
+    const attribution = parseJieyouAttribution(item.description || '')
+    summary.total += 1
+    sourceCounts.set(attribution.entry_source, (sourceCounts.get(attribution.entry_source) || 0) + 1)
+    if (Number.isFinite(ts)) {
+      if (ts >= todayStartMs) summary.today_count += 1
+      if (ts >= last7dStartMs) summary.last_7d_count += 1
+    }
+    if (status === 'WAIT_ASSIGN') summary.wait_assign += 1
+    else if (status === 'WAIT_FOLLOW_UP') summary.wait_follow_up += 1
+    else if (status === 'WAIT_FEEDBACK') summary.wait_feedback += 1
+    else if (status === 'COMPLETED') summary.completed += 1
+
+    return {
+      _ts: ts,
+      id: item.id,
+      customer_id: item.customerId || '',
+      customer_name: linkedCustomer?.name || item.nickname || '未命名客户',
+      phone: linkedCustomer?.phone || '',
+      wechat: linkedCustomer?.wechat || '',
+      contact_method: item.contactMethod || '',
+      topic: item.topic || item.expectation || '首次沟通',
+      description: item.description || '',
+      clean_description: attribution.clean_description,
+      entry_source: attribution.entry_source,
+      recent_card: attribution.recent_card,
+      recent_quiz: attribution.recent_quiz,
+      expectation: item.expectation || '',
+      status,
+      assigned_mentor_id: assignedMentorId,
+      assigned_mentor_name: linkedMentor?.name || item.mentorName || '',
+      submitted_at: submittedAt,
+      created_at: item.createdAt || submittedAt,
+      completed_at: item.completedAt || null,
+      source: item.caseSource || item.source || 'JIEYOU_APPOINTMENT',
+    }
+  })
+
+  summary.source_breakdown = [...sourceCounts.entries()]
+    .map(([source, count]) => ({
+      source,
+      count,
+      percentage: summary.total ? Math.round((count / summary.total) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => {
+      if (a.source === UNATTRIBUTED_BOOKING_SOURCE && b.source !== UNATTRIBUTED_BOOKING_SOURCE) return 1
+      if (b.source === UNATTRIBUTED_BOOKING_SOURCE && a.source !== UNATTRIBUTED_BOOKING_SOURCE) return -1
+      return b.count - a.count || a.source.localeCompare(b.source, 'zh-CN')
+    })
+
+  normalized.sort((a, b) => {
+    const aValid = Number.isFinite(a._ts)
+    const bValid = Number.isFinite(b._ts)
+    if (aValid && bValid && b._ts !== a._ts) return b._ts - a._ts
+    if (aValid !== bValid) return aValid ? -1 : 1
+    return String(b.id || '').localeCompare(String(a.id || ''))
+  })
+
+  return {
+    generated_at: new Date(nowMs).toISOString(),
+    summary,
+    items: normalized.map(({ _ts, ...rest }) => rest),
+  }
 }
 
 function parseSupplementaryField(value) {
@@ -1942,6 +2078,30 @@ export class FeishuRepository {
     const actor = database.staff.find((item) => item.id === staffId)
     if (!actor || actor.status !== 'ACTIVE' || actor.loginEnabled !== true) throw new Error('无权查看数据看板')
     return buildBasicDashboard(database)
+  }
+  async adminJieyouBookings(actorId) {
+    const actor = await this.staff(actorId)
+    if (!actor || actor.status !== 'ACTIVE' || actor.loginEnabled !== true || actor.permissionRole !== 'ADMIN') {
+      throw Object.assign(new Error('仅管理员可查看解忧小屋预约真人数据'), { code: 'ADMIN_REQUIRED', status: 403 })
+    }
+    let appointments = []
+    let customers = []
+    let staffList = []
+    if (this.load !== FeishuRepository.prototype.load) {
+      const database = await this.load()
+      appointments = Array.isArray(database.appointments) ? database.appointments : []
+      customers = Array.isArray(database.customers) ? database.customers : []
+      staffList = Array.isArray(database.staff) ? database.staff : []
+    } else {
+      const [directory, appointmentRows] = await Promise.all([
+        this.loadDirectory(),
+        config.feishu.tables.appointments ? listRecords(config.feishu.tables.appointments) : Promise.resolve([]),
+      ])
+      appointments = appointmentRows.map(appointment)
+      customers = directory.customers || []
+      staffList = directory.staff || []
+    }
+    return buildAdminJieyouBookings({ appointments, customers, staff: staffList })
   }
   async assistantQuery(actorId, question, context) {
     try {
